@@ -1,0 +1,42 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_math_fork/flutter_math.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mobile/models/chat_message.dart';
+import 'package:mobile/screens/teacher/teacher_ai_assistant_tab.dart';
+import 'package:mobile/state/teacher_providers.dart';
+import 'package:mobile/state/teacher_tutor_providers.dart';
+
+class _TeacherTutorStub extends TeacherTutorNotifier {
+  @override
+  TeacherTutorState build() => const TeacherTutorState(
+        lesson: {'id': 'unit', 'title': 'Fractions'},
+        messages: [
+          ChatMessage(id: 'user', role: 'user', text: r'Explain \(1/2\)', ts: ''),
+          ChatMessage(id: 'ai', role: 'ai', text: r'**Half** is \(\frac{1}{2}\).', ts: ''),
+        ],
+      );
+}
+
+void main() {
+  testWidgets('teacher assistant formats replies and preserves teacher input and voice control', (tester) async {
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        teacherTutorProvider.overrideWith(_TeacherTutorStub.new),
+        teacherProfileProvider.overrideWith((ref) async => {'subject': 'Mathematics'}),
+        teacherLessonsProvider.overrideWith((ref) async => [
+          {'id': 'unit', 'title': 'Fractions'},
+        ]),
+      ],
+      child: const MaterialApp(home: Scaffold(body: TeacherAiAssistantTab())),
+    ));
+    await tester.pump();
+    await tester.pump();
+    expect(find.byType(Math), findsOneWidget);
+    expect(tester.widget<Math>(find.byType(Math)).parseError, isNull);
+    expect(find.text(r'Explain \(1/2\)'), findsOneWidget);
+    expect(find.text('Play Voice'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+}

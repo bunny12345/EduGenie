@@ -2201,6 +2201,26 @@ textarea {
 .eg-ai-msg-markdown .katex {
   font-size: 1.04em;
 }
+.eg-feedback-preview {
+  color: #78350f;
+  font-size: 11px;
+  max-height: 180px;
+  overflow: auto;
+  padding: 6px 8px;
+  border: 1px solid #fcd34d;
+  border-radius: 4px;
+  background: #fffbeb;
+}
+.eg-feedback-markdown {
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.eg-feedback-preview .eg-feedback-markdown { font-size: 11px; }
+.eg-feedback-markdown p, .eg-feedback-markdown ul, .eg-feedback-markdown ol { margin: 0 0 8px; }
+.eg-feedback-markdown ul, .eg-feedback-markdown ol { padding-left: 20px; }
+.eg-feedback-markdown > :last-child { margin-bottom: 0; }
+.eg-feedback-markdown .katex-display { max-width: 100%; overflow-x: auto; overflow-y: hidden; }
 .ai-msg.bot .eg-ai-msg-markdown .katex {
   color: #e6eeff;
 }
@@ -9031,6 +9051,7 @@ textarea {
 .eg-sam-live-caption-md ul, .eg-sam-live-caption-md ol { padding-left: 20px; }
 .eg-sam-live-caption-md h1, .eg-sam-live-caption-md h2, .eg-sam-live-caption-md h3 { margin: 0 0 6px; font-size: 15px; }
 .eg-sam-live-caption-md .katex { color: #fff; font-size: 1.05em; }
+.eg-sam-live-caption-md .katex-display { max-width: 100%; overflow-x: auto; overflow-y: hidden; }
 
 @media (max-width: 900px) {
   .eg-sam-live-top { grid-template-columns: 1fr auto; }

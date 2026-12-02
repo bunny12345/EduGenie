@@ -22,6 +22,7 @@ import '../../../widgets/pressable_scale.dart';
 import '../../../widgets/image_source_sheet.dart';
 import '../../../widgets/quick_sam_bubble.dart';
 import '../../../widgets/guided_highlight.dart';
+import '../../../widgets/tutor_message.dart';
 
 enum _HwFilter { all, submitted, notSubmitted, overdue }
 
@@ -1522,8 +1523,8 @@ class _HomeworkCard extends StatelessWidget {
                           style: TextStyle(fontSize: 12, color: HomeworkColors.of(context).text(Color(0xFF1F2937))),
                         ),
                       if ((h.feedback ?? '').isNotEmpty)
-                        Text(
-                          h.feedback!,
+                        TutorMessage(
+                          text: h.feedback!,
                           style: TextStyle(fontSize: 12, color: HomeworkColors.of(context).text(Color(0xFF374151)), height: 1.4),
                         ),
                     ],

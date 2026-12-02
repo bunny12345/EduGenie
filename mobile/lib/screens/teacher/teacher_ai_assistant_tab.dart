@@ -11,6 +11,7 @@ import '../../state/teacher_providers.dart';
 import '../../state/teacher_tutor_providers.dart';
 import '../../state/tutor_providers.dart';
 import '../../theme/ai_tutor_colors.dart';
+import '../../widgets/tutor_message.dart';
 
 /// Teacher "AI Assistant" tab — mirrors `TeacherDashboard.jsx`'s
 /// `activeSection === 'ai-assistant'` section exactly: locked-subject +
@@ -608,14 +609,10 @@ class _MessageBubble extends StatelessWidget {
                           .toList(),
                     ),
                   ),
-                Text(
-                  text,
-                  style: TextStyle(
-                    color: isUser ? Colors.white : AiTutorColors.botText,
-                    fontSize: 14,
-                    height: 1.5,
-                  ),
-                ),
+                if (isUser)
+                  Text(text, style: const TextStyle(color: Colors.white, fontSize: 14, height: 1.5))
+                else
+                  TutorMessage(text: text, style: const TextStyle(color: AiTutorColors.botText, fontSize: 14, height: 1.5)),
               ],
             ),
           ),

@@ -10,9 +10,9 @@ import 'exam_tutor_notice.dart';
 import '../state/session_provider.dart';
 import '../state/student_providers.dart';
 import '../state/student_navigation_provider.dart';
-import '../utils/tutor_text.dart';
 import 'pressable_scale.dart';
 import 'sam_avatar.dart';
+import 'tutor_message.dart';
 
 const homeworkHelpPrompt = 'Help me understand this homework without giving the answer. Give me one small guiding hint for calculations or tasks, or explain the underlying theory as a short memorable story, then ask me to try the next step myself.';
 
@@ -507,10 +507,9 @@ class _MessageBubble extends StatelessWidget {
             bottomRight: Radius.circular(user ? 4 : 14),
           ),
         ),
-        child: Text(
-          user ? message.text : tutorDisplayText(message.text),
-          style: const TextStyle(color: Color(0xFFEEF1FF), fontSize: 13.5, height: 1.45),
-        ),
+        child: user
+            ? Text(message.text, style: const TextStyle(color: Color(0xFFEEF1FF), fontSize: 13.5, height: 1.45))
+            : TutorMessage(text: message.text, style: const TextStyle(color: Color(0xFFEEF1FF), fontSize: 13.5, height: 1.45)),
       ),
     );
   }

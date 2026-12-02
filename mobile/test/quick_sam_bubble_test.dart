@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile/models/dashboard.dart';
@@ -26,6 +27,10 @@ class _QuickSamStub extends QuickSamNotifier {
       voicePlaying: true,
       messages: const [QuickSamMessage(isUser: false, text: 'Your written explanation stays here.')],
     );
+  }
+
+  void showMessages(List<QuickSamMessage> messages) {
+    state = state.copyWith(messages: messages);
   }
 
   @override
@@ -77,6 +82,28 @@ class _Session extends SessionNotifier {
 }
 
 void main() {
+  testWidgets('Home Sam renders assistant math and leaves student text unchanged', (tester) async {
+    final notifier = _QuickSamStub();
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        examAccessProvider.overrideWith((ref) => Stream.value(const ExamAccess())),
+        quickSamProvider.overrideWith(() => notifier),
+        dashboardProvider.overrideWith((ref) async => const DashboardData()),
+      ],
+      child: const MaterialApp(home: QuickSamScreen()),
+    ));
+    await tester.pump();
+    notifier.showMessages(const [
+      QuickSamMessage(isUser: true, text: r'What is \(1/2\)?'),
+      QuickSamMessage(isUser: false, text: r'**Half** is \(\frac{1}{2}\).'),
+    ]);
+    await tester.pump();
+    expect(find.byType(Math), findsOneWidget);
+    expect(find.text(r'What is \(1/2\)?'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('Home Sam mic becomes Stop while speaking and retains typed chat after interruption', (tester) async {
     final notifier = _QuickSamStub();
     await tester.pumpWidget(ProviderScope(

@@ -5,7 +5,7 @@ import { generateLocalTtsAudio, prepareSamSpeech, sendQuickSamChat } from '../ap
 
 jest.mock('../api');
 jest.mock('./SamAvatar', () => () => null);
-jest.mock('./MathMarkdown', () => ({ text }) => <span>{text}</span>);
+jest.mock('./MathMarkdown', () => ({ text, className }) => <span data-testid="sam-math-markdown" className={className}>{text}</span>);
 
 const deferred = () => {
   let resolve;
@@ -45,6 +45,15 @@ function open() {
   generateLocalTtsAudio.mockClear();
   return view;
 }
+
+test('Home Sam passes assistant replies, including formulas, to the shared math renderer', async () => {
+  const reply = String.raw`**Half** is \(\frac{1}{2}\).`;
+  sendQuickSamChat.mockResolvedValueOnce({ reply });
+  open();
+  await ask('Explain fractions');
+  await waitFor(() => expect(screen.getAllByTestId('sam-math-markdown').at(-1)).toHaveTextContent(reply));
+  expect(screen.getAllByTestId('sam-math-markdown').at(-1)).toHaveClass('eg-sam-live-caption-md');
+});
 
 test('opening Sam speaks a local greeting and learning question without a teaching request', async () => {
   render(<QuickSamBubble studentId="student" greetingName="Alex Taylor" />);

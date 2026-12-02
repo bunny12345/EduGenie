@@ -11,7 +11,7 @@ jest.mock('./StudentProgress', () => () => null);
 jest.mock('./StudentReportCard', () => () => null);
 jest.mock('./SamAvatar', () => () => null);
 jest.mock('./QuickSamBubble', () => jest.fn(() => null));
-jest.mock('./MathMarkdown', () => ({ children }) => <span>{children}</span>);
+jest.mock('./MathMarkdown', () => ({ text, className }) => <span data-testid="formatted-message" className={className}>{text}</span>);
 
 beforeEach(() => {
   QuickSamBubble.mockClear();
@@ -51,6 +51,21 @@ test('unsubmitted homework offers help and opens the existing Home Sam without c
   expect(QuickSamBubble.mock.calls.at(-1)[0].homeworkHelpRequest).toEqual({ homeworkId: 'pending' });
   expect(window.location.hash).toBe('#Home');
   expect(screen.getByRole('complementary')).toHaveClass('eg-sidebar');
+});
+
+test('submitted teacher feedback uses the math renderer', async () => {
+  window.location.hash = 'Home/Science';
+  const feedback = String.raw`Check \(\frac{4}{5}\).`;
+  api.getHomework.mockResolvedValue({ homework: [
+    { id: 'done', title: 'Fractions', subject: 'Science', status: 'submitted', grade: 85, feedback },
+  ] });
+  render(<StudentDashboard studentId="student" onLogout={() => {}} />);
+  expect(await screen.findByTestId('formatted-message')).toHaveTextContent(feedback);
+  expect(screen.getByTestId('formatted-message')).toHaveClass('eg-feedback-markdown');
+  fireEvent.click(screen.getByRole('button', { name: 'Hide feedback' }));
+  expect(screen.queryByTestId('formatted-message')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Show feedback' }));
+  expect(screen.getByTestId('formatted-message')).toHaveTextContent(feedback);
 });
 
 test('scheduled exam access disables homework help before a test is started', async () => {

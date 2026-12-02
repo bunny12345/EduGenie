@@ -12,6 +12,7 @@ import '../../widgets/section_card.dart';
 import '../../widgets/guided_highlight.dart';
 import '../../widgets/section_tab_button.dart';
 import '../../widgets/teacher_class_filter.dart';
+import '../../widgets/tutor_message.dart';
 import '../student/progress/progress_charts.dart';
 import '../student/homework/lightbox.dart';
 
@@ -1604,6 +1605,7 @@ class _ExpandableFeedbackField extends StatefulWidget {
 
 class _ExpandableFeedbackFieldState extends State<_ExpandableFeedbackField> {
   bool _expanded = false;
+  bool _showPreview = true;
 
   @override
   Widget build(BuildContext context) {
@@ -1631,6 +1633,36 @@ class _ExpandableFeedbackFieldState extends State<_ExpandableFeedbackField> {
               textStyle: const TextStyle(fontSize: 12),
             ),
           ),
+        ),
+        ValueListenableBuilder<TextEditingValue>(
+          valueListenable: widget.controller,
+          builder: (context, value, _) {
+            if (value.text.trim().isEmpty) return const SizedBox.shrink();
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextButton(
+                  onPressed: () => setState(() => _showPreview = !_showPreview),
+                  child: Text(_showPreview ? 'Hide formatted preview' : 'Show formatted preview'),
+                ),
+                if (_showPreview)
+                  Container(
+                    constraints: const BoxConstraints(maxHeight: 180),
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: AppColors.of(context).card,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: SingleChildScrollView(
+                      child: TutorMessage(
+                        text: value.text,
+                        style: TextStyle(fontSize: 12, color: AppColors.of(context).text, height: 1.4),
+                      ),
+                    ),
+                  ),
+              ],
+            );
+          },
         ),
       ],
     );

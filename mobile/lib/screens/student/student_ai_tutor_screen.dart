@@ -17,6 +17,7 @@ import '../../utils/tutor_text.dart';
 import '../../widgets/pressable_scale.dart';
 import '../../widgets/sam_avatar.dart';
 import '../../widgets/section_card.dart';
+import '../../widgets/tutor_message.dart';
 
 /// AI Tutor — full mirror of the web app's tutor panel (StudentDashboard.jsx
 /// `tutorPanel`): subject/lesson selectors, speed control, chat, follow-up
@@ -492,7 +493,10 @@ class _MessageBubble extends ConsumerWidget {
                       .toList(),
                 ),
               ),
-            Text(isUser ? message.text : tutorDisplayText(message.text), style: TextStyle(color: isUser ? Colors.white : AiTutorColors.botText, fontSize: 14, height: 1.5)),
+            if (isUser)
+              Text(message.text, style: const TextStyle(color: Colors.white, fontSize: 14, height: 1.5))
+            else
+              TutorMessage(text: message.text, style: const TextStyle(color: AiTutorColors.botText, fontSize: 14, height: 1.5)),
             // Rendered inside the same bubble (matches web's `.eg-ai-msg-actions`
             // sitting inside `.ai-msg`) instead of as a separate row below it —
             // saves vertical space in the chat so more messages fit on screen.

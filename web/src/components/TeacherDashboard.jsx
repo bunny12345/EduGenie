@@ -6,6 +6,7 @@ import TeacherSubjectProgressChart from './TeacherSubjectProgressChart';
 import StudentProgress from './StudentProgress';
 import TeacherReportCards from './TeacherReportCards';
 import { TeacherAttendance } from './Attendance';
+import MathMarkdown from './MathMarkdown';
 
 import StudentReportCard from './StudentReportCard';
 import {
@@ -3427,7 +3428,7 @@ export default function TeacherDashboard({ session, onLogout }) {
                                 <small className="eg-ai-inline-image-label">{m.imageDataUrls.length} image{m.imageDataUrls.length === 1 ? '' : 's'} attached</small>
                               </div>
                             ) : null}
-                            {messageText}
+                            {isBot ? <MathMarkdown text={messageText} className="eg-ai-msg-markdown" /> : messageText}
                             {isBot && messageText ? (
                               <div className="eg-ai-msg-actions">
                                 <button
@@ -3883,6 +3884,12 @@ export default function TeacherDashboard({ session, onLogout }) {
                                         placeholder="Feedback for student"
                                         style={{ padding: '6px 8px', fontSize: '11px', borderRadius: 4, border: '1px solid #d4af37', minHeight: 50, resize: 'vertical' }}
                                       />
+                                      {gradeFeedback.trim() ? (
+                                        <div className="eg-feedback-preview">
+                                          <strong>Formatted preview</strong>
+                                          <MathMarkdown text={gradeFeedback} className="eg-feedback-markdown" />
+                                        </div>
+                                      ) : null}
                                       <div style={{ display: 'flex', gap: 4, justifyContent: 'flex-end' }}>
                                         <button
                                           type="button"

@@ -4931,7 +4931,12 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
                                         {feedbackExpanded ? (
                                           <div style={{ marginTop: '6px', fontSize: '12px', color: '#1f2937' }}>
                                             {h.grade !== null && h.grade !== undefined ? <span>Grade: {h.grade}/100</span> : null}
-                                            {h.feedback ? <span>{h.grade !== null && h.grade !== undefined ? ' · ' : ''}Feedback: {h.feedback}</span> : null}
+                                            {h.feedback ? (
+                                              <>
+                                                <div>Feedback:</div>
+                                                <MathMarkdown text={h.feedback} className="eg-feedback-markdown" />
+                                              </>
+                                            ) : null}
                                           </div>
                                         ) : null}
                                       </div>
@@ -5216,7 +5221,9 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
                                     </div>
                                   ) : null}
                                   {h.feedback ? (
-                                    <div style={{ fontSize: '12px', color: '#374151', lineHeight: '1.45' }}>{h.feedback}</div>
+                                    <div style={{ color: '#374151' }}>
+                                      <MathMarkdown text={h.feedback} className="eg-feedback-markdown" />
+                                    </div>
                                   ) : null}
                                 </div>
                               ) : null}

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -589,6 +590,66 @@ void main() {
     expect(api.savedGrade, 90);
     expect(api.savedFeedback, 'Reviewed by teacher.\nPlease explain each step.');
     expect(find.text('Grade: 90/100'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('autocorrection feedback previews math while keeping the source editable', (tester) async {
+    tester.view.physicalSize = const Size(430, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final api = _TeacherApi()..pendingAi = Completer<Map<String, dynamic>>();
+    await tester.pumpWidget(_teacherStudentApp(api));
+    await tester.pumpAndSettle();
+    await _selectTeacherStudent(tester);
+    final ai = find.text('✨ Autocorrect');
+    await tester.ensureVisible(ai);
+    await tester.tap(ai);
+    api.pendingAi!.complete({'success': true, 'score': 87, 'feedback': r'Check \(\frac{4}{5}\).'});
+    await tester.pumpAndSettle();
+    final feedback = find.widgetWithText(TextField, 'Feedback for student');
+    expect(tester.widget<TextField>(feedback).controller!.text, r'Check \(\frac{4}{5}\).');
+    expect(find.byType(Math), findsOneWidget);
+    await tester.ensureVisible(feedback);
+    await tester.enterText(feedback, r'Please review \(\frac{3}{4}\).');
+    await tester.pumpAndSettle();
+    expect(find.byType(Math), findsOneWidget);
+    final submit = find.text('Submit');
+    await tester.ensureVisible(submit);
+    await tester.tap(submit);
+    await tester.pumpAndSettle();
+    expect(api.savedFeedback, r'Please review \(\frac{3}{4}\).');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('student homework displays submitted feedback with formatted math', (tester) async {
+    tester.view.physicalSize = const Size(390, 750);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        studentSubjectsProvider.overrideWith((ref) => ['Mathematics']),
+        homeworkProvider.overrideWith((ref) async => const [
+          HomeworkItem(
+            id: 'hw', title: 'Fractions', subject: 'Mathematics',
+            status: 'submitted', submitted: true, grade: 85,
+            feedback: r'Check \(\frac{4}{5}\).',
+          ),
+        ]),
+        testsProvider.overrideWith((ref) async => []),
+      ],
+      child: const MaterialApp(home: HomeworkScreen()),
+    ));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('Show feedback'), 150, scrollable: find.byType(Scrollable).last);
+    await tester.ensureVisible(find.text('Show feedback'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Show feedback'));
+    await tester.pumpAndSettle();
+    expect(find.byType(Math), findsOneWidget);
+    expect(tester.widget<Math>(find.byType(Math)).parseError, isNull);
+    expect(find.text('Grade: 85/100'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
