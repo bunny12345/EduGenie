@@ -61,7 +61,7 @@ class _TeacherTimetableTabState extends ConsumerState<TeacherTimetableTab> {
     }
   }
 
-  Future<void> _edit(Map<String, dynamic> day, [String? subject]) async {
+  Future<void> _edit(Map<String, dynamic> day) async {
     final data = _data;
     if (data == null || _editing) return;
     _editing = true;
@@ -70,7 +70,6 @@ class _TeacherTimetableTabState extends ConsumerState<TeacherTimetableTab> {
       barrierDismissible: false,
       builder: (context) => _DayEditor(
         day: day,
-        initialSubject: subject,
         subjects: (data['subjects'] as List).cast<String>(),
         onSave: (scope, slots, reset) => ref.read(teacherApiServiceProvider).saveTimetable({
           'className': data['className'],
@@ -152,26 +151,9 @@ class _TeacherTimetableTabState extends ConsumerState<TeacherTimetableTab> {
                 ),
               ),
               const SizedBox(height: 10),
-              SectionCard(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text('Registered subjects', style: Theme.of(context).textTheme.titleSmall),
-                const SizedBox(height: 4),
-                const Text('Hold and drag a subject onto a day, or tap Edit day.'),
-                const SizedBox(height: 8),
-                Wrap(spacing: 6, runSpacing: 4, children: [
-                  for (final subject in (data['subjects'] as List).cast<String>())
-                    LongPressDraggable<String>(
-                      data: subject,
-                      feedback: Material(color: Colors.transparent, child: Chip(label: Text(subject))),
-                      child: Chip(avatar: const Icon(Icons.drag_indicator, size: 16), label: Text(subject)),
-                    ),
-                  if ((data['subjects'] as List).isEmpty) const Text('No registered subjects for this class yet.'),
-                ]),
-              ])),
-              const SizedBox(height: 14),
               TimetableWeek(
                 days: (data['days'] as List).map((day) => Map<String, dynamic>.from(day as Map)).toList(),
                 onEdit: (day) => _edit(day),
-                onDropSubject: (day, subject) => _edit(day, subject),
               ),
               const SizedBox(height: 12),
               Text('Swipe to explore the week', style: Theme.of(context).textTheme.bodySmall),
@@ -215,11 +197,10 @@ enum _TimetableField { subject, start, end, scope }
 
 class _DayEditor extends StatefulWidget {
   final Map<String, dynamic> day;
-  final String? initialSubject;
   final List<String> subjects;
   final Future<void> Function(String scope, List<Map<String, String>> slots, bool reset) onSave;
 
-  const _DayEditor({required this.day, required this.initialSubject, required this.subjects, required this.onSave});
+  const _DayEditor({required this.day, required this.subjects, required this.onSave});
 
   @override
   State<_DayEditor> createState() => _DayEditorState();
@@ -248,12 +229,6 @@ class _DayEditorState extends State<_DayEditor> {
     super.initState();
     for (final slot in (widget.day['slots'] as List).cast<Map>()) {
       _slots.add(_SlotDraft(subject: slot['subject'] as String, start: slot['start'] as String, end: slot['end'] as String));
-    }
-    if (widget.initialSubject != null) {
-      final slot = _addSlot(widget.initialSubject!);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _guide(_TimetableField.start, slot: slot);
-      });
     }
   }
 

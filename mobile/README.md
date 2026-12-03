@@ -20,10 +20,16 @@ Run `flutter test test/student_nav_shell_test.dart test/teacher_api_service_test
 
 New timetable entries default to one hour. Changing the start also moves the end
 until the teacher explicitly edits the end; custom durations remain editable.
+Teachers open Edit day to add registered or custom subjects and can drag
+between slots there to swap subjects.
 Times use the shared wheel picker. A class must start and finish on the same
 day; late starts may require an earlier start or shorter duration. Invalid or
 overlapping entries and a missing duration are highlighted and brought into
 view before saving. Students can refresh Class Schedule in School Services.
+On opening the current week, the student schedule scrolls to today and briefly
+highlights its border; the Today label remains visible and the week can still be
+swiped. Today follows the timetable's Asia/Kolkata school date, and the
+highlight respects reduced-motion settings.
 
 ## App updates
 

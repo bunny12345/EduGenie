@@ -85,7 +85,10 @@ class _StudentTimetableScreenState extends ConsumerState<StudentTimetableScreen>
                 ),
               ),
               const SizedBox(height: 10),
-              TimetableWeek(days: (data['days'] as List).map((day) => Map<String, dynamic>.from(day as Map)).toList()),
+              TimetableWeek(
+                days: (data['days'] as List).map((day) => Map<String, dynamic>.from(day as Map)).toList(),
+                highlightToday: true,
+              ),
               const SizedBox(height: 12),
               Text('Swipe to explore the week', style: Theme.of(context).textTheme.bodySmall),
             ],

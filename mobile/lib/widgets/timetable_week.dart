@@ -1,26 +1,83 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
-class TimetableWeek extends StatelessWidget {
+import 'guided_highlight.dart';
+
+class TimetableWeek extends StatefulWidget {
   final List<Map<String, dynamic>> days;
   final void Function(Map<String, dynamic> day)? onEdit;
-  final void Function(Map<String, dynamic> day, String subject)? onDropSubject;
+  final bool highlightToday;
 
   const TimetableWeek({
     super.key,
     required this.days,
     this.onEdit,
-    this.onDropSubject,
+    this.highlightToday = false,
   });
 
   @override
+  State<TimetableWeek> createState() => _TimetableWeekState();
+}
+
+class _TimetableWeekState extends State<TimetableWeek> {
+  static const _dayWidth = 158.0;
+  static const _dayGap = 10.0;
+  final _scrollController = ScrollController();
+
+  String get _today => DateFormat('yyyy-MM-dd')
+      .format(DateTime.now().toUtc().add(const Duration(hours: 5, minutes: 30)));
+
+  void _showToday() {
+    final today = _today;
+    final index = widget.highlightToday
+        ? widget.days.indexWhere((day) => day['date'] == today)
+        : -1;
+    if (index < 0) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients || !widget.highlightToday ||
+          index >= widget.days.length || widget.days[index]['date'] != today) {
+        return;
+      }
+      final position = _scrollController.position;
+      final offset = index * (_dayWidth + _dayGap) -
+          (position.viewportDimension - _dayWidth) / 2;
+      _scrollController.jumpTo(offset.clamp(0.0, position.maxScrollExtent));
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _showToday();
+  }
+
+  @override
+  void didUpdateWidget(covariant TimetableWeek oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.highlightToday != oldWidget.highlightToday ||
+        widget.days.map((day) => day['date']).join(',') !=
+            oldWidget.days.map((day) => day['date']).join(',')) {
+      _showToday();
+    }
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final days = widget.days;
+    final today = widget.highlightToday ? _today : null;
     const colors = [
       Color(0xFFE9E5FF), Color(0xFFDDF5E8), Color(0xFFFFF1CF),
       Color(0xFFF9E5F4), Color(0xFFDDF1FF), Color(0xFFFFE8D8),
       Color(0xFFE8E8FF),
     ];
     return SingleChildScrollView(
+      controller: _scrollController,
       scrollDirection: Axis.horizontal,
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -28,27 +85,18 @@ class TimetableWeek extends StatelessWidget {
           for (var index = 0; index < days.length; index++)
             Padding(
               padding: const EdgeInsets.only(right: 10),
-              child: DragTarget<String>(
-                onWillAcceptWithDetails: (_) =>
-                    onDropSubject != null && days[index]['inPeriod'] == true,
-                onAcceptWithDetails: (details) =>
-                    onDropSubject?.call(days[index], details.data),
-                builder: (context, candidates, _) {
+              child: Builder(
+                builder: (context) {
                   final day = days[index];
                   final date = DateTime.parse(day['date'] as String);
                   final slots = (day['slots'] as List).cast<Map>();
-                  return Container(
-                    width: 158,
+                  final isToday = day['date'] == today;
+                  final card = Container(
                     padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
                       color: colors[index % colors.length],
                       borderRadius: BorderRadius.circular(20),
-                      border: Border.all(
-                        color: candidates.isNotEmpty
-                            ? const Color(0xFF6846CE)
-                            : const Color(0xFFB4A3DA),
-                        width: candidates.isNotEmpty ? 3 : 1.5,
-                      ),
+                      border: Border.all(color: const Color(0xFFB4A3DA), width: 1.5),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -60,6 +108,10 @@ class TimetableWeek extends StatelessWidget {
                         Text(DateFormat.MMMd().format(date),
                             textAlign: TextAlign.center,
                             style: const TextStyle(color: Color(0xFF615377), fontSize: 11)),
+                        if (isToday)
+                          const Text('Today',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: Color(0xFF5131A1), fontWeight: FontWeight.w900, fontSize: 11)),
                         const SizedBox(height: 8),
                         if (day['inPeriod'] != true)
                           const Text('Outside school period', style: TextStyle(color: Color(0xFF615377), fontSize: 12))
@@ -80,18 +132,24 @@ class TimetableWeek extends StatelessWidget {
                                 ],
                               ),
                             ),
-                        if (onEdit != null && day['inPeriod'] == true)
+                        if (widget.onEdit != null && day['inPeriod'] == true)
                           TextButton.icon(
-                            onPressed: () => onEdit!(day),
+                            onPressed: () => widget.onEdit!(day),
                             icon: const Icon(Icons.edit_outlined, size: 16),
                             label: const Text('Edit day'),
                           ),
-                        if (onEdit != null && day['scope'] != null && day['scope'] != 'year')
+                        if (widget.onEdit != null && day['scope'] != null && day['scope'] != 'year')
                           Text('Temporary ${day['scope']} schedule',
                               textAlign: TextAlign.center,
                               style: const TextStyle(color: Color(0xFF615377), fontSize: 10)),
                       ],
                     ),
+                  );
+                  return SizedBox(
+                    width: _dayWidth,
+                    child: isToday
+                        ? GuidedHighlight(key: ValueKey('timetable-today-${day['date']}'), active: true, child: card)
+                        : card,
                   );
                 },
               ),
@@ -112,25 +170,29 @@ class TimetableHeading extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Container(
     width: double.infinity,
-    padding: const EdgeInsets.all(20),
+    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
     decoration: BoxDecoration(
       borderRadius: BorderRadius.circular(24),
       gradient: const LinearGradient(colors: [Color(0xFF34215F), Color(0xFF6748B8), Color(0xFFAD4D91)]),
     ),
-    child: Column(children: [
-      const Icon(Icons.auto_awesome_rounded, color: Color(0xFFFFE88A), size: 28),
-      const SizedBox(height: 4),
-      Text(title, textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontSize: 23, fontWeight: FontWeight.w900)),
-      const SizedBox(height: 4),
-      Text(subtitle, textAlign: TextAlign.center, style: const TextStyle(color: Color(0xFFEFE6FF))),
-      if (className != null) ...[
-        const SizedBox(height: 10),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
-          decoration: BoxDecoration(color: const Color(0xFFFFE58B), borderRadius: BorderRadius.circular(12)),
-          child: Text(className!, style: const TextStyle(color: Color(0xFF38245E), fontWeight: FontWeight.w800)),
-        ),
-      ],
+    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Row(children: [
+        const Icon(Icons.auto_awesome_rounded, color: Color(0xFFFFE88A), size: 20),
+        const SizedBox(width: 6),
+        Expanded(child: Text(title, style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w900))),
+        if (className != null) ...[
+          const SizedBox(width: 8),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 80),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+              decoration: BoxDecoration(color: const Color(0xFFFFE58B), borderRadius: BorderRadius.circular(12)),
+              child: Text(className!, textAlign: TextAlign.center, style: const TextStyle(color: Color(0xFF38245E), fontSize: 11, fontWeight: FontWeight.w800)),
+            ),
+          ),
+        ],
+      ]),
+      Text(subtitle, style: const TextStyle(color: Color(0xFFEFE6FF), fontSize: 11)),
     ]),
   );
 }

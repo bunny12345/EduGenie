@@ -113,6 +113,22 @@ test('invalid end and overlapping lessons direct focus to the relevant field', a
   expect(saveTeacherTimetable).not.toHaveBeenCalled();
 });
 
+test('missing duration and new subject guide the teacher to the next control', async () => {
+  render(<TeacherTimetable />);
+  const tuesday = (await screen.findByText('Tuesday')).closest('section');
+  fireEvent.click(within(tuesday).getByRole('button', { name: 'Edit day' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save schedule' }));
+  expect(screen.getByLabelText("Apply this day's schedule for")).toHaveFocus();
+  expect(screen.getByRole('alert')).toHaveTextContent('Choose how long');
+  fireEvent.click(screen.getByRole('button', { name: '+ Add class or break' }));
+  expect(screen.getByLabelText('Subject')).toHaveFocus();
+  fireEvent.change(screen.getByLabelText("Apply this day's schedule for"), { target: { value: 'day' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save schedule' }));
+  expect(screen.getByLabelText('Subject')).toHaveFocus();
+  expect(screen.getByRole('alert')).toHaveTextContent('Enter a subject or break name');
+  expect(saveTeacherTimetable).not.toHaveBeenCalled();
+});
+
 test('late starts explain the same-day limit and allow an edited end', async () => {
   render(<TeacherTimetable />);
   const tuesday = (await screen.findByText('Tuesday')).closest('section');
