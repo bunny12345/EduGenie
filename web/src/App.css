@@ -9320,3 +9320,43 @@ textarea {
   color: #663c00;
   box-shadow: 0 2px 8px #0003;
 }
+/* Shared class timetable */
+.tt-panel { padding: 18px; border-radius: 24px; background: var(--card, #fff); border: 1px solid rgba(123, 108, 192, .22); color: inherit; }
+.tt-hero { text-align: center; padding: 20px; border-radius: 20px; color: #fff; background: linear-gradient(130deg, #34215f, #6046b5 58%, #b14c8d); box-shadow: 0 8px 20px #49318133; }
+.tt-hero > span { color: #ffe580; font-size: 19px; letter-spacing: 8px; }
+.tt-hero h3 { color: #fff; font-size: 24px; margin: 4px 0; }
+.tt-hero p { color: #ede5ff; margin: 4px 0 10px; }
+.tt-hero strong { display: inline-block; border-radius: 12px; background: #ffe182; color: #3a245f; padding: 4px 13px; }
+.tt-controls { display: flex; justify-content: center; align-items: end; gap: 10px; margin: 18px 0; }
+.tt-controls label, .tt-class, .tt-duration, .tt-slot-editor label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 700; }
+.tt-panel button, .tt-panel input, .tt-panel select { font: inherit; border-radius: 10px; border: 1px solid #9c8ac877; padding: 8px; }
+.tt-panel button { cursor: pointer; }
+.tt-panel button:disabled { cursor: not-allowed; opacity: .55; }
+.tt-class { max-width: 250px; margin-top: 15px; }
+.tt-week { display: grid; grid-template-columns: repeat(7, minmax(140px, 1fr)); gap: 10px; overflow-x: auto; padding: 5px 2px 14px; }
+.tt-day { background: #f0edff; color: #292142; border: 2px solid #beb1ea; border-radius: 22px 22px 15px 15px; padding: 9px; min-height: 160px; }
+.tt-day:nth-child(3n+2) { background: #e6f7ed; border-color: #9ed5ad; }
+.tt-day:nth-child(3n) { background: #fff2d6; border-color: #e5c46e; }
+.tt-day:nth-child(4n) { background: #fcebf7; border-color: #e4a8d1; }
+.tt-day header { text-align: center; display: flex; flex-direction: column; gap: 2px; padding: 6px 0 9px; }
+.tt-day-star { font-size: 22px; color: #8c62c6; }
+.tt-day header small, .tt-day li small { font-size: 11px; }
+.tt-day ol { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.tt-day li { display: flex; flex-direction: column; gap: 3px; padding: 8px; border-radius: 10px; background: #fff; box-shadow: 0 2px 5px #31214414; overflow-wrap: anywhere; }
+.tt-day li strong { font-size: 13px; }
+.tt-empty, .tt-scope { display: block; font-size: 11px; text-align: center; opacity: .8; }
+.tt-edit-day { width: 100%; margin-top: 8px; color: #4a2d8e; background: #fff; }
+.tt-subjects, .tt-editor { margin: 16px 0; padding: 15px; border: 1px solid #9c8ac855; border-radius: 16px; }
+.tt-subjects > span { display: block; font-size: 12px; margin: 4px 0 10px; }
+.tt-chip { display: inline-block; background: #eee8ff; color: #4a2d8e; border-radius: 20px; padding: 6px 12px; margin: 3px; cursor: grab; }
+.tt-editor-heading { display: flex; justify-content: space-between; gap: 10px; }
+.tt-editor-heading h4 { margin: 0; }
+.tt-editor-heading p, .tt-hint { font-size: 12px; }
+.tt-slot-editor { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin: 10px 0; }
+.tt-slot-editor label:first-of-type { flex: 1 1 150px; }
+.tt-slot-editor input { min-width: 0; width: 100%; box-sizing: border-box; }
+.tt-duration { margin: 16px 0 8px; max-width: 360px; }
+.tt-editor-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.tt-editor-actions button:first-child { background: #6546d6; color: #fff; }
+.tt-error { color: #c53b54; }
+.tt-guided-field input, .tt-guided-field select { outline: 2px solid #147bb6; outline-offset: 2px; box-shadow: 0 0 8px #147bb655; }

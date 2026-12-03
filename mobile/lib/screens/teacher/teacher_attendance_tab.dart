@@ -7,6 +7,7 @@ import '../../widgets/section_card.dart';
 import '../../widgets/section_tab_button.dart';
 import '../../widgets/guided_highlight.dart';
 import 'teacher_report_cards_tab.dart';
+import 'teacher_timetable_tab.dart';
 
 class TeacherClassRecordsTab extends StatefulWidget {
   final bool isActive;
@@ -19,6 +20,7 @@ class TeacherClassRecordsTab extends StatefulWidget {
 class _TeacherClassRecordsTabState extends State<TeacherClassRecordsTab> {
   int _section = 0;
   bool _openedAttendance = false;
+  bool _openedTimetable = false;
 
   @override
   Widget build(BuildContext context) => Column(
@@ -43,6 +45,7 @@ class _TeacherClassRecordsTabState extends State<TeacherClassRecordsTab> {
                     onPressed: () => setState(() {
                       _section = index;
                       if (index == 1) _openedAttendance = true;
+                      if (index == 2) _openedTimetable = true;
                     }),
                   ),
                 ),
@@ -59,22 +62,10 @@ class _TeacherClassRecordsTabState extends State<TeacherClassRecordsTab> {
               TeacherAttendanceTab(isActive: widget.isActive && _section == 1)
             else
               const SizedBox.shrink(),
-            const Align(
-              alignment: Alignment.topCenter,
-              child: Padding(
-                padding: EdgeInsets.all(16),
-                child: SectionCard(
-                  child: Material(
-                    type: MaterialType.transparency,
-                    child: ListTile(
-                      leading: Icon(Icons.calendar_month_outlined),
-                      title: Text('Timetable'),
-                      subtitle: Text('Class timetables are not available yet.'),
-                    ),
-                  ),
-                ),
-              ),
-            ),
+            if (_openedTimetable)
+              TeacherTimetableTab(isActive: widget.isActive && _section == 2)
+            else
+              const SizedBox.shrink(),
           ],
         ),
       ),

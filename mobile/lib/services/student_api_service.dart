@@ -30,6 +30,9 @@ class StudentApiService {
 
   Future<Map<String, dynamic>> getAttendance() => _get('/progress/attendance', const {});
 
+  Future<Map<String, dynamic>> getTimetable({String? date}) =>
+      _get('/progress/timetable', {'date': ?date});
+
   Future<Map<String, dynamic>> _get(
     String path,
     Map<String, dynamic> query,

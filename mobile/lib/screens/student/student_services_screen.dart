@@ -4,6 +4,7 @@ import '../../theme/app_colors.dart';
 import '../../widgets/student_shortcut_tile.dart';
 import 'student_support_screen.dart';
 import 'student_attendance_screen.dart';
+import 'student_timetable_screen.dart';
 
 /// School services use the same raised shortcuts as student Home.
 class StudentServicesScreen extends StatefulWidget {
@@ -65,6 +66,11 @@ const _services = <_ServiceItem>[
     gifAsset: 'assets/gifs/technical-query.gif',
     label: 'Technical Query',
     color: Color(0xFFDB2777),
+  ),
+  _ServiceItem(
+    gifAsset: 'assets/gifs/class-schedule.gif',
+    label: 'Class Schedule',
+    color: Color(0xFF7C3AED),
   ),
 ];
 
@@ -161,6 +167,10 @@ class _StudentServicesScreenState extends State<StudentServicesScreen> {
                             } else if (service.label == 'Attendance') {
                               Navigator.of(context).push(MaterialPageRoute<void>(
                                 builder: (_) => const StudentAttendanceScreen(),
+                              ));
+                            } else if (service.label == 'Class Schedule') {
+                              Navigator.of(context).push(MaterialPageRoute<void>(
+                                builder: (_) => const StudentTimetableScreen(),
                               ));
                             } else {
                               setState(

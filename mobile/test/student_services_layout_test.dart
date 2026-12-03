@@ -37,6 +37,7 @@ void main() {
             'My Room',
             'Leaves',
             'Technical Query',
+            'Class Schedule',
           ]) {
             await tester.scrollUntilVisible(
               find.text(label),
@@ -96,7 +97,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(theme: ThemeData.dark(), home: const StudentServicesScreen()),
     );
-    expect(find.byType(StudentShortcutTile), findsNWidgets(8));
+    expect(find.byType(StudentShortcutTile), findsNWidgets(9));
     final tiles = tester.widgetList<StudentShortcutTile>(
       find.byType(StudentShortcutTile),
     );

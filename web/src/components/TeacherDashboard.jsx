@@ -6,6 +6,7 @@ import TeacherSubjectProgressChart from './TeacherSubjectProgressChart';
 import StudentProgress from './StudentProgress';
 import TeacherReportCards from './TeacherReportCards';
 import { TeacherAttendance } from './Attendance';
+import { TeacherTimetable } from './Timetable';
 import MathMarkdown from './MathMarkdown';
 
 import StudentReportCard from './StudentReportCard';
@@ -242,7 +243,7 @@ function ClassRecords({ classOptions, mySubject, autoSelectSingle }) {
     </nav>
     <div hidden={section !== 'Report Cards'}><TeacherReportCards classOptions={classOptions} mySubject={mySubject} autoSelectSingle={autoSelectSingle} /></div>
     {attendanceOpened && <div hidden={section !== 'Attendance'}><TeacherAttendance /></div>}
-    {section === 'Timetable' && <article className="td-card"><h3>Timetable</h3><p>Class timetables are not available yet.</p></article>}
+    {section === 'Timetable' && <TeacherTimetable />}
   </>;
 }
 

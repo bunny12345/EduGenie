@@ -16,6 +16,15 @@ cached, so later requests still fetch fresh data.
 
 Run `flutter test test/student_nav_shell_test.dart test/teacher_api_service_test.dart`.
 
+## Teacher timetable editing
+
+New timetable entries default to one hour. Changing the start also moves the end
+until the teacher explicitly edits the end; custom durations remain editable.
+Times use the shared wheel picker. A class must start and finish on the same
+day; late starts may require an earlier start or shorter duration. Invalid or
+overlapping entries and a missing duration are highlighted and brought into
+view before saving. Students can refresh Class Schedule in School Services.
+
 ## App updates
 
 Student More and the teacher three-dot menu show the installed version.

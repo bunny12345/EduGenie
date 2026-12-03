@@ -10,6 +10,34 @@ class TeacherApiService {
 
   TeacherApiService(this._client);
 
+  Future<Map<String, dynamic>> getTimetable({String? className, String? date}) =>
+      _timetableRequest(query: {'className': ?className, 'date': ?date});
+
+  Future<void> saveTimetable(Map<String, dynamic> body) async {
+    await _timetableRequest(body: body);
+  }
+
+  Future<Map<String, dynamic>> _timetableRequest({
+    Map<String, dynamic>? query,
+    Map<String, dynamic>? body,
+  }) async {
+    try {
+      final response = body == null
+          ? await _client.dio.get('/teacher/timetable', queryParameters: query)
+          : await _client.dio.post('/teacher/timetable', data: body);
+      final data = Map<String, dynamic>.from(response.data as Map);
+      if (data['success'] != true) {
+        throw Exception(data['message'] ?? data['error'] ?? 'Could not load the timetable.');
+      }
+      return data;
+    } on DioException catch (error) {
+      final data = error.response?.data;
+      throw Exception(data is Map
+          ? data['message'] ?? data['error'] ?? 'The timetable is unavailable.'
+          : 'The timetable is unavailable.');
+    }
+  }
+
   Future<Map<String, dynamic>> getAttendance({String? className, String? date}) =>
       _get('/teacher/attendance', {
         'className': ?className,

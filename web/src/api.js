@@ -1000,6 +1000,28 @@ export function getStudentAttendance() {
   return attendanceRequest(`${API_BASE}/progress/attendance`);
 }
 
+async function timetableRequest(url, payload) {
+  const res = await fetch(url, {
+    headers: await authHeaders(),
+    ...(payload ? { method: 'POST', body: JSON.stringify(payload) } : {})
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || data?.success !== true) throw new Error(data?.message || data?.error || 'The timetable is unavailable right now.');
+  return data;
+}
+
+export function getTeacherTimetable(className, date) {
+  return timetableRequest(withQuery('/teacher/timetable', { className, date }));
+}
+
+export function saveTeacherTimetable(payload) {
+  return timetableRequest(`${API_BASE}/teacher/timetable`, payload);
+}
+
+export function getStudentTimetable(date) {
+  return timetableRequest(withQuery('/progress/timetable', { date }));
+}
+
 export async function createReportCardExam(payload) {
   return sendReportCardJson('POST', '/teacher/report-cards/exams', payload, 'createReportCardExam');
 }

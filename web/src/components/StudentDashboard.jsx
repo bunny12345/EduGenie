@@ -50,6 +50,7 @@ import SamAvatar from './SamAvatar';
 import QuickSamBubble from './QuickSamBubble';
 import TechnicalSupport from './TechnicalSupport';
 import { StudentAttendance } from './Attendance';
+import { StudentTimetable } from './Timetable';
 import useVisiblePanels from '../hooks/useVisiblePanels';
 import useStrictExam, { useExamAccess } from '../hooks/useStrictExam';
 
@@ -245,6 +246,7 @@ function SchoolServiceIcon({ type }) {
     room: 'my-room.gif',
     leaves: 'leaves.gif',
     query: 'technical-query.gif',
+    schedule: 'class-schedule.gif',
   };
   const filename = gifMap[type] || 'student-info.gif';
   return <img src={`/assets/gifs/${filename}`} alt={type} width="36" height="36" style={{ objectFit: 'contain' }} />;
@@ -259,6 +261,7 @@ const SCHOOL_SERVICES = [
   ['room', 'My Room', '#d97706', '#fff7e6'],
   ['leaves', 'Leaves', '#2563eb', '#e8f0ff'],
   ['query', 'Technical Query', '#db2777', '#fce7f3'],
+  ['schedule', 'Class Schedule', '#7c3aed', '#f1eaff'],
 ];
 
 function buildProgressSummary(rows) {
@@ -4556,6 +4559,8 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
                 <TechnicalSupport key={studentId} />
               ) : selectedSchoolService?.type === 'attendance' ? (
                 <StudentAttendance key={studentId} />
+              ) : selectedSchoolService?.type === 'schedule' ? (
+                <StudentTimetable key={studentId} />
               ) : selectedSchoolService ? (
                 <div className="eg-service-demo-panel" style={{ borderColor: `${selectedSchoolService.color}44` }}>
                   <strong>{selectedSchoolService.label}</strong>

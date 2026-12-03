@@ -1,5 +1,24 @@
 # AcademiX Backend Prototype
 
+## Class timetables
+
+Before deploying the timetable interfaces, apply
+`db/migrations/20261203_class_timetables.sql`. It creates a new service-role-only
+table with RLS enabled; it does not change existing tables or policies.
+The school must set its Progress Graph dates first. Timetables are associated
+with those exact dates, so changing the school period starts a separate
+timetable; previously saved periods remain in the database.
+
+Teachers assigned to a class can edit its timetable in Class Records. Registered
+subjects are suggested, and custom subjects or breaks can be added. Each save
+replaces one displayed weekday for the chosen duration: that date, that
+weekday in the week or month, or that weekday throughout the school period.
+More specific schedules take precedence (day, week, month, then school
+period). Removing a temporary schedule restores the next applicable schedule.
+Saves use a version check to prevent overwriting another teacher's changes.
+Students can open Class Schedule in School Services; use Refresh schedule to
+retrieve changes made on another device.
+
 ## Sam language behavior
 
 Sam keeps written explanations for non-language subjects in English. Regional
