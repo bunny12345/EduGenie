@@ -152,8 +152,24 @@ Run the Sam test above plus `src/components/StudentDashboard.performance.test.js
 Teachers use **Class Records → Attendance** to choose a class and roll-call
 date, mark everyone present or absent in one action, and save. Select a student
 on the chosen date to correct their mark. **Report Cards** remains in Class
-Records; **Timetable** is a placeholder. Students use **Home → School Services
-→ Attendance** for their percentage and dated history.
+Records; Timetable is also available there. Students use **Home → School Services
+→ Attendance** for their percentage and monthly calendar. Saved present and
+absent days show a tick or cross; days without a saved mark remain unrecorded.
+
+Students can use **School Services → Leaves** to choose a date in the school
+period, write a message and ask a parent to draw a signature. A drawn signature
+is not independently verified. Previous requests are collapsed by date and can
+be expanded to show the message and signature. Teachers can open the student's attendance row
+to read current and upcoming requests. A request unchecks an unsaved register
+or updates an existing saved mark to absent; teachers can subsequently correct it.
+Teachers can select and edit past dates within the school period; future dates
+are unavailable. Leave notifications disappear after the day following the
+absence ends in the school time zone (Asia/Kolkata); request history remains
+available. Students can submit only one request per date. Unsaved registers do
+not count towards attendance totals. Apply
+`backend/db/migrations/20261203_student_leave_requests.sql` and
+`backend/db/migrations/20261204_leave_request_unique_student_date.sql` before deploying
+the updated backend and clients.
 
 ## Teacher Students progress snapshot
 

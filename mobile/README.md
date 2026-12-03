@@ -96,6 +96,27 @@ their existing curriculum APIs when refreshed. No mobile API contracts, routes,
 conversation IDs or School Admin placeholder change. Deploy the shared backend
 and refresh the app's unit views to see newly imported content.
 
+## Student attendance
+
+School Services → Attendance shows a monthly calendar of saved roll calls.
+Present and absent dates have a tick or cross; unrecorded dates are not treated
+as absences. Month navigation stays within the school period.
+
+School Services → Leaves lets a student select a school-period date, write a
+message and request a parent's drawn signature. The signature is not independently
+verified. Previous requests are collapsed by date; expand a date to view its
+message and signature. Teachers can open the student's attendance row to see current and
+upcoming requests. A request defaults an unsaved mark to absent or updates an
+existing saved mark; teachers can still correct attendance. Only saved registers
+count in attendance totals. Teachers can select and edit past dates within the
+school period, but cannot select future dates. Class Records opens on Attendance,
+followed by Timetable and Report Cards. Leave notifications disappear after the
+day following the absence ends in the school time zone (Asia/Kolkata); request
+history remains available. A student can submit only one request per date.
+Deploy the shared backend with the additive
+`backend/db/migrations/20261203_student_leave_requests.sql` and
+`backend/db/migrations/20261204_leave_request_unique_student_date.sql` migrations first.
+
 ## Student Homework and Mock Tests
 
 Guided blue outlines indicate suggested actions in sign-in and recovery,

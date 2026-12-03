@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
@@ -6,6 +8,7 @@ import '../../state/teacher_providers.dart';
 import '../../widgets/section_card.dart';
 import '../../widgets/section_tab_button.dart';
 import '../../widgets/guided_highlight.dart';
+import '../../widgets/leave_signature.dart';
 import 'teacher_report_cards_tab.dart';
 import 'teacher_timetable_tab.dart';
 
@@ -19,8 +22,8 @@ class TeacherClassRecordsTab extends StatefulWidget {
 
 class _TeacherClassRecordsTabState extends State<TeacherClassRecordsTab> {
   int _section = 0;
-  bool _openedAttendance = false;
   bool _openedTimetable = false;
+  bool _openedReportCards = false;
 
   @override
   Widget build(BuildContext context) => Column(
@@ -30,9 +33,9 @@ class _TeacherClassRecordsTabState extends State<TeacherClassRecordsTab> {
         child: Row(
           children: [
             for (final (index, label, icon) in [
-              (0, 'Report Cards', Icons.badge_outlined),
-              (1, 'Attendance', Icons.fact_check_outlined),
-              (2, 'Timetable', Icons.calendar_month_outlined),
+              (0, 'Attendance', Icons.fact_check_outlined),
+              (1, 'Timetable', Icons.calendar_month_outlined),
+              (2, 'Report Cards', Icons.badge_outlined),
             ])
               Expanded(
                 child: Padding(
@@ -44,8 +47,8 @@ class _TeacherClassRecordsTabState extends State<TeacherClassRecordsTab> {
                     compact: true,
                     onPressed: () => setState(() {
                       _section = index;
-                      if (index == 1) _openedAttendance = true;
-                      if (index == 2) _openedTimetable = true;
+                      if (index == 1) _openedTimetable = true;
+                      if (index == 2) _openedReportCards = true;
                     }),
                   ),
                 ),
@@ -57,13 +60,13 @@ class _TeacherClassRecordsTabState extends State<TeacherClassRecordsTab> {
         child: IndexedStack(
           index: _section,
           children: [
-            TeacherReportCardsTab(isActive: widget.isActive && _section == 0),
-            if (_openedAttendance)
-              TeacherAttendanceTab(isActive: widget.isActive && _section == 1)
+            TeacherAttendanceTab(isActive: widget.isActive && _section == 0),
+            if (_openedTimetable)
+              TeacherTimetableTab(isActive: widget.isActive && _section == 1)
             else
               const SizedBox.shrink(),
-            if (_openedTimetable)
-              TeacherTimetableTab(isActive: widget.isActive && _section == 2)
+            if (_openedReportCards)
+              TeacherReportCardsTab(isActive: widget.isActive && _section == 2)
             else
               const SizedBox.shrink(),
           ],
@@ -82,7 +85,7 @@ class TeacherAttendanceTab extends ConsumerStatefulWidget {
       _TeacherAttendanceTabState();
 }
 
-class _TeacherAttendanceTabState extends ConsumerState<TeacherAttendanceTab> {
+class _TeacherAttendanceTabState extends ConsumerState<TeacherAttendanceTab> with WidgetsBindingObserver {
   Map<String, dynamic>? _register;
   Map<String, bool> _marks = {};
   String? _className;
@@ -91,6 +94,9 @@ class _TeacherAttendanceTabState extends ConsumerState<TeacherAttendanceTab> {
   String? _notice;
   bool _saving = false;
   bool _loading = true;
+  String? _expandedStudent;
+  String? _notificationToday;
+  Timer? _midnightTimer;
 
   List<Map> get _students =>
       (_register?['students'] as List? ?? []).cast<Map>();
@@ -103,7 +109,33 @@ class _TeacherAttendanceTabState extends ConsumerState<TeacherAttendanceTab> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _load();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _midnightTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _notificationToday != null) _advanceNotificationDate();
+  }
+
+  void _advanceNotificationDate() {
+    final now = DateTime.now().toUtc().add(const Duration(hours: 5, minutes: 30));
+    final today = now.toIso8601String().substring(0, 10);
+    if (mounted && _notificationToday != today) setState(() => _notificationToday = today);
+    _scheduleMidnight(now);
+  }
+
+  void _scheduleMidnight(DateTime now) {
+    _midnightTimer?.cancel();
+    final tomorrow = DateTime.utc(now.year, now.month, now.day + 1);
+    _midnightTimer = Timer(tomorrow.difference(now), _advanceNotificationDate);
   }
 
   Future<void> _load({String? className, String? date}) async {
@@ -112,6 +144,7 @@ class _TeacherAttendanceTabState extends ConsumerState<TeacherAttendanceTab> {
       _error = _notice = null;
       _className = className;
       _date = date;
+      _expandedStudent = null;
     });
     try {
       final result = await ref
@@ -126,11 +159,13 @@ class _TeacherAttendanceTabState extends ConsumerState<TeacherAttendanceTab> {
             : result;
         _className = needsClass ? null : result['className'] as String?;
         _date = result['date'] as String?;
+        _notificationToday = result['today'] as String?;
         _marks = {
           for (final row in _students)
             row['id'] as String: row['present'] as bool,
         };
       });
+      _scheduleMidnight(DateTime.now().toUtc().add(const Duration(hours: 5, minutes: 30)));
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -176,7 +211,7 @@ class _TeacherAttendanceTabState extends ConsumerState<TeacherAttendanceTab> {
     if (selected != null && mounted) {
       await _change(
         className: _className,
-        date: DateFormat('yyyy-MM-dd', 'en').format(selected),
+        date: selected.toIso8601String().substring(0, 10),
       );
     }
   }
@@ -221,6 +256,7 @@ class _TeacherAttendanceTabState extends ConsumerState<TeacherAttendanceTab> {
             date: _date!,
             saved: _register!['saved'] as bool,
             entries: _entries,
+            leaveIds: (_register!['leaveIds'] as List? ?? []).cast<String>(),
           );
       if (!mounted) return;
       setState(() {
@@ -254,6 +290,8 @@ class _TeacherAttendanceTabState extends ConsumerState<TeacherAttendanceTab> {
     final period = register?['period'] as Map?;
     final classes = (register?['classes'] as List? ?? []).cast<String>();
     final present = _marks.values.where((value) => value).length;
+    final noticeCutoff = _notificationToday == null ? null :
+        DateTime.parse('${_notificationToday!}T00:00:00Z').subtract(const Duration(days: 1)).toIso8601String().substring(0, 10);
     final all = present == _students.length;
     final mixed = present > 0 && !all;
     final needsSave = register != null &&
@@ -270,7 +308,7 @@ class _TeacherAttendanceTabState extends ConsumerState<TeacherAttendanceTab> {
                 style: Theme.of(context).textTheme.titleLarge,
               ),
               const Text(
-                'Everyone starts marked present on a new day. Uncheck absent students, then save.',
+                'Students start marked present unless they have requested leave. Review and save attendance.',
               ),
               if (period != null) ...[
                 const SizedBox(height: 8),
@@ -321,6 +359,9 @@ class _TeacherAttendanceTabState extends ConsumerState<TeacherAttendanceTab> {
                     icon: const Icon(Icons.event_outlined),
                     label: Text(_displayDate(_date!)),
                   ),
+                if (_date != null && period != null)
+                  Text('Choose today or a past date within the school period to review or edit attendance.',
+                    style: Theme.of(context).textTheme.bodySmall),
                 if (period == null)
                   const Text(
                     'Ask your school admin to set the Progress Graph dates first.',
@@ -338,7 +379,7 @@ class _TeacherAttendanceTabState extends ConsumerState<TeacherAttendanceTab> {
           ),
           if (_students.isNotEmpty) ...[
             const SizedBox(height: 10),
-            SectionCard(
+            if (_date != null) SectionCard(
               child: Material(
                 type: MaterialType.transparency,
                 child: CheckboxListTile(
@@ -360,21 +401,53 @@ class _TeacherAttendanceTabState extends ConsumerState<TeacherAttendanceTab> {
               ),
             ),
             for (final row in _students)
-              ListTile(
-                title: Text(row['name'] as String),
-                subtitle: Text(_marks[row['id']]! ? 'Present' : 'Absent'),
-                onTap: _saving ? null : () => _edit(row),
-                trailing: Checkbox(
-                  semanticLabel: 'Present: ${row['name']}',
-                  value: _marks[row['id']],
-                  onChanged: _saving
-                      ? null
-                      : (checked) => setState(
-                          () => _marks[row['id'] as String] = checked!,
-                        ),
+              Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                ListTile(
+                  title: Text(row['name'] as String),
+                  subtitle: _date == null ? null : Text(_marks[row['id']]! ? 'Present' : 'Absent'),
+                  onTap: _saving ? null : (row['leaveRequests'] as List? ?? []).isEmpty
+                      ? () => _edit(row)
+                      : () => setState(() => _expandedStudent = _expandedStudent == row['id'] ? null : row['id'] as String),
+                  trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                    if ((row['leaveRequests'] as List? ?? []).any((request) =>
+                        noticeCutoff != null && request is Map && (request['date'] as String).compareTo(noticeCutoff) >= 0))
+                      IconButton(
+                        tooltip: 'View leave requests for ${row['name']}',
+                        icon: const Icon(Icons.mark_email_unread_outlined, color: Color(0xFF8A71E0)),
+                        onPressed: _saving ? null : () => setState(() => _expandedStudent = _expandedStudent == row['id'] ? null : row['id'] as String),
+                      ),
+                    if (_date != null) Checkbox(
+                      semanticLabel: 'Present: ${row['name']}',
+                      value: _marks[row['id']],
+                      onChanged: _saving
+                          ? null
+                          : (checked) => setState(
+                              () => _marks[row['id'] as String] = checked!,
+                            ),
+                    ),
+                  ]),
                 ),
-              ),
-            GuidedHighlight(
+                if (_expandedStudent == row['id'])
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: SectionCard(child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                      for (final request in (row['leaveRequests'] as List).cast<Map>()) ...[
+                        Text('${_displayDate(request['date'] as String)}${(request['date'] as String).compareTo(_notificationToday ?? register['today'] as String) > 0 ? ' · Upcoming' : ''}',
+                          style: const TextStyle(fontWeight: FontWeight.w800)),
+                        Text(request['message'] as String),
+                        const SizedBox(height: 6),
+                        Align(alignment: Alignment.centerLeft, child: SizedBox(
+                          width: 150,
+                          child: LeaveSignature(strokes: parseLeaveSignature(request['signature']), height: 45),
+                        )),
+                        const Text('Drawn signature · not independently verified', style: TextStyle(fontSize: 11)),
+                        const SizedBox(height: 10),
+                      ],
+                      if (_date != null) TextButton(onPressed: _saving ? null : () => _edit(row), child: const Text('Edit attendance')),
+                    ])),
+                  ),
+              ]),
+            if (_date != null) GuidedHighlight(
               active: widget.isActive && needsSave && !_saving && _entries.isNotEmpty,
               child: FilledButton(
                 onPressed: _saving || _entries.isEmpty ? null : _save,

@@ -555,6 +555,8 @@ export class SchoolManagementService {
   }
 
   private async deleteInMock(schoolId: string, studentIds: string[], teacherIds: string[], testIds: string[], examIds: string[]) {
+    const leaveDeletion = await this.db.client.from('student_leave_requests').delete().eq('school_id', schoolId);
+    if (leaveDeletion.error) throw new ServiceUnavailableException('Could not remove school leave requests.');
     const directTables = [
       'school_asset_registry', 'school_profile_email_verifications',
       'school_registration_phone_verifications', 'registration_email_verifications',

@@ -1000,6 +1000,14 @@ export function getStudentAttendance() {
   return attendanceRequest(`${API_BASE}/progress/attendance`);
 }
 
+export function getStudentLeaveRequests() {
+  return attendanceRequest(`${API_BASE}/progress/leave`);
+}
+
+export function submitStudentLeaveRequest(payload) {
+  return attendanceRequest(`${API_BASE}/progress/leave`, payload);
+}
+
 async function timetableRequest(url, payload) {
   const res = await fetch(url, {
     headers: await authHeaders(),

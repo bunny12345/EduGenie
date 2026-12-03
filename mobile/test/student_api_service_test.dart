@@ -4,6 +4,23 @@ import 'package:mobile/services/api_client.dart';
 import 'package:mobile/services/student_api_service.dart';
 
 void main() {
+  test('leave submission reports a duplicate request from the server', () async {
+    final dio = Dio();
+    addTearDown(() => dio.close());
+    dio.interceptors.add(InterceptorsWrapper(
+      onRequest: (options, handler) => handler.reject(DioException(
+        requestOptions: options,
+        response: Response(requestOptions: options, statusCode: 409,
+          data: {'message': 'A leave request already exists for this date.', 'error': 'Conflict'}),
+        type: DioExceptionType.badResponse,
+      )),
+    ));
+    final service = StudentApiService(ApiClient(dio: dio));
+    await expectLater(service.submitLeaveRequest({}), throwsA(
+      predicate((error) => error.toString().contains('A leave request already exists for this date.')),
+    ));
+  });
+
   test(
     'student service initializes and loads Home data on every platform',
     () async {

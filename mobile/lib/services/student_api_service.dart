@@ -30,6 +30,11 @@ class StudentApiService {
 
   Future<Map<String, dynamic>> getAttendance() => _get('/progress/attendance', const {});
 
+  Future<Map<String, dynamic>> getLeaveRequests() => _get('/progress/leave', const {});
+
+  Future<Map<String, dynamic>> submitLeaveRequest(Map<String, dynamic> body) =>
+      _post('/progress/leave', body, preferMessage: true);
+
   Future<Map<String, dynamic>> getTimetable({String? date}) =>
       _get('/progress/timetable', {'date': ?date});
 
@@ -55,8 +60,9 @@ class StudentApiService {
 
   Future<Map<String, dynamic>> _post(
     String path,
-    Map<String, dynamic> body,
-  ) async {
+    Map<String, dynamic> body, {
+    bool preferMessage = false,
+  }) async {
     try {
       final res = await _client.dio.post(path, data: body);
       final data = Map<String, dynamic>.from(res.data as Map);
@@ -66,8 +72,11 @@ class StudentApiService {
       return data;
     } on DioException catch (e) {
       final data = e.response?.data;
-      final msg = (data is Map && (data['error'] ?? data['message']) != null)
-          ? (data['error'] ?? data['message']).toString()
+      final detail = data is Map
+          ? (preferMessage ? data['message'] ?? data['error'] : data['error'] ?? data['message'])
+          : null;
+      final msg = detail != null
+          ? detail.toString()
           : (e.message ?? 'Network error');
       throw Exception(msg);
     }

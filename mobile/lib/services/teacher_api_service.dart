@@ -49,10 +49,11 @@ class TeacherApiService {
     required String date,
     required bool saved,
     required List<Map<String, Object>> entries,
+    List<String> leaveIds = const [],
   }) async {
     try {
       final response = await _client.dio.post('/teacher/attendance', data: {
-        'className': className, 'date': date, 'saved': saved, 'entries': entries,
+        'className': className, 'date': date, 'saved': saved, 'entries': entries, 'leaveIds': leaveIds,
       });
       final data = response.data;
       if (data is! Map || data['success'] != true) {

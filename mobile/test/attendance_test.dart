@@ -3,11 +3,16 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile/screens/student/student_attendance_screen.dart';
 import 'package:mobile/screens/student/student_services_screen.dart';
+import 'package:mobile/screens/student/student_leave_screen.dart';
 import 'package:mobile/screens/teacher/teacher_attendance_tab.dart';
 import 'package:mobile/services/api_client.dart';
+import 'package:mobile/services/student_api_service.dart';
 import 'package:mobile/services/teacher_api_service.dart';
+import 'package:mobile/state/student_providers.dart';
 import 'package:mobile/state/teacher_providers.dart';
 import 'package:mobile/widgets/guided_highlight.dart';
+import 'package:mobile/widgets/leave_signature.dart';
+import 'package:mobile/widgets/section_tab_button.dart';
 
 const _period = {'startDate': '2026-04-01', 'endDate': '2026-12-01'};
 
@@ -39,6 +44,7 @@ class _AttendanceApi extends TeacherApiService {
     required String date,
     required bool saved,
     required List<Map<String, Object>> entries,
+    List<String> leaveIds = const [],
   }) async {
     captured = entries;
   }
@@ -59,7 +65,276 @@ class _MultipleClassesApi extends _AttendanceApi {
   };
 }
 
+class _LeaveApi extends StudentApiService {
+  _LeaveApi() : super(ApiClient());
+  Map<String, dynamic>? captured;
+
+  @override
+  Future<Map<String, dynamic>> getLeaveRequests() async => {
+    'period': {'startDate': '2020-01-01', 'endDate': '2099-12-31'},
+    'requests': <Map>[],
+  };
+
+  @override
+  Future<Map<String, dynamic>> submitLeaveRequest(Map<String, dynamic> body) async {
+    captured = body;
+    return {'success': true};
+  }
+}
+
+class _LeaveHistoryApi extends _LeaveApi {
+  @override
+  Future<Map<String, dynamic>> getLeaveRequests() async => {
+    'period': {'startDate': '2026-06-01', 'endDate': '2026-06-02'},
+    'requests': [
+      {'id': 'one', 'date': '2026-06-02', 'message': 'Please excuse me',
+        'signature': [[{'x': 0.1, 'y': 0.2}, {'x': 0.7, 'y': 0.8}]]},
+    ],
+  };
+}
+
+class _RecordsApi extends _AttendanceApi {
+  @override
+  Future<Map<String, dynamic>> getTimetable({String? className, String? date}) async =>
+      {'classes': <String>[], 'className': null, 'period': null, 'date': null};
+}
+
+class _NoticeDatesApi extends _AttendanceApi {
+  @override
+  Future<Map<String, dynamic>> getAttendance({String? className, String? date}) async => {
+    'classes': ['Class 8'], 'className': 'Class 8', 'date': '2026-06-01',
+    'today': '2026-06-03', 'period': _period, 'saved': true, 'leaveIds': ['old'],
+    'students': [
+      {'id': 'a', 'name': 'Alex', 'present': false, 'recorded': true, 'leaveRequests': [
+        {'id': 'old', 'date': '2026-06-01', 'message': 'Old request',
+          'signature': [[{'x': 0.1, 'y': 0.2}, {'x': 0.7, 'y': 0.8}]]},
+      ]},
+      {'id': 'b', 'name': 'Blair', 'present': true, 'recorded': true, 'leaveRequests': [
+        {'id': 'recent', 'date': '2026-06-02', 'message': 'Recent request',
+          'signature': [[{'x': 0.1, 'y': 0.2}, {'x': 0.7, 'y': 0.8}]]},
+      ]},
+    ],
+  };
+}
+
+class _PastAttendanceApi extends _AttendanceApi {
+  bool pastPresent = true;
+  String? savedDate;
+
+  @override
+  Future<Map<String, dynamic>> getAttendance({String? className, String? date}) async {
+    final selected = date ?? '2026-06-02';
+    final past = selected == '2026-06-01';
+    return {
+      'classes': ['Class 8'], 'className': 'Class 8', 'date': selected,
+      'today': '2026-06-02', 'period': _period, 'saved': past, 'leaveIds': <String>[],
+      'students': [{'id': 'a', 'name': 'Alex', 'present': past ? pastPresent : true, 'recorded': past}],
+    };
+  }
+
+  @override
+  Future<void> saveAttendance({
+    required String className, required String date, required bool saved,
+    required List<Map<String, Object>> entries, List<String> leaveIds = const [],
+  }) async {
+    savedDate = date;
+    pastPresent = entries.single['present'] as bool;
+  }
+}
+
+class _LeaveAttendanceApi extends _AttendanceApi {
+  @override
+  Future<Map<String, dynamic>> getAttendance({String? className, String? date}) async => {
+    'classes': ['Class 8'], 'className': 'Class 8', 'date': '2026-06-02',
+    'today': '2026-06-02', 'period': _period, 'saved': false, 'leaveIds': ['leave-1'],
+    'students': [
+      {'id': 'a', 'name': 'Alex', 'present': false, 'recorded': false, 'leaveRequests': [
+        {'id': 'leave-1', 'date': '2026-06-02', 'message': 'Please excuse my absence',
+          'signature': [[{'x': 0.1, 'y': 0.2}, {'x': 0.7, 'y': 0.8}]]},
+      ]},
+    ],
+  };
+}
+
 void main() {
+  testWidgets('class records opens attendance first and preserves its state when switching tabs', (tester) async {
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        teacherApiServiceProvider.overrideWithValue(_RecordsApi()),
+        teacherProfileProvider.overrideWith((ref) async => {}),
+        teacherClassOptionsProvider.overrideWith((ref) async => []),
+      ],
+      child: const MaterialApp(home: Scaffold(body: TeacherClassRecordsTab())),
+    ));
+    await tester.pumpAndSettle();
+    final tabs = tester.widgetList<SectionTabButton>(find.byType(SectionTabButton)).toList();
+    expect(tabs.map((tab) => tab.label), ['Attendance', 'Timetable', 'Report Cards']);
+    expect(tabs.first.selected, isTrue);
+    final checkbox = find.byWidgetPredicate((widget) => widget is Checkbox && widget.semanticLabel == 'Present: Alex');
+    await tester.tap(checkbox);
+    await tester.tap(find.text('Timetable'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Report Cards'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Attendance'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<Checkbox>(checkbox).value, isFalse);
+  });
+
+  testWidgets('student request details are collapsed until the date is opened', (tester) async {
+    await tester.pumpWidget(ProviderScope(
+      overrides: [studentApiServiceProvider.overrideWithValue(_LeaveHistoryApi())],
+      child: const MaterialApp(home: StudentLeaveScreen()),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Please excuse me'), findsNothing);
+    await tester.tap(find.text('Jun 2, 2026'));
+    await tester.pumpAndSettle();
+    expect(find.text('Please excuse me'), findsOneWidget);
+    expect(tester.widget<LeaveSignature>(find.byType(LeaveSignature)).height, 45);
+    await tester.tap(find.text('Jun 2, 2026'));
+    await tester.pumpAndSettle();
+    expect(find.text('Please excuse me'), findsNothing);
+  });
+
+  testWidgets('student selects a date, draws a signature and sends a leave request', (tester) async {
+    final api = _LeaveApi();
+    await tester.pumpWidget(ProviderScope(
+      overrides: [studentApiServiceProvider.overrideWithValue(api)],
+      child: const MaterialApp(home: StudentLeaveScreen()),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Request an absence'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Choose absence date'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Please excuse my absence');
+    await tester.ensureVisible(find.text('✎ Tap to sign'));
+    await tester.tap(find.text('✎ Tap to sign'));
+    await tester.pumpAndSettle();
+    final pad = find.descendant(of: find.byType(AlertDialog), matching: find.byType(LeaveSignature));
+    await tester.drag(pad, const Offset(40, 20));
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Send request'));
+    await tester.tap(find.text('Send request'));
+    await tester.pumpAndSettle();
+    expect(api.captured?['date'], isNotNull);
+    expect(api.captured?['message'], 'Please excuse my absence');
+    expect((api.captured?['signature'] as List).first.length, greaterThan(1));
+    expect(find.text('Leave request sent to your teacher.'), findsOneWidget);
+  });
+
+  testWidgets('student cannot submit a second request for the same date', (tester) async {
+    final api = _LeaveHistoryApi();
+    await tester.pumpWidget(ProviderScope(
+      overrides: [studentApiServiceProvider.overrideWithValue(api)],
+      child: const MaterialApp(home: StudentLeaveScreen()),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Request an absence'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Choose absence date'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(find.text('You have already requested leave for this date. Choose another date.'), findsOneWidget);
+    final button = find.widgetWithText(FilledButton, 'Send request');
+    expect(tester.widget<FilledButton>(button).onPressed, isNull);
+    expect(api.captured, isNull);
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Jun 2, 2026'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('1'));
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(find.text('You have already requested leave for this date. Choose another date.'), findsNothing);
+    expect(tester.widget<FilledButton>(button).onPressed, isNotNull);
+  });
+
+  testWidgets('expired notification disappears while the previous day remains visible', (tester) async {
+    await tester.pumpWidget(ProviderScope(
+      overrides: [teacherApiServiceProvider.overrideWithValue(_NoticeDatesApi())],
+      child: const MaterialApp(home: Scaffold(body: TeacherAttendanceTab())),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('View leave requests for Alex'), findsNothing);
+    expect(find.byTooltip('View leave requests for Blair'), findsOneWidget);
+    await tester.tap(find.text('Alex'));
+    await tester.pumpAndSettle();
+    expect(find.text('Old request'), findsOneWidget);
+  });
+
+  testWidgets('teacher can open a leave notice and review the absent mark', (tester) async {
+    final api = _LeaveAttendanceApi();
+    await tester.pumpWidget(ProviderScope(
+      overrides: [teacherApiServiceProvider.overrideWithValue(api)],
+      child: const MaterialApp(home: Scaffold(body: TeacherAttendanceTab())),
+    ));
+    await tester.pumpAndSettle();
+    final checkbox = find.byWidgetPredicate((widget) => widget is Checkbox && widget.semanticLabel == 'Present: Alex');
+    expect(tester.widget<Checkbox>(checkbox).value, isFalse);
+    await tester.tap(find.text('Alex'));
+    await tester.pumpAndSettle();
+    expect(find.text('Please excuse my absence'), findsOneWidget);
+    expect(find.text('Drawn signature · not independently verified'), findsOneWidget);
+    expect(find.byType(LeaveSignature), findsOneWidget);
+    expect(tester.widget<LeaveSignature>(find.byType(LeaveSignature)).height, 45);
+  });
+
+  testWidgets('teacher can select a past day and save a correction', (tester) async {
+    final api = _PastAttendanceApi();
+    await tester.pumpWidget(ProviderScope(
+      overrides: [teacherApiServiceProvider.overrideWithValue(api)],
+      child: const MaterialApp(home: Scaffold(body: TeacherAttendanceTab())),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Jun 2, 2026'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('1'));
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(find.text('Jun 1, 2026'), findsOneWidget);
+    final checkbox = find.byWidgetPredicate((widget) => widget is Checkbox && widget.semanticLabel == 'Present: Alex');
+    await tester.tap(checkbox);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Save corrections'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save corrections'));
+    await tester.pumpAndSettle();
+    expect(api.savedDate, '2026-06-01');
+    expect(api.pastPresent, isFalse);
+    expect(find.text('Attendance saved.'), findsOneWidget);
+  });
+
+  testWidgets('signature dialog fits a small dark screen with larger text', (tester) async {
+    tester.view.physicalSize = const Size(320, 700);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(ProviderScope(
+      overrides: [studentApiServiceProvider.overrideWithValue(_LeaveApi())],
+      child: MaterialApp(
+        theme: ThemeData.dark(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(1.5)),
+          child: child!,
+        ),
+        home: const StudentLeaveScreen(),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Request an absence'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('✎ Tap to sign'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('✎ Tap to sign'));
+    await tester.pumpAndSettle();
+    expect(find.text('Parent signature'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('multiple attendance classes require an explicit choice', (tester) async {
     final api = _MultipleClassesApi();
     await tester.pumpWidget(ProviderScope(
@@ -101,6 +376,7 @@ void main() {
     await tester.pumpAndSettle();
     final save = find.text('Save attendance');
     await tester.ensureVisible(save);
+    await tester.pumpAndSettle();
     await tester.tap(save);
     await tester.pumpAndSettle();
     expect(api.captured, [
@@ -140,5 +416,77 @@ void main() {
     expect(find.text('My attendance'), findsOneWidget);
     expect(find.text('0%'), findsOneWidget);
     expect(find.text('Only saved roll-call days count.'), findsOneWidget);
+  });
+
+  testWidgets('student calendar shows saved marks and navigates months', (tester) async {
+    final semantics = tester.ensureSemantics();
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        studentAttendanceProvider.overrideWith((ref) async => {
+          'period': _period,
+          'percentage': 50,
+          'recordedDays': 2,
+          'presentDays': 1,
+          'absentDays': 1,
+          'records': [
+            {'date': '2026-06-02', 'present': false},
+            {'date': '2026-06-01', 'present': true},
+          ],
+        }),
+      ],
+      child: const MaterialApp(home: StudentAttendanceScreen()),
+    ));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Attendance history'));
+    await tester.pumpAndSettle();
+    expect(find.text('June 2026'), findsOneWidget);
+    expect(find.bySemanticsLabel('Jun 1, 2026: Present'), findsOneWidget);
+    expect(find.bySemanticsLabel('Jun 2, 2026: Absent'), findsOneWidget);
+    expect(find.bySemanticsLabel('Jun 3, 2026: Not recorded'), findsOneWidget);
+    await tester.tap(find.byTooltip('Previous attendance month'));
+    await tester.pumpAndSettle();
+    expect(find.text('May 2026'), findsOneWidget);
+    await tester.tap(find.byTooltip('Previous attendance month'));
+    await tester.pumpAndSettle();
+    expect(find.text('April 2026'), findsOneWidget);
+    final previous = find.ancestor(of: find.byTooltip('Previous attendance month'), matching: find.byType(IconButton));
+    expect(tester.widget<IconButton>(previous).onPressed, isNull);
+    await tester.tap(find.byTooltip('Next attendance month'));
+    await tester.pumpAndSettle();
+    expect(find.text('May 2026'), findsOneWidget);
+    semantics.dispose();
+  });
+
+  testWidgets('attendance calendar fits small screens with large text in dark mode', (tester) async {
+    tester.view.physicalSize = const Size(320, 700);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        studentAttendanceProvider.overrideWith((ref) async => {
+          'period': _period,
+          'percentage': null,
+          'recordedDays': 0,
+          'presentDays': 0,
+          'absentDays': 0,
+          'records': <Map>[],
+        }),
+      ],
+      child: MaterialApp(
+        theme: ThemeData.dark(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(2)),
+          child: child!,
+        ),
+        home: const StudentAttendanceScreen(),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView), const Offset(0, -600));
+    await tester.pumpAndSettle();
+    expect(find.text('Attendance history'), findsOneWidget);
+    expect(find.text('Not recorded'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }

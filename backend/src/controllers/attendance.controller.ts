@@ -10,9 +10,48 @@ import { SupabaseService } from '../supabase.service';
 type AttendanceRequest = { user?: { sub?: string; role?: string; schoolId?: string } };
 type AttendanceRow = { student_id: string; attendance_date: string; present: boolean; class_key: string };
 type Entry = { studentId: string; present: boolean };
+type Point = { x: number; y: number };
+type LeaveRow = { id: string; student_id: string; leave_date: string; message: string; signature: Point[][]; created_at: string };
 const table = 'class_attendance';
+const leaveTable = 'student_leave_requests';
 const classKey = (value: string) => value.trim().toLowerCase();
 const schoolToday = () => localDate(Date.now(), 'Asia/Kolkata')!;
+const mockLocks = new Map<string, Promise<void>>();
+
+async function withMockLock<T>(schoolId: string, scope: 'class' | 'student', key: string, date: string, action: () => Promise<T>): Promise<T> {
+  const lockKey = JSON.stringify([schoolId, scope, key, date]);
+  const previous = mockLocks.get(lockKey);
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => { release = resolve; });
+  mockLocks.set(lockKey, current);
+  if (previous) await previous;
+  try { return await action(); }
+  finally {
+    release();
+    if (mockLocks.get(lockKey) === current) mockLocks.delete(lockKey);
+  }
+}
+
+function validateSignature(value: unknown): Point[][] {
+  if (!Array.isArray(value) || !value.length || value.length > 100) throw new BadRequestException('Please draw a signature.');
+  let count = 0;
+  const strokes = value.map((stroke: unknown) => {
+    if (!Array.isArray(stroke) || !stroke.length) throw new BadRequestException('Invalid signature.');
+    return stroke.map((point: unknown) => {
+      count++;
+      if (!point || typeof point !== 'object') throw new BadRequestException('Invalid signature.');
+      const { x, y } = point as Record<string, unknown>;
+      if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > 1 || y < 0 || y > 1) {
+        throw new BadRequestException('Invalid signature.');
+      }
+      return { x, y };
+    });
+  });
+  if (count < 2 || count > 2000 || !strokes.some((stroke) => stroke.some((point) => point.x !== stroke[0].x || point.y !== stroke[0].y))) {
+    throw new BadRequestException('Please draw a signature with fewer strokes.');
+  }
+  return strokes;
+}
 
 @Controller()
 @UseGuards(AuthGuard)
@@ -62,6 +101,19 @@ export class AttendanceController {
     }
   }
 
+  private async readLeaves(apply: (query: ReturnType<SupabaseService['client']['from']>) => unknown): Promise<LeaveRow[]> {
+    const rows: LeaveRow[] = [];
+    for (let offset = 0; ; offset += 500) {
+      const query = this.db.client.from(leaveTable).select('id,student_id,leave_date,message,signature,created_at');
+      apply(query);
+      const { data, error } = await query.order('leave_date').order('id').range(offset, offset + 499);
+      if (error) this.fail(error);
+      const page: LeaveRow[] = data || [];
+      rows.push(...page);
+      if (page.length < 500) return rows;
+    }
+  }
+
   private async roster(schoolId: string, className: string) {
     const students = await this.auth.listSchoolProgressStudents(schoolId);
     return students.filter((student) => classKey(student.className) === classKey(className));
@@ -71,25 +123,34 @@ export class AttendanceController {
   async register(@Req() req: AttendanceRequest, @Query('className') className?: string, @Query('date') requestedDate?: string) {
     const ctx = await this.teacher(req, className);
     const today = schoolToday();
+    const yesterday = new Date(Date.parse(`${today}T00:00:00Z`) - 86400000).toISOString().slice(0, 10);
     const latest = ctx.period && ctx.period.endDate < today ? ctx.period.endDate : today;
     const date = requestedDate !== undefined ? this.validateDate(requestedDate, ctx.period, today)
       : ctx.period && latest >= ctx.period.startDate ? latest : null;
     const base = { success: true, classes: ctx.classes, className: ctx.className, period: ctx.period, today, date };
-    if (!ctx.className || !date) return { ...base, saved: false, students: [] };
+    if (!ctx.className || !ctx.period) return { ...base, saved: false, leaveIds: [], students: [] };
     const key = classKey(ctx.className);
-    const [roster, rows] = await Promise.all([
+    const [roster, rows, leaves] = await Promise.all([
       this.roster(ctx.schoolId, ctx.className),
-      this.readRows((q) => q.eq('school_id', ctx.schoolId).eq('class_key', key).eq('attendance_date', date)),
+      date ? this.readRows((q) => q.eq('school_id', ctx.schoolId).eq('class_key', key).eq('attendance_date', date)) : Promise.resolve([]),
+      this.readLeaves((q) => q.eq('school_id', ctx.schoolId).eq('class_key', key)
+        .gte('leave_date', date && date < yesterday ? date : yesterday).lte('leave_date', ctx.period!.endDate)),
     ]);
     const byId = new Map(rows.map((row) => [row.student_id, row.present]));
+    const currentLeaves = leaves.filter((leave) => leave.leave_date === date);
     return {
-      ...base, saved: rows.length > 0,
-      students: roster.map(({ id, name }) => ({ id, name, present: byId.get(id) ?? true, recorded: byId.has(id) })),
+      ...base, saved: rows.length > 0, leaveIds: currentLeaves.map((leave) => leave.id).sort(),
+      students: roster.filter(({ id }) => date || leaves.some((leave) => leave.student_id === id)).map(({ id, name }) => ({
+        id, name, present: byId.get(id) ?? !currentLeaves.some((leave) => leave.student_id === id),
+        recorded: byId.has(id),
+        leaveRequests: leaves.filter((leave) => leave.student_id === id && (leave.leave_date === date || leave.leave_date >= yesterday))
+          .map(({ id: leaveId, leave_date, message, signature, created_at }) => ({ id: leaveId, date: leave_date, message, signature, createdAt: created_at })),
+      })),
     };
   }
 
   @Post('teacher/attendance')
-  async save(@Req() req: AttendanceRequest, @Body() body: { className?: string; date?: string; saved?: boolean; entries?: Entry[] }) {
+  async save(@Req() req: AttendanceRequest, @Body() body: { className?: string; date?: string; saved?: boolean; entries?: Entry[]; leaveIds?: string[] }) {
     if (typeof body?.className !== 'string' || typeof body.saved !== 'boolean' || !Array.isArray(body.entries) || !body.entries.length) {
       throw new BadRequestException('Choose a class, date and at least one student.');
     }
@@ -110,23 +171,92 @@ export class AttendanceController {
     if (body.saved !== (existing.length > 0) || (!body.saved && entries.size !== allowed.size)) {
       throw new ConflictException('The register or roster changed. Refresh before saving attendance.');
     }
+    if (body.leaveIds !== undefined && (!Array.isArray(body.leaveIds) || body.leaveIds.some((id) => typeof id !== 'string'))) {
+      throw new BadRequestException('Refresh the register before saving attendance.');
+    }
     const now = new Date().toISOString();
     const rows = [...entries].map(([student_id, present]) => ({
       school_id: ctx.schoolId, class_key: key, attendance_date: date, student_id, present,
       updated_by: ctx.teacherId, updated_at: now,
     }));
     if (this.db.client.isMock) {
-      for (const row of rows) {
-        const result = existing.some((mark) => mark.student_id === row.student_id)
-          ? await this.db.client.from(table).update(row).eq('school_id', row.school_id).eq('class_key', key).eq('attendance_date', date).eq('student_id', row.student_id)
-          : await this.db.client.from(table).insert([row]).select();
-        if (result.error) this.fail(result.error);
-      }
+      await withMockLock(ctx.schoolId, 'class', key, date, async () => {
+        const [current, marks] = await Promise.all([
+          this.readLeaves((q) => q.eq('school_id', ctx.schoolId).eq('class_key', key).eq('leave_date', date)),
+          this.readRows((q) => q.eq('school_id', ctx.schoolId).eq('class_key', key).eq('attendance_date', date)),
+        ]);
+        if (body.saved !== (marks.length > 0) || JSON.stringify(current.map((leave) => leave.id).sort()) !== JSON.stringify([...(body.leaveIds || [])].sort())) {
+          throw new ConflictException('Attendance or leave requests changed. Refresh before saving.');
+        }
+        for (const row of rows) {
+          const result = marks.some((mark) => mark.student_id === row.student_id)
+            ? await this.db.client.from(table).update(row).eq('school_id', row.school_id).eq('class_key', key).eq('attendance_date', date).eq('student_id', row.student_id)
+            : await this.db.client.from(table).insert([row]).select();
+          if (result.error) this.fail(result.error);
+        }
+      });
     } else {
-      const result = body.saved
-        ? await this.db.client.from(table).upsert(rows, { onConflict: 'school_id,class_key,attendance_date,student_id' })
-        : await this.db.client.from(table).insert(rows);
-      if (result.error?.code === '23505') throw new ConflictException('This register was just saved. Refresh before making corrections.');
+      const result = await this.db.client.rpc('save_class_attendance_with_leaves', {
+        p_school_id: ctx.schoolId, p_class_key: key, p_date: date, p_teacher_id: ctx.teacherId,
+        p_saved: body.saved, p_leave_ids: [...(body.leaveIds || [])].sort(), p_entries: [...entries].map(([studentId, present]) => ({ studentId, present })),
+      });
+      if (result.error?.code === 'P0001' || result.error?.code === '23505') throw new ConflictException('Attendance or leave requests changed. Refresh before saving.');
+      if (result.error) this.fail(result.error);
+    }
+    return { success: true };
+  }
+
+  @Get('progress/leave')
+  async studentLeaves(@Req() req: AttendanceRequest) {
+    const id = requireStudentIdentity(req);
+    const profile = await this.auth.resolveStudentProfile(id);
+    if (!profile.schoolId || !profile.className) throw new ForbiddenException('Your student account is not linked to a school and class.');
+    const period = await this.learning.getSchoolProgressPeriod(profile.schoolId);
+    const rows = period ? await this.readLeaves((q) => q.eq('school_id', profile.schoolId).eq('student_id', id)
+      .gte('leave_date', period.startDate).lte('leave_date', period.endDate)) : [];
+    return { success: true, period, today: schoolToday(), requests: rows.map(({ id: leaveId, leave_date, message, signature, created_at }) =>
+      ({ id: leaveId, date: leave_date, message, signature, createdAt: created_at })) };
+  }
+
+  @Post('progress/leave')
+  async submitLeave(@Req() req: AttendanceRequest, @Body() body: { date?: unknown; message?: unknown; signature?: unknown }) {
+    const id = requireStudentIdentity(req);
+    const profile = await this.auth.resolveStudentProfile(id);
+    if (!profile.schoolId || !profile.className) throw new ForbiddenException('Your student account is not linked to a school and class.');
+    const period = await this.learning.getSchoolProgressPeriod(profile.schoolId);
+    if (!period) throw new BadRequestException('Ask your school admin to set the Progress Graph dates first.');
+    const { startDate: date } = validateProgressPeriod({ startDate: body?.date, endDate: body?.date });
+    if (date < period.startDate || date > period.endDate) throw new BadRequestException('Choose a date within the school period.');
+    if (typeof body?.message !== 'string' || !body.message.trim() || body.message.trim().length > 2000) {
+      throw new BadRequestException('Write a request of up to 2000 characters.');
+    }
+    const signature = validateSignature(body.signature);
+    const key = classKey(profile.className);
+    if (this.db.client.isMock) {
+      await withMockLock(profile.schoolId, 'student', id, date, () => withMockLock(profile.schoolId, 'class', key, date, async () => {
+        const existing = await this.readLeaves((q) => q.eq('school_id', profile.schoolId).eq('student_id', id).eq('leave_date', date));
+        if (existing.length) throw new ConflictException('A leave request already exists for this date.');
+        const result = await this.db.client.from(leaveTable).insert([{
+          school_id: profile.schoolId, class_key: key, student_id: id, leave_date: date,
+          message: (body.message as string).trim(), signature, created_at: new Date().toISOString(),
+        }]).select();
+        if (result.error) this.fail(result.error);
+        const updated = await this.db.client.from(table).update({ present: false, updated_by: id, updated_at: new Date().toISOString() })
+          .eq('school_id', profile.schoolId).eq('class_key', key).eq('attendance_date', date).eq('student_id', id);
+        if (updated.error) {
+          const rollback = await this.db.client.from(leaveTable).delete().eq('id', result.data[0].id);
+          if (rollback.error) this.logger.error('Unable to roll back a failed mock leave request.');
+          this.fail(updated.error);
+        }
+      }));
+    } else {
+      const existing = await this.readLeaves((q) => q.eq('school_id', profile.schoolId).eq('student_id', id).eq('leave_date', date));
+      if (existing.length) throw new ConflictException('A leave request already exists for this date.');
+      const result = await this.db.client.rpc('submit_student_leave', {
+        p_school_id: profile.schoolId, p_class_key: key, p_student_id: id, p_date: date,
+        p_message: body.message.trim(), p_signature: signature,
+      });
+      if (result.error?.code === '23505') throw new ConflictException('A leave request already exists for this date.');
       if (result.error) this.fail(result.error);
     }
     return { success: true };

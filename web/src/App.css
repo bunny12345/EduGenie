@@ -5994,8 +5994,67 @@ textarea {
 }
 .td-attendance-edit { border: 1px solid #a6a4ce; border-radius: 12px; margin: 0 0 12px; }
 .td-attendance-edit button { margin: 0 6px 6px 0; }
-.eg-attendance { margin-top: 16px; padding: 16px; border: 1px solid #a6a4ce66; border-radius: 16px; }
+.td-attendance-leaves { margin-top: 6px; max-width: 360px; }
+.td-attendance-leaves summary { cursor: pointer; color: #6751ca; font-weight: 700; font-size: 12px; }
+.td-attendance-leave { margin: 8px 0; padding: 10px; border: 1px solid #a6a4ce66; border-radius: 12px; overflow-wrap: anywhere; }
+.td-attendance-leave p { white-space: pre-wrap; }
+.td-attendance-leave .eg-leave-signature-image { max-width: 150px; height: 45px; border: 1px solid #e6e2f1; }
+.td-attendance-leave small { display: block; margin-top: 5px; }
+.eg-attendance { margin-top: 16px; max-width: 760px; }
+.eg-attendance-hero { padding: 22px; border-radius: 22px; color: #fff; background: linear-gradient(130deg, #34215f, #6046b5 58%, #b14c8d); box-shadow: 0 8px 24px #49318133; }
+.eg-attendance-hero-top, .eg-attendance-calendar-title, .eg-attendance-month { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.eg-attendance-hero-top span { font-size: 10px; letter-spacing: .12em; font-weight: 800; color: #e8dfff; }
+.eg-attendance-hero h4 { margin: 3px 0; font-size: 22px; color: #fff; }
+.eg-attendance-hero p { margin: 8px 0; color: #f1eaff; }
+.eg-attendance .eg-attendance-hero button { color: #fff; background: #ffffff20; border-color: #ffffff77; white-space: nowrap; }
 .eg-attendance-score { display: block; font-size: clamp(2rem, 7vw, 3rem); margin: 8px 0; }
+.eg-attendance-progress { height: 7px; background: #ffffff40; border-radius: 8px; overflow: hidden; }
+.eg-attendance-progress span { display: block; height: 100%; background: #a7ffcf; border-radius: inherit; }
+.eg-attendance-calendar { margin-top: 16px; padding: 20px; border: 1px solid #a6a4ce66; border-radius: 20px; background: var(--card, #fff); }
+.eg-attendance-calendar-title h4 { margin: 0; font-size: 18px; }
+.eg-attendance-calendar-title p { margin: 4px 0; opacity: .7; font-size: 13px; }
+.eg-attendance-calendar-title > span { color: #8d65da; font-size: 24px; }
+.eg-attendance-month { margin: 12px 0; }
+.eg-attendance .eg-attendance-month button { min-width: 40px; background: #eee8ff; color: #4a2d8e; border-color: transparent; font-size: 20px; padding: 3px 10px; }
+.eg-attendance .eg-attendance-month button:disabled { opacity: .35; cursor: default; }
+.eg-attendance-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; }
+.eg-attendance-weekday { text-align: center; font-size: 11px; font-weight: 800; opacity: .65; }
+.eg-attendance-day { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-height: 48px; border-radius: 10px; background: #f3f1fa; color: #4a4165; font-size: 13px; }
+.eg-attendance-day.present { background: #def7e9; color: #11683d; }
+.eg-attendance-day.absent { background: #ffeaeb; color: #aa2639; }
+.eg-attendance-day.outside { opacity: .4; }
+.eg-attendance-day b { line-height: 1; font-size: 15px; }
+.eg-attendance-legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 14px; font-size: 12px; }
+.eg-attendance-legend b { color: #6b617b; }
+.eg-attendance-legend b.present { color: #16844e; }
+.eg-attendance-legend b.absent { color: #be344b; }
+@media (max-width: 420px) { .eg-attendance-calendar { padding: 12px; } .eg-attendance-grid { gap: 3px; } .eg-attendance-day { min-height: 42px; } }
+.eg-leave { margin-top: 16px; max-width: 720px; }
+.eg-leave-hero { padding: 20px; color: #fff; border-radius: 20px; background: linear-gradient(130deg, #34215f, #6046b5 58%, #b14c8d); }
+.eg-leave-hero h4 { color: #fff; font-size: 21px; margin: 4px 0; }
+.eg-leave-hero p { color: #efe7ff; margin: 4px 0; }
+.eg-leave-hero span { color: #ffe580; }
+.eg-leave button { font: inherit; border: 1px solid #9c8ac877; border-radius: 10px; padding: 9px 14px; cursor: pointer; }
+.eg-leave button:disabled { opacity: .6; cursor: default; }
+.eg-leave .eg-leave-primary { background: #6046b5; border-color: #6046b5; color: #fff; margin-top: 12px; }
+.eg-leave-form, .eg-leave-history { margin-top: 16px; padding: 16px; border: 1px solid #a6a4ce66; border-radius: 16px; background: var(--card, #fff); }
+.eg-leave-form label { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; font-weight: 700; }
+.eg-leave-form input, .eg-leave-form textarea { font: inherit; padding: 10px; border: 1px solid #a6a4ce; border-radius: 10px; width: 100%; box-sizing: border-box; }
+.eg-leave-label { display: block; font-weight: 700; margin-bottom: 6px; }
+.eg-leave .eg-leave-signature-button { display: block; background: #fff; color: #5b47a3; border: 2px dashed #aa9bd4; width: min(100%, 300px); height: 90px; }
+.eg-leave-signature-image { display: block; width: 100%; height: 65px; background: #fff; border-radius: 8px; }
+.eg-leave-form small, .eg-leave-history small { display: block; margin-top: 6px; opacity: .75; }
+.eg-leave-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.eg-leave-history h4 { margin: 0 0 10px; }
+.eg-leave-history details { padding: 12px; border: 1px solid #a6a4ce66; border-radius: 12px; margin-top: 10px; overflow-wrap: anywhere; }
+.eg-leave-history summary { cursor: pointer; font-weight: 700; }
+.eg-leave-history details p { white-space: pre-wrap; }
+.eg-leave-history .eg-leave-signature-image { max-width: 150px; height: 45px; border: 1px solid #e6e2f1; }
+.eg-leave-error { color: #c53b54; }
+.eg-leave-modal { position: fixed; inset: 0; z-index: 3000; display: grid; place-items: center; padding: 16px; background: #11102aab; }
+.eg-leave-sign-dialog { width: min(100%, 520px); max-height: calc(100vh - 32px); overflow-y: auto; box-sizing: border-box; padding: 20px; background: var(--card, #fff); border-radius: 22px; box-shadow: 0 16px 40px #0005; }
+.eg-leave-sign-dialog h4 { margin: 0; }
+.eg-leave-drawing { display: block; width: 100%; height: 190px; background: #fff; border: 2px dashed #a99acb; border-radius: 14px; touch-action: none; }
 
 .td-progress-svg {
   width: 100%;

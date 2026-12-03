@@ -5,6 +5,7 @@ import '../../widgets/student_shortcut_tile.dart';
 import 'student_support_screen.dart';
 import 'student_attendance_screen.dart';
 import 'student_timetable_screen.dart';
+import 'student_leave_screen.dart';
 
 /// School services use the same raised shortcuts as student Home.
 class StudentServicesScreen extends StatefulWidget {
@@ -167,6 +168,10 @@ class _StudentServicesScreenState extends State<StudentServicesScreen> {
                             } else if (service.label == 'Attendance') {
                               Navigator.of(context).push(MaterialPageRoute<void>(
                                 builder: (_) => const StudentAttendanceScreen(),
+                              ));
+                            } else if (service.label == 'Leaves') {
+                              Navigator.of(context).push(MaterialPageRoute<void>(
+                                builder: (_) => const StudentLeaveScreen(),
                               ));
                             } else if (service.label == 'Class Schedule') {
                               Navigator.of(context).push(MaterialPageRoute<void>(

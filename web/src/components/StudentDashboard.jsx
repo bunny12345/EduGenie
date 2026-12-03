@@ -50,6 +50,7 @@ import SamAvatar from './SamAvatar';
 import QuickSamBubble from './QuickSamBubble';
 import TechnicalSupport from './TechnicalSupport';
 import { StudentAttendance } from './Attendance';
+import StudentLeave from './StudentLeave';
 import { StudentTimetable } from './Timetable';
 import useVisiblePanels from '../hooks/useVisiblePanels';
 import useStrictExam, { useExamAccess } from '../hooks/useStrictExam';
@@ -4559,6 +4560,8 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
                 <TechnicalSupport key={studentId} />
               ) : selectedSchoolService?.type === 'attendance' ? (
                 <StudentAttendance key={studentId} />
+              ) : selectedSchoolService?.type === 'leaves' ? (
+                <StudentLeave key={studentId} />
               ) : selectedSchoolService?.type === 'schedule' ? (
                 <StudentTimetable key={studentId} />
               ) : selectedSchoolService ? (

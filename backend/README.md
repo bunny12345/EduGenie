@@ -484,6 +484,15 @@ dates; roll-call dates follow the graph's Asia/Kolkata calendar. Students only
 see their own attendance. The percentage is present days divided by days with
 a saved mark for that student; unrecorded days do not count.
 
+For signed leave requests, apply
+[the leave migration](db/migrations/20261203_student_leave_requests.sql), then
+[the unique-date migration](db/migrations/20261204_leave_request_unique_student_date.sql)
+before deploying the updated backend. The second migration stops without
+changing data if duplicate student/date requests already exist across classes;
+review and resolve those records before retrying. It does not delete requests.
+Teacher notification indicators expire after the following school day, while
+stored requests remain available for review. No migration runs automatically.
+
 ### Schoolwork updates in Sam
 
 Home Sam answers questions such as “What homework is due today?”, “Did I

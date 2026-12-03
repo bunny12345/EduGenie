@@ -2736,6 +2736,13 @@ export class StudentAuthService implements OnModuleInit {
     const existing = await this.loadStudentForSchool(studentId, schoolId);
     if (!existing) return { ok: false, error: 'Student not found in this school' };
 
+    const leaveDeletion = await this.db.client.from('student_leave_requests').delete()
+      .eq('school_id', schoolId).eq('student_id', studentId);
+    if (leaveDeletion.error && leaveDeletion.error.code !== '42P01') {
+      Logger.error('Unable to remove student leave requests.', 'StudentAuth');
+      throw new ServiceUnavailableException('Could not delete the student. Please try again.');
+    }
+
     this.removeStudentAccount(studentId);
 
     // Everything keyed off the student, removed newest-dependency first so no
