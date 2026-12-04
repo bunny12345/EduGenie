@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
@@ -5,6 +7,8 @@ import 'package:intl/intl.dart';
 import '../../state/student_providers.dart';
 import '../../widgets/leave_signature.dart';
 import '../../widgets/section_card.dart';
+import '../../widgets/image_source_sheet.dart';
+import '../../widgets/leave_photo_button.dart';
 
 class StudentLeaveScreen extends ConsumerStatefulWidget {
   const StudentLeaveScreen({super.key});
@@ -20,6 +24,9 @@ class _StudentLeaveScreenState extends ConsumerState<StudentLeaveScreen> {
   String? _notice;
   bool _open = false;
   bool _busy = false;
+  bool _messageExpanded = false;
+  bool _pickingPhoto = false;
+  Map<String, String>? _photo;
   List<List<Offset>> _strokes = [];
 
   @override
@@ -107,23 +114,57 @@ class _StudentLeaveScreenState extends ConsumerState<StudentLeaveScreen> {
     if (mounted) setState(() => _strokes = draft);
   }
 
+  Future<void> _pickPhoto() async {
+    setState(() { _pickingPhoto = true; _error = null; });
+    try {
+      final files = await pickImagesWithSourceChoice(context, limit: 1);
+      if (files.isEmpty) return;
+      final bytes = await files.first.readAsBytes();
+      final mime = bytes.length >= 12 && bytes[0] == 255 && bytes[1] == 216 && bytes[2] == 255
+          ? 'image/jpeg'
+          : bytes.length >= 12 && bytes[0] == 137 && bytes[1] == 80 && bytes[2] == 78 && bytes[3] == 71
+              ? 'image/png'
+              : bytes.length >= 12 && ascii.decode(bytes.sublist(0, 4), allowInvalid: true) == 'RIFF' &&
+                  ascii.decode(bytes.sublist(8, 12), allowInvalid: true) == 'WEBP'
+                  ? 'image/webp' : null;
+      if (mime == null || bytes.length > 2 * 1024 * 1024) {
+        throw const FormatException('Choose a JPEG, PNG or WebP photo up to 2 MB. Try a smaller photo.');
+      }
+      if (mounted) {
+        setState(() => _photo = {
+          'fileName': files.first.name.substring(0, files.first.name.length.clamp(0, 120)),
+          'dataUrl': 'data:$mime;base64,${base64Encode(bytes)}',
+        });
+      }
+    } catch (error) {
+      debugPrint('Leave photo selection failed (${error.runtimeType}).');
+      if (mounted) {
+        setState(() => _error = error is FormatException
+            ? error.message : 'Could not open the camera or photos. Check photo permissions and try again.');
+      }
+    } finally {
+      if (mounted) setState(() => _pickingPhoto = false);
+    }
+  }
+
   Future<void> _submit() async {
     if (_duplicateDate) {
       setState(() => _error = 'You have already requested leave for this date. Choose another date.');
       return;
     }
-    if (_date == null || _message.text.trim().isEmpty || !_hasSignature) {
-      setState(() => _error = 'Choose a date, write your request and ask a parent to sign.');
+    if (_date == null || (_message.text.trim().isEmpty && _photo == null) || !_hasSignature) {
+      setState(() => _error = 'Choose a date, write your request or attach a photo, and ask a parent to sign.');
       return;
     }
     setState(() { _busy = true; _error = _notice = null; });
     try {
       await ref.read(studentApiServiceProvider).submitLeaveRequest({
         'date': _date, 'message': _message.text.trim(),
+        if (_photo != null) 'photo': _photo,
         'signature': [for (final stroke in _strokes) [for (final p in stroke) {'x': p.dx, 'y': p.dy}]],
       });
       if (!mounted) return;
-      setState(() { _date = null; _message.clear(); _strokes = []; _open = false; _notice = 'Leave request sent to your teacher.'; });
+      setState(() { _date = null; _message.clear(); _messageExpanded = false; _photo = null; _strokes = []; _open = false; _notice = 'Leave request sent to your teacher.'; });
       await _load();
     } catch (error) {
       if (mounted) setState(() => _error = error.toString().replaceFirst('Exception: ', ''));
@@ -176,8 +217,33 @@ class _StudentLeaveScreenState extends ConsumerState<StudentLeaveScreen> {
               if (_duplicateDate)
                 const ErrorInline(message: 'You have already requested leave for this date. Choose another date.'),
               const SizedBox(height: 10),
-              TextField(controller: _message, enabled: !_busy, maxLength: 2000, minLines: 3, maxLines: 6,
-                decoration: const InputDecoration(labelText: 'Message to your teacher', hintText: 'Explain why you need to be away.')),
+              OutlinedButton.icon(
+                onPressed: _busy || _pickingPhoto ? null : _pickPhoto,
+                icon: const Icon(Icons.add_photo_alternate_outlined),
+                label: Text(_pickingPhoto ? 'Preparing photo…' : _photo == null ? 'Add handwritten request photo' : 'Replace request photo'),
+              ),
+              const Text('Take a photo or choose one from Photos. JPEG, PNG or WebP, up to 2 MB. A photo can replace the typed message; your parent must still sign below.',
+                style: TextStyle(fontSize: 12)),
+              if (_photo != null) ...[
+                const SizedBox(height: 8),
+                ClipRRect(borderRadius: BorderRadius.circular(12), child: Image.memory(
+                  base64Decode(_photo!['dataUrl']!.split(',').last), height: 130, fit: BoxFit.contain,
+                  semanticLabel: 'Selected request photo',
+                  errorBuilder: (_, _, _) => const ErrorInline(message: 'The selected photo cannot be displayed. Please replace it.'),
+                )),
+                LeavePhotoButton(loadPhoto: () async => {'photo': _photo}),
+                TextButton.icon(onPressed: _busy || _pickingPhoto ? null : () => setState(() => _photo = null),
+                  icon: const Icon(Icons.delete_outline), label: const Text('Remove request photo')),
+              ],
+              Align(alignment: Alignment.centerRight, child: TextButton.icon(
+                onPressed: _busy ? null : () => setState(() => _messageExpanded = !_messageExpanded),
+                icon: Icon(_messageExpanded ? Icons.close_fullscreen : Icons.open_in_full, size: 16),
+                label: Text(_messageExpanded ? 'Collapse message' : 'Expand message'),
+              )),
+              TextField(controller: _message, enabled: !_busy, maxLength: 2000,
+                minLines: _messageExpanded ? 8 : 3, maxLines: _messageExpanded ? 16 : 6,
+                decoration: InputDecoration(labelText: 'Message to your teacher',
+                  hintText: _photo == null ? 'Explain why you need to be away.' : 'Optional note about your photo.')),
               const SizedBox(height: 8),
               const Text("Parent's drawn signature", style: TextStyle(fontWeight: FontWeight.w700)),
               const SizedBox(height: 6),
@@ -187,8 +253,8 @@ class _StudentLeaveScreenState extends ConsumerState<StudentLeaveScreen> {
               ),
               const Text('A drawn signature is not independently verified.', style: TextStyle(fontSize: 12)),
               const SizedBox(height: 10),
-              FilledButton(onPressed: _busy || _duplicateDate ? null : _submit, child: Text(_busy ? 'Sending…' : 'Send request')),
-              TextButton(onPressed: _busy ? null : () => setState(() => _open = false), child: const Text('Close form')),
+              FilledButton(onPressed: _busy || _pickingPhoto || _duplicateDate ? null : _submit, child: Text(_busy ? 'Sending…' : 'Send request')),
+              TextButton(onPressed: _busy || _pickingPhoto ? null : () => setState(() => _open = false), child: const Text('Close form')),
             ])),
           SectionCard(child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             Text('Your requests', style: Theme.of(context).textTheme.titleMedium),
@@ -203,6 +269,8 @@ class _StudentLeaveScreenState extends ConsumerState<StudentLeaveScreen> {
                   style: const TextStyle(fontWeight: FontWeight.w700)),
                 children: [
                   Align(alignment: Alignment.centerLeft, child: Text(request['message'] as String)),
+                  if (request['hasPhoto'] == true) LeavePhotoButton(loadPhoto: () =>
+                    ref.read(studentApiServiceProvider).getLeavePhoto(request['id'] as String)),
                   const SizedBox(height: 6),
                   Align(alignment: Alignment.centerLeft, child: SizedBox(
                     width: 150,

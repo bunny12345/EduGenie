@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { StudentAttendance, TeacherAttendance } from './Attendance';
-import { getStudentAttendance, getTeacherAttendance, saveTeacherAttendance } from '../api';
+import { getLeaveRequestPhoto, getStudentAttendance, getTeacherAttendance, saveTeacherAttendance } from '../api';
 
 jest.mock('../api');
 
@@ -93,7 +93,7 @@ test('teacher sees current and upcoming leave notices and can review the signatu
     classes: ['Class 8'], className: 'Class 8', date: '2026-06-02', today: '2026-06-02',
     period, saved: false, leaveIds: ['leave-1'],
     students: [{ id: 'a', name: 'Alex', present: false, recorded: false, leaveRequests: [
-      { id: 'leave-1', date: '2026-06-02', message: 'Please excuse my absence', signature: [[{ x: 0.1, y: 0.2 }, { x: 0.7, y: 0.8 }]] },
+      { id: 'leave-1', date: '2026-06-02', message: 'Please excuse my absence', hasPhoto: true, signature: [[{ x: 0.1, y: 0.2 }, { x: 0.7, y: 0.8 }]] },
       { id: 'leave-2', date: '2026-06-04', message: 'Upcoming absence', signature: [[{ x: 0.1, y: 0.2 }, { x: 0.7, y: 0.8 }]] },
     ] }],
   });
@@ -105,6 +105,16 @@ test('teacher sees current and upcoming leave notices and can review the signatu
   expect(screen.getByText('Please excuse my absence')).toBeInTheDocument();
   expect(screen.getByText('Upcoming absence')).toBeInTheDocument();
   expect(screen.getAllByRole('img', { name: /not independently verified/ })).toHaveLength(2);
+  getLeaveRequestPhoto.mockRejectedValueOnce(new Error('Photo could not be loaded.'))
+    .mockResolvedValueOnce({ photo: { fileName: 'paper.png', dataUrl: 'data:image/png;base64,iVBORw0KGgo=' } });
+  fireEvent.click(screen.getByRole('button', { name: 'View request photo' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Photo could not be loaded.');
+  fireEvent.click(screen.getByRole('button', { name: 'View request photo' }));
+  expect(await screen.findByRole('img', { name: 'Handwritten leave request' })).toBeVisible();
+  expect(getLeaveRequestPhoto).toHaveBeenLastCalledWith('leave-1', true);
+  fireEvent.click(screen.getByRole('button', { name: 'Enlarge photo' }));
+  expect(screen.getByRole('button', { name: 'Fit photo' })).toHaveAttribute('aria-expanded', 'true');
+  expect(screen.getByRole('checkbox', { name: 'Present: Alex' })).not.toBeChecked();
   fireEvent.click(screen.getByRole('button', { name: 'Save attendance' }));
   await waitFor(() => expect(saveTeacherAttendance).toHaveBeenCalledWith(expect.objectContaining({ leaveIds: ['leave-1'] })));
 });

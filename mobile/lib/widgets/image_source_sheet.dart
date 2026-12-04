@@ -3,8 +3,8 @@ import 'package:image_picker/image_picker.dart';
 import '../theme/app_colors.dart';
 
 /// Shows a "Take Photo" / "Choose from Gallery" action sheet and returns the
-/// picked image(s) — shared by homework submission (student) and homework
-/// assignment (teacher, create + edit) so camera capture is available
+/// picked image(s) — shared by handwritten leave requests, homework submission
+/// (student) and homework assignment (teacher, create + edit) so camera capture is available
 /// anywhere a photo can be attached, not just gallery picks. Returns an
 /// empty list if the sheet is dismissed or no image is picked.
 Future<List<XFile>> pickImagesWithSourceChoice(
@@ -43,8 +43,11 @@ Future<List<XFile>> pickImagesWithSourceChoice(
   if (source == null) return [];
 
   final picker = ImagePicker();
-  if (source == ImageSource.camera) {
-    final file = await picker.pickImage(source: ImageSource.camera, imageQuality: 80);
+  if (source == ImageSource.camera || limit == 1) {
+    final file = await picker.pickImage(
+      source: source, imageQuality: 80,
+      maxWidth: limit == 1 ? 2048 : null, maxHeight: limit == 1 ? 2048 : null,
+    );
     return file != null ? [file] : [];
   }
   return picker.pickMultiImage(imageQuality: 80, limit: limit);

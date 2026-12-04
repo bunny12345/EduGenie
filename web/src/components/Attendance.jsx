@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { getStudentAttendance, getTeacherAttendance, saveTeacherAttendance } from '../api';
 import { LeaveSignature } from './StudentLeave';
+import { LeavePhotoViewer } from './LeavePhoto';
 
 const formatDate = (date) => new Date(`${date}T00:00:00Z`).toLocaleDateString('en-GB', {
   year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC',
@@ -122,7 +123,9 @@ export function TeacherAttendance() {
                     <strong>Leave request{student.leaveRequests.length === 1 ? '' : 's'}</strong>
                     {student.leaveRequests.map((leave) => <div key={leave.id} className="td-attendance-leave">
                       <strong>{formatDate(leave.date)}{leave.date > notificationToday ? ' · Upcoming' : ''}</strong>
-                      <p>{leave.message}</p><LeaveSignature strokes={leave.signature} />
+                      <p>{leave.message}</p>
+                      {leave.hasPhoto && <LeavePhotoViewer requestId={leave.id} teacher />}
+                      <LeaveSignature strokes={leave.signature} />
                       <small>Drawn signature · not independently verified</small>
                     </div>)}
                   </div>}

@@ -32,6 +32,9 @@ class StudentApiService {
 
   Future<Map<String, dynamic>> getLeaveRequests() => _get('/progress/leave', const {});
 
+  Future<Map<String, dynamic>> getLeavePhoto(String leaveId) =>
+      _get('/progress/leave/${Uri.encodeComponent(leaveId)}/photo', const {});
+
   Future<Map<String, dynamic>> submitLeaveRequest(Map<String, dynamic> body) =>
       _post('/progress/leave', body, preferMessage: true);
 

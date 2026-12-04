@@ -1,8 +1,9 @@
-import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, Logger, Post, Query, Req, ServiceUnavailableException, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, Header, Logger, NotFoundException, Param, Post, Query, Req, ServiceUnavailableException, UseGuards } from '@nestjs/common';
 import { AuthGuard } from '../auth/auth.guard';
 import { StudentAuthService } from '../auth/student-auth.service';
 import { requireStudentIdentity } from '../auth/student-identity';
 import { localDate } from '../notifications/push-time';
+import { AbsenceEmailService } from '../notifications/absence-email.service';
 import { LearningScoreService } from '../progress/learning-score.service';
 import { ProgressPeriod, validateProgressPeriod } from '../progress/school-progress-period';
 import { SupabaseService } from '../supabase.service';
@@ -12,11 +13,33 @@ type AttendanceRow = { student_id: string; attendance_date: string; present: boo
 type Entry = { studentId: string; present: boolean };
 type Point = { x: number; y: number };
 type LeaveRow = { id: string; student_id: string; leave_date: string; message: string; signature: Point[][]; created_at: string };
+type LeavePhoto = { fileName: string; dataUrl: string };
 const table = 'class_attendance';
 const leaveTable = 'student_leave_requests';
+const photoTable = 'student_leave_photos';
 const classKey = (value: string) => value.trim().toLowerCase();
 const schoolToday = () => localDate(Date.now(), 'Asia/Kolkata')!;
 const mockLocks = new Map<string, Promise<void>>();
+
+function validatePhoto(value: unknown): LeavePhoto | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'object' || Array.isArray(value)) throw new BadRequestException('Attach a JPEG, PNG or WebP photo up to 2 MB.');
+  const { fileName, dataUrl } = value as Record<string, unknown>;
+  if (typeof fileName !== 'string' || !fileName.trim() || fileName.length > 120 || /[\u0000-\u001f\u007f]/.test(fileName)
+    || typeof dataUrl !== 'string' || dataUrl.length > 2_800_000) {
+    throw new BadRequestException('Attach a JPEG, PNG or WebP photo up to 2 MB.');
+  }
+  const match = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(dataUrl);
+  if (!match) throw new BadRequestException('Attach a JPEG, PNG or WebP photo up to 2 MB.');
+  const bytes = Buffer.from(match[2], 'base64');
+  const valid = match[1] === 'jpeg' ? bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))
+    : match[1] === 'png' ? bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+      : bytes.subarray(0, 4).toString('ascii') === 'RIFF' && bytes.subarray(8, 12).toString('ascii') === 'WEBP';
+  if (!valid || bytes.length < 12 || bytes.length > 2 * 1024 * 1024 || bytes.toString('base64') !== match[2]) {
+    throw new BadRequestException('The photo is invalid or too large. Attach a JPEG, PNG or WebP photo up to 2 MB.');
+  }
+  return { fileName: fileName.trim(), dataUrl };
+}
 
 async function withMockLock<T>(schoolId: string, scope: 'class' | 'student', key: string, date: string, action: () => Promise<T>): Promise<T> {
   const lockKey = JSON.stringify([schoolId, scope, key, date]);
@@ -62,6 +85,7 @@ export class AttendanceController {
     private readonly db: SupabaseService,
     private readonly auth: StudentAuthService,
     private readonly learning: LearningScoreService,
+    private readonly absenceEmails: AbsenceEmailService,
   ) {}
 
   private async teacher(req: AttendanceRequest, requested?: string) {
@@ -119,6 +143,46 @@ export class AttendanceController {
     return students.filter((student) => classKey(student.className) === classKey(className));
   }
 
+  private async photoIds(schoolId: string, leaves: LeaveRow[]) {
+    const ids = new Set<string>();
+    for (let offset = 0; offset < leaves.length; offset += 100) {
+      const result = await this.db.client.from(photoTable).select('leave_id')
+        .eq('school_id', schoolId).in('leave_id', leaves.slice(offset, offset + 100).map((leave) => leave.id));
+      if (result.error) this.fail(result.error);
+      for (const row of result.data || []) ids.add(row.leave_id);
+    }
+    return ids;
+  }
+
+  private async readPhoto(leaveId: string, schoolId: string, allowed: (query: ReturnType<SupabaseService['client']['from']>) => unknown) {
+    const query = this.db.client.from(leaveTable).select('id').eq('id', leaveId).eq('school_id', schoolId);
+    allowed(query);
+    const leave = await query.limit(1);
+    if (leave.error) this.fail(leave.error);
+    if (!leave.data?.length) throw new NotFoundException('This request photo is not available.');
+    const result = await this.db.client.from(photoTable).select('file_name,data_url')
+      .eq('leave_id', leaveId).eq('school_id', schoolId).limit(1);
+    if (result.error) this.fail(result.error);
+    if (!result.data?.[0]) throw new NotFoundException('This request has no photo.');
+    return { success: true, photo: { fileName: result.data[0].file_name, dataUrl: result.data[0].data_url } };
+  }
+
+  @Get('teacher/attendance/leave/:leaveId/photo')
+  @Header('Cache-Control', 'private, no-store')
+  async teacherPhoto(@Req() req: AttendanceRequest, @Param('leaveId') leaveId: string) {
+    const ctx = await this.teacher(req);
+    return this.readPhoto(leaveId, ctx.schoolId, (q) => q.in('class_key', ctx.classes.map(classKey)));
+  }
+
+  @Get('progress/leave/:leaveId/photo')
+  @Header('Cache-Control', 'private, no-store')
+  async studentPhoto(@Req() req: AttendanceRequest, @Param('leaveId') leaveId: string) {
+    const id = requireStudentIdentity(req);
+    const profile = await this.auth.resolveStudentProfile(id);
+    if (!profile.schoolId) throw new ForbiddenException('Your student account is not linked to a school.');
+    return this.readPhoto(leaveId, profile.schoolId, (q) => q.eq('student_id', id));
+  }
+
   @Get('teacher/attendance')
   async register(@Req() req: AttendanceRequest, @Query('className') className?: string, @Query('date') requestedDate?: string) {
     const ctx = await this.teacher(req, className);
@@ -136,6 +200,7 @@ export class AttendanceController {
       this.readLeaves((q) => q.eq('school_id', ctx.schoolId).eq('class_key', key)
         .gte('leave_date', date && date < yesterday ? date : yesterday).lte('leave_date', ctx.period!.endDate)),
     ]);
+    const photos = await this.photoIds(ctx.schoolId, leaves);
     const byId = new Map(rows.map((row) => [row.student_id, row.present]));
     const currentLeaves = leaves.filter((leave) => leave.leave_date === date);
     return {
@@ -144,7 +209,9 @@ export class AttendanceController {
         id, name, present: byId.get(id) ?? !currentLeaves.some((leave) => leave.student_id === id),
         recorded: byId.has(id),
         leaveRequests: leaves.filter((leave) => leave.student_id === id && (leave.leave_date === date || leave.leave_date >= yesterday))
-          .map(({ id: leaveId, leave_date, message, signature, created_at }) => ({ id: leaveId, date: leave_date, message, signature, createdAt: created_at })),
+          .map(({ id: leaveId, leave_date, message, signature, created_at }) => ({
+            id: leaveId, date: leave_date, message, signature, createdAt: created_at, hasPhoto: photos.has(leaveId),
+          })),
       })),
     };
   }
@@ -203,6 +270,7 @@ export class AttendanceController {
       if (result.error?.code === 'P0001' || result.error?.code === '23505') throw new ConflictException('Attendance or leave requests changed. Refresh before saving.');
       if (result.error) this.fail(result.error);
     }
+    this.absenceEmails.dispatch();
     return { success: true };
   }
 
@@ -214,12 +282,14 @@ export class AttendanceController {
     const period = await this.learning.getSchoolProgressPeriod(profile.schoolId);
     const rows = period ? await this.readLeaves((q) => q.eq('school_id', profile.schoolId).eq('student_id', id)
       .gte('leave_date', period.startDate).lte('leave_date', period.endDate)) : [];
-    return { success: true, period, today: schoolToday(), requests: rows.map(({ id: leaveId, leave_date, message, signature, created_at }) =>
-      ({ id: leaveId, date: leave_date, message, signature, createdAt: created_at })) };
+    const notifications = await this.absenceEmails.notice(id, profile.schoolId);
+    const photos = await this.photoIds(profile.schoolId, rows);
+    return { success: true, period, today: schoolToday(), notifications, requests: rows.map(({ id: leaveId, leave_date, message, signature, created_at }) =>
+      ({ id: leaveId, date: leave_date, message, signature, createdAt: created_at, hasPhoto: photos.has(leaveId) })) };
   }
 
   @Post('progress/leave')
-  async submitLeave(@Req() req: AttendanceRequest, @Body() body: { date?: unknown; message?: unknown; signature?: unknown }) {
+  async submitLeave(@Req() req: AttendanceRequest, @Body() body: { date?: unknown; message?: unknown; signature?: unknown; photo?: unknown }) {
     const id = requireStudentIdentity(req);
     const profile = await this.auth.resolveStudentProfile(id);
     if (!profile.schoolId || !profile.className) throw new ForbiddenException('Your student account is not linked to a school and class.');
@@ -227,9 +297,13 @@ export class AttendanceController {
     if (!period) throw new BadRequestException('Ask your school admin to set the Progress Graph dates first.');
     const { startDate: date } = validateProgressPeriod({ startDate: body?.date, endDate: body?.date });
     if (date < period.startDate || date > period.endDate) throw new BadRequestException('Choose a date within the school period.');
-    if (typeof body?.message !== 'string' || !body.message.trim() || body.message.trim().length > 2000) {
-      throw new BadRequestException('Write a request of up to 2000 characters.');
+    const photo = validatePhoto(body.photo);
+    if ((body.message !== undefined && typeof body.message !== 'string')
+      || (typeof body.message === 'string' && body.message.trim().length > 2000)
+      || (!photo && (typeof body.message !== 'string' || !body.message.trim()))) {
+      throw new BadRequestException('Write a request of up to 2000 characters or attach a photo.');
     }
+    const message = (typeof body.message === 'string' ? body.message.trim() : '') || 'Handwritten leave request attached.';
     const signature = validateSignature(body.signature);
     const key = classKey(profile.className);
     if (this.db.client.isMock) {
@@ -238,27 +312,43 @@ export class AttendanceController {
         if (existing.length) throw new ConflictException('A leave request already exists for this date.');
         const result = await this.db.client.from(leaveTable).insert([{
           school_id: profile.schoolId, class_key: key, student_id: id, leave_date: date,
-          message: (body.message as string).trim(), signature, created_at: new Date().toISOString(),
+          message, signature, created_at: new Date().toISOString(),
         }]).select();
         if (result.error) this.fail(result.error);
+        const leaveId = result.data[0].id;
+        const rollback = async () => {
+          const removedPhoto = await this.db.client.from(photoTable).delete().eq('leave_id', leaveId);
+          const removedLeave = await this.db.client.from(leaveTable).delete().eq('id', leaveId);
+          if (removedPhoto.error || removedLeave.error) this.logger.error('Unable to roll back a failed mock photo leave request.');
+        };
+        if (photo) {
+          const savedPhoto = await this.db.client.from(photoTable).insert([{
+            leave_id: leaveId, school_id: profile.schoolId, file_name: photo.fileName, data_url: photo.dataUrl,
+          }]).select();
+          if (savedPhoto.error) {
+            await rollback();
+            this.fail(savedPhoto.error);
+          }
+        }
         const updated = await this.db.client.from(table).update({ present: false, updated_by: id, updated_at: new Date().toISOString() })
           .eq('school_id', profile.schoolId).eq('class_key', key).eq('attendance_date', date).eq('student_id', id);
         if (updated.error) {
-          const rollback = await this.db.client.from(leaveTable).delete().eq('id', result.data[0].id);
-          if (rollback.error) this.logger.error('Unable to roll back a failed mock leave request.');
+          await rollback();
           this.fail(updated.error);
         }
       }));
     } else {
       const existing = await this.readLeaves((q) => q.eq('school_id', profile.schoolId).eq('student_id', id).eq('leave_date', date));
       if (existing.length) throw new ConflictException('A leave request already exists for this date.');
-      const result = await this.db.client.rpc('submit_student_leave', {
+      const result = await this.db.client.rpc(photo ? 'submit_student_leave_with_photo' : 'submit_student_leave', {
         p_school_id: profile.schoolId, p_class_key: key, p_student_id: id, p_date: date,
-        p_message: body.message.trim(), p_signature: signature,
+        p_message: message, p_signature: signature,
+        ...(photo ? { p_photo_name: photo.fileName, p_photo_data_url: photo.dataUrl } : {}),
       });
       if (result.error?.code === '23505') throw new ConflictException('A leave request already exists for this date.');
       if (result.error) this.fail(result.error);
     }
+    this.absenceEmails.dispatch();
     return { success: true };
   }
 

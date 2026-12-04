@@ -1008,6 +1008,10 @@ export function submitStudentLeaveRequest(payload) {
   return attendanceRequest(`${API_BASE}/progress/leave`, payload);
 }
 
+export function getLeaveRequestPhoto(leaveId, teacher = false) {
+  return attendanceRequest(`${API_BASE}${teacher ? '/teacher/attendance/leave' : '/progress/leave'}/${encodeURIComponent(leaveId)}/photo`);
+}
+
 async function timetableRequest(url, payload) {
   const res = await fetch(url, {
     headers: await authHeaders(),

@@ -538,6 +538,81 @@ review and resolve those records before retrying. It does not delete requests.
 Teacher notification indicators expire after the following school day, while
 stored requests remain available for review. No migration runs automatically.
 
+#### Handwritten leave photos
+
+After the leave and unique-date migrations, apply
+[the private-photo migration](db/migrations/20261204_student_leave_photos.sql)
+**before deploying the updated backend**, including its leave-list endpoints.
+It adds a service-role-only table with RLS and a new atomic photo-submission
+function; existing tables, policies and leave functions are unchanged.
+No migration runs automatically.
+
+`POST /progress/leave` accepts an optional
+`photo: { fileName, dataUrl }`: one JPEG, PNG or WebP, up to 2 MiB decoded,
+with a file name up to 120 characters. The typed message may be empty when
+a photo is attached; the parent's drawn signature is still required and is
+not independently verified. Photo storage, the request and any saved absence
+update succeed or roll back together. Duplicate dates, school/class restrictions,
+attendance totals and teacher corrections retain their existing rules.
+
+Student web/mobile offer camera and photo-library choices, preview and removal.
+Browser camera access requires HTTPS/localhost and permission; larger website
+photos are resized before the final 2 MiB check. Native picks request a resized
+image and reject any result still over the limit. Test permissions and camera/
+gallery flows on real Android/iOS devices before rollout.
+
+Leave lists return `hasPhoto`, never image bytes. Authorized, no-store
+`GET /progress/leave/:leaveId/photo` and
+`GET /teacher/attendance/leave/:leaveId/photo` load the photo on demand for
+the student or teachers assigned to its class in the same school.
+There are no public upload URLs. Students open photos from request history;
+teachers open them from the student's attendance details. Email notices do
+not contain the request photo, message or signature.
+
+#### Absence emails
+
+Apply [the delivery-state migration](db/migrations/20261204_absence_email_deliveries.sql)
+before deploying absence emails. It adds only a service-role-only table; it
+does not alter existing attendance/leave tables, functions or policies.
+The existing SMTP settings (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`,
+`SMTP_FROM`) power delivery. Restart the backend after configuring SMTP.
+`ABSENCE_EMAIL_SCHEDULER_DISABLED=true` disables these emails without changing
+attendance or leave submission. No new API path or client-supplied recipient
+is used.
+
+Successful attendance/leave writes trigger a background scan, and the backend
+also scans every minute and on startup. Only the current Asia/Kolkata date is
+eligible. Future leave requests wait until 9:00 AM on the absence date, with
+same-day catch-up after downtime; requests made today and saved absent marks
+are eligible immediately. Past-date edits and unrecorded days without a leave
+request do not generate notices. Current school/class and attendance are checked
+again before sending; an explicit present mark overrides a leave request.
+Emails include student name, class, school name and date, not the private leave
+message or parent signature.
+
+Durable unique student/school/date claims suppress repeat notices across workers,
+restarts and attendance edits. Failed attempts retry every 15 minutes only on
+the absence day. SMTP acceptance is not proof of inbox delivery or email ownership.
+If an email is accepted but its database confirmation fails, or a worker stops
+while a row is `sending`, verify the provider's delivery logs before resetting
+that row to `failed` for a same-day retry. Uncertain sends are not automatically
+replayed, avoiding duplicate notices.
+
+`GET /progress/leave` includes the signed-in student's `notifications` guidance:
+their registered email, whether delivery is configured, and missing-email
+or contact-loading errors. Contact details reuse the registration-profile resolver.
+Student web/mobile pages do not display the informational absence-email card.
+Notification delivery, visible leave errors and the expandable message editor's
+existing 2,000-character/signature contract are unchanged.
+WhatsApp/SMS attendance delivery is **not enabled**: registration SMS OTPs are not
+a general messaging sender. Business sender/template setup and recipient opt-in
+are required before adding those channels; a registered mobile number alone
+does not prove WhatsApp availability or permission.
+
+Validate with `npx tsc --noEmit` and
+`TS_NODE_TRANSPILE_ONLY=1 node --test -r ts-node/register src/notifications/absence-email.test.ts src/controllers/attendance.test.ts`.
+Tests stub SMTP and storage; they do not send real messages or apply migrations.
+
 ### Schoolwork updates in Sam
 
 Home Sam answers questions such as “What homework is due today?”, “Did I

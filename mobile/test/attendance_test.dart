@@ -1,4 +1,8 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile/screens/student/student_attendance_screen.dart';
@@ -13,8 +17,11 @@ import 'package:mobile/state/teacher_providers.dart';
 import 'package:mobile/widgets/guided_highlight.dart';
 import 'package:mobile/widgets/leave_signature.dart';
 import 'package:mobile/widgets/section_tab_button.dart';
+import 'package:mobile/widgets/image_source_sheet.dart';
 
 const _period = {'startDate': '2026-04-01', 'endDate': '2026-12-01'};
+const _photoDataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==';
+const _pickerChannel = MethodChannel('plugins.flutter.io/image_picker');
 
 class _AttendanceApi extends TeacherApiService {
   _AttendanceApi() : super(ApiClient());
@@ -84,12 +91,45 @@ class _LeaveApi extends StudentApiService {
 
 class _LeaveHistoryApi extends _LeaveApi {
   @override
+  Future<Map<String, dynamic>> getLeavePhoto(String leaveId) async => {
+    'photo': {'fileName': 'paper.png', 'dataUrl': _photoDataUrl},
+  };
+
+  @override
   Future<Map<String, dynamic>> getLeaveRequests() async => {
     'period': {'startDate': '2026-06-01', 'endDate': '2026-06-02'},
     'requests': [
-      {'id': 'one', 'date': '2026-06-02', 'message': 'Please excuse me',
+      {'id': 'one', 'date': '2026-06-02', 'message': 'Please excuse me', 'hasPhoto': true,
         'signature': [[{'x': 0.1, 'y': 0.2}, {'x': 0.7, 'y': 0.8}]]},
     ],
+  };
+}
+
+class _PhotoLeaveApi extends _LeaveApi {
+  bool failSubmission = true;
+
+  @override
+  Future<Map<String, dynamic>> submitLeaveRequest(Map<String, dynamic> body) async {
+    captured = body;
+    if (failSubmission) throw Exception('Please try again.');
+    return {'success': true};
+  }
+}
+
+class _LeaveNoticeApi extends _LeaveApi {
+  _LeaveNoticeApi({this.enabled = true});
+
+  final bool enabled;
+
+  @override
+  Future<Map<String, dynamic>> getLeaveRequests() async => {
+    ...await super.getLeaveRequests(),
+    'notifications': {
+      'email': enabled ? 'student@example.test' : null, 'enabled': enabled,
+      'message': enabled ? 'Future leave notices are sent at 9:00 AM India time on the absence date.'
+          : 'No valid email address is registered for absence alerts.',
+      'messagingNote': 'WhatsApp and SMS absence alerts are not enabled yet.',
+    },
   };
 }
 
@@ -143,13 +183,23 @@ class _PastAttendanceApi extends _AttendanceApi {
 }
 
 class _LeaveAttendanceApi extends _AttendanceApi {
+  bool failPhoto = true;
+  String? openedPhoto;
+
+  @override
+  Future<Map<String, dynamic>> getLeavePhoto(String leaveId) async {
+    openedPhoto = leaveId;
+    if (failPhoto) throw Exception('Unavailable');
+    return {'photo': {'fileName': 'paper.png', 'dataUrl': _photoDataUrl}};
+  }
+
   @override
   Future<Map<String, dynamic>> getAttendance({String? className, String? date}) async => {
     'classes': ['Class 8'], 'className': 'Class 8', 'date': '2026-06-02',
     'today': '2026-06-02', 'period': _period, 'saved': false, 'leaveIds': ['leave-1'],
     'students': [
       {'id': 'a', 'name': 'Alex', 'present': false, 'recorded': false, 'leaveRequests': [
-        {'id': 'leave-1', 'date': '2026-06-02', 'message': 'Please excuse my absence',
+        {'id': 'leave-1', 'date': '2026-06-02', 'message': 'Please excuse my absence', 'hasPhoto': true,
           'signature': [[{'x': 0.1, 'y': 0.2}, {'x': 0.7, 'y': 0.8}]]},
       ]},
     ],
@@ -157,6 +207,121 @@ class _LeaveAttendanceApi extends _AttendanceApi {
 }
 
 void main() {
+  for (final (label, source) in [('Take Photo', 0), ('Choose from Gallery', 1)]) {
+    testWidgets('single-photo picker routes $label without changing multi-image gallery picks', (tester) async {
+      MethodCall? captured;
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(_pickerChannel, (call) async { captured = call; return null; });
+      addTearDown(() => messenger.setMockMethodCallHandler(_pickerChannel, null));
+      await tester.pumpWidget(MaterialApp(home: Builder(builder: (context) => Scaffold(
+        body: TextButton(onPressed: () async { await pickImagesWithSourceChoice(context, limit: 1); }, child: const Text('Add photo')),
+      ))));
+      await tester.tap(find.text('Add photo'));
+      await tester.pumpAndSettle();
+      expect(find.text('Take Photo'), findsOneWidget);
+      expect(find.text('Choose from Gallery'), findsOneWidget);
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+      expect(captured?.method, 'pickImage');
+      expect(captured?.arguments['source'], source);
+      expect(captured?.arguments['maxWidth'], 2048);
+      expect(captured?.arguments['maxHeight'], 2048);
+      captured = null;
+      await tester.pumpWidget(MaterialApp(home: Builder(builder: (context) => Scaffold(
+        body: TextButton(onPressed: () async { await pickImagesWithSourceChoice(context); }, child: const Text('Homework photo')),
+      ))));
+      await tester.tap(find.text('Homework photo'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Choose from Gallery'));
+      await tester.pumpAndSettle();
+      expect(captured?.method, 'pickMultiImage');
+      expect(captured?.arguments['limit'], 6);
+    });
+  }
+
+  testWidgets('photo-only leave keeps its attachment on failure and sends it with the parent signature', (tester) async {
+    final api = _PhotoLeaveApi();
+    late Directory directory;
+    final file = (await tester.runAsync(() async {
+      directory = await Directory.systemTemp.createTemp('academix-leave-photo-test-');
+      return File('${directory.path}/paper.png').writeAsBytes(base64Decode(_photoDataUrl.split(',').last));
+    }))!;
+    addTearDown(() => directory.delete(recursive: true));
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(_pickerChannel, (call) async => file.path);
+    addTearDown(() => messenger.setMockMethodCallHandler(_pickerChannel, null));
+    await tester.pumpWidget(ProviderScope(
+      overrides: [studentApiServiceProvider.overrideWithValue(api)],
+      child: const MaterialApp(home: StudentLeaveScreen()),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Request an absence'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Choose absence date'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add handwritten request photo'));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      await tester.tap(find.text('Choose from Gallery'));
+      await tester.pumpAndSettle();
+      for (var attempt = 0; attempt < 100 && find.text('Remove request photo').evaluate().isEmpty; attempt++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await tester.pump();
+      }
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('Remove request photo'), findsOneWidget);
+    messenger.setMockMethodCallHandler(_pickerChannel, (call) async {
+      throw PlatformException(code: 'camera_access_denied');
+    });
+    await tester.ensureVisible(find.text('Replace request photo'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Replace request photo'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Take Photo'));
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView).first, const Offset(0, 1500));
+    await tester.pumpAndSettle();
+    expect(find.text('Could not open the camera or photos. Check photo permissions and try again.'), findsOneWidget);
+    expect(find.text('Remove request photo'), findsOneWidget);
+    await tester.ensureVisible(find.text('Send request'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Send request'));
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView).first, const Offset(0, 1500));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('ask a parent to sign'), findsOneWidget);
+    expect(api.captured, isNull);
+    await tester.ensureVisible(find.text('✎ Tap to sign'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('✎ Tap to sign'));
+    await tester.pumpAndSettle();
+    final pad = find.descendant(of: find.byType(AlertDialog), matching: find.byType(LeaveSignature));
+    await tester.drag(pad, const Offset(40, 20));
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Send request'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Send request'));
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView).first, const Offset(0, 1500));
+    await tester.pumpAndSettle();
+    expect(api.captured?['photo'], {'fileName': 'paper.png', 'dataUrl': _photoDataUrl});
+    expect(api.captured?['message'], '');
+    expect((api.captured?['signature'] as List).first.length, greaterThan(1));
+    expect(find.text('Please try again.'), findsOneWidget);
+    expect(find.text('Remove request photo'), findsOneWidget);
+    api.failSubmission = false;
+    await tester.ensureVisible(find.text('Send request'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Send request'));
+    await tester.pumpAndSettle();
+    expect(find.text('Leave request sent to your teacher.'), findsOneWidget);
+    expect(find.text('Remove request photo'), findsNothing);
+  });
+
   testWidgets('class records opens attendance first and preserves its state when switching tabs', (tester) async {
     await tester.pumpWidget(ProviderScope(
       overrides: [
@@ -192,6 +357,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Please excuse me'), findsOneWidget);
     expect(tester.widget<LeaveSignature>(find.byType(LeaveSignature)).height, 45);
+    await tester.tap(find.text('View request photo'));
+    await tester.pumpAndSettle();
+    expect(find.byType(InteractiveViewer), findsOneWidget);
+    expect(find.bySemanticsLabel('Handwritten leave request'), findsOneWidget);
+    await tester.tap(find.byTooltip('Close photo'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Jun 2, 2026'));
     await tester.pumpAndSettle();
     expect(find.text('Please excuse me'), findsNothing);
@@ -225,6 +396,61 @@ void main() {
     expect(api.captured?['message'], 'Please excuse my absence');
     expect((api.captured?['signature'] as List).first.length, greaterThan(1));
     expect(find.text('Leave request sent to your teacher.'), findsOneWidget);
+  });
+
+  testWidgets('student can expand the leave message without losing the draft and email guidance stays hidden', (tester) async {
+    tester.view.physicalSize = const Size(320, 700);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(ProviderScope(
+      overrides: [studentApiServiceProvider.overrideWithValue(_LeaveNoticeApi())],
+      child: MaterialApp(
+        theme: ThemeData.dark(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(1.5)),
+          child: child!,
+        ),
+        home: const StudentLeaveScreen(),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Absence email alerts'), findsNothing);
+    expect(find.text('student@example.test'), findsNothing);
+    expect(find.textContaining('9:00 AM India time'), findsNothing);
+    expect(find.text('WhatsApp and SMS absence alerts are not enabled yet.'), findsNothing);
+    await tester.ensureVisible(find.widgetWithText(FilledButton, 'Request an absence'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Request an absence'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byType(TextField));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Please excuse my absence.\nThank you.');
+    await tester.ensureVisible(find.text('Expand message'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Expand message'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(find.byType(TextField)).minLines, 8);
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, 'Please excuse my absence.\nThank you.');
+    await tester.ensureVisible(find.text('Collapse message'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Collapse message'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(find.byType(TextField)).minLines, 3);
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, 'Please excuse my absence.\nThank you.');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('missing email and unavailable messaging details stay hidden without blocking leave requests', (tester) async {
+    await tester.pumpWidget(ProviderScope(
+      overrides: [studentApiServiceProvider.overrideWithValue(_LeaveNoticeApi(enabled: false))],
+      child: const MaterialApp(home: StudentLeaveScreen()),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Absence email alerts'), findsNothing);
+    expect(find.text('No valid email address is registered for absence alerts.'), findsNothing);
+    expect(find.text('WhatsApp and SMS absence alerts are not enabled yet.'), findsNothing);
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Request an absence')).onPressed, isNotNull);
   });
 
   testWidgets('student cannot submit a second request for the same date', (tester) async {
@@ -281,6 +507,20 @@ void main() {
     expect(find.text('Drawn signature · not independently verified'), findsOneWidget);
     expect(find.byType(LeaveSignature), findsOneWidget);
     expect(tester.widget<LeaveSignature>(find.byType(LeaveSignature)).height, 45);
+    await tester.ensureVisible(find.text('View request photo'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('View request photo'));
+    await tester.pumpAndSettle();
+    expect(find.text('Could not open the request photo. Please try again.'), findsOneWidget);
+    api.failPhoto = false;
+    await tester.tap(find.text('View request photo'));
+    await tester.pumpAndSettle();
+    expect(api.openedPhoto, 'leave-1');
+    expect(find.byType(InteractiveViewer), findsOneWidget);
+    expect(find.bySemanticsLabel('Handwritten leave request'), findsOneWidget);
+    await tester.tap(find.byTooltip('Close photo'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<Checkbox>(checkbox).value, isFalse);
   });
 
   testWidgets('teacher can select a past day and save a correction', (tester) async {

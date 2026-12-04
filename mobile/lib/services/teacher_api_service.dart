@@ -44,6 +44,9 @@ class TeacherApiService {
         'date': ?date,
       });
 
+  Future<Map<String, dynamic>> getLeavePhoto(String leaveId) =>
+      _get('/teacher/attendance/leave/${Uri.encodeComponent(leaveId)}/photo', const {});
+
   Future<void> saveAttendance({
     required String className,
     required String date,

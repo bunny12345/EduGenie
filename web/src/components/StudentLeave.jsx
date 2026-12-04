@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { getStudentLeaveRequests, submitStudentLeaveRequest } from '../api';
+import { LeavePhotoAttachment, LeavePhotoViewer } from './LeavePhoto';
 
 const formatDate = (date) => new Date(`${date}T00:00:00Z`).toLocaleDateString('en-GB', {
   day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC',
@@ -16,6 +17,9 @@ export default function StudentLeave() {
   const [data, setData] = useState(null);
   const [date, setDate] = useState('');
   const [message, setMessage] = useState('');
+  const [messageExpanded, setMessageExpanded] = useState(false);
+  const [photo, setPhoto] = useState(null);
+  const [photoBusy, setPhotoBusy] = useState(false);
   const [signature, setSignature] = useState([]);
   const [signing, setSigning] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -63,11 +67,11 @@ export default function StudentLeave() {
   async function submit(event) {
     event.preventDefault();
     if (duplicateDate) { setError('You have already requested leave for this date. Choose another date.'); return; }
-    if (!date || !message.trim() || !hasSignature) { setError('Choose a date, write your request and ask a parent to sign.'); return; }
+    if (!date || (!message.trim() && !photo) || !hasSignature) { setError('Choose a date, write your request or attach a photo, and ask a parent to sign.'); return; }
     setBusy(true); setError(''); setNotice('');
     try {
-      await submitStudentLeaveRequest({ date, message: message.trim(), signature });
-      setDate(''); setMessage(''); changeSignature([]); setOpen(false);
+      await submitStudentLeaveRequest({ date, message: message.trim(), signature, ...(photo ? { photo } : {}) });
+      setDate(''); setMessage(''); setMessageExpanded(false); setPhoto(null); changeSignature([]); setOpen(false);
       setNotice('Leave request sent to your teacher.');
       await load();
     } catch (failure) { setError(failure.message); }
@@ -88,20 +92,27 @@ export default function StudentLeave() {
             value={date} onChange={(event) => { setDate(event.target.value); setError(''); }} disabled={busy} required
             aria-invalid={duplicateDate} aria-describedby={duplicateDate ? 'eg-leave-duplicate' : undefined} /></label>
           {duplicateDate && <p id="eg-leave-duplicate" role="alert" className="eg-leave-error">You have already requested leave for this date. Choose another date.</p>}
-          <label>Message to your teacher<textarea maxLength={2000} rows={4} value={message}
-            onChange={(event) => setMessage(event.target.value)} disabled={busy} required placeholder="Explain why you need to be away." /></label>
+          <LeavePhotoAttachment photo={photo} onChange={setPhoto} disabled={busy} onError={setError} onBusyChange={setPhotoBusy} />
+          <div className="eg-leave-message-heading">
+            <label htmlFor="eg-leave-message">Message to your teacher</label>
+            <button type="button" disabled={busy} aria-expanded={messageExpanded} aria-controls="eg-leave-message"
+              onClick={() => setMessageExpanded((expanded) => !expanded)}>{messageExpanded ? 'Collapse message' : 'Expand message'}</button>
+          </div>
+          <textarea id="eg-leave-message" maxLength={2000} rows={messageExpanded ? 12 : 4} value={message}
+            onChange={(event) => setMessage(event.target.value)} disabled={busy} required={!photo} placeholder={photo ? 'Optional note about your photo.' : 'Explain why you need to be away.'} />
           <span className="eg-leave-label">Parent's drawn signature</span>
           <button ref={signatureButton} type="button" className="eg-leave-signature-button" disabled={busy}
             aria-haspopup="dialog" aria-expanded={signing} onClick={() => setSigning(true)}>
             {hasSignature ? <LeaveSignature strokes={signature} /> : <span>✎ Tap to sign</span>}
           </button>
           <small>A drawn signature is not independently verified.</small>
-          <div className="eg-leave-actions"><button type="submit" className="eg-leave-primary" disabled={busy || duplicateDate}>{busy ? 'Sending…' : 'Send request'}</button>
-            <button type="button" disabled={busy} onClick={() => setOpen(false)}>Close form</button></div>
+          <div className="eg-leave-actions"><button type="submit" className="eg-leave-primary" disabled={busy || photoBusy || duplicateDate}>{busy ? 'Sending…' : 'Send request'}</button>
+            <button type="button" disabled={busy || photoBusy} onClick={() => setOpen(false)}>Close form</button></div>
         </form>}
       <div className="eg-leave-history"><h4>Your requests</h4>
         {data.requests.length ? data.requests.map((request) => <details key={request.id}>
           <summary>{formatDate(request.date)}</summary><p>{request.message}</p>
+          {request.hasPhoto && <LeavePhotoViewer requestId={request.id} />}
           <LeaveSignature strokes={request.signature} /><small>Drawn signature · not independently verified</small>
         </details>) : <p>No leave requests yet.</p>}
       </div>

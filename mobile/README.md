@@ -130,9 +130,37 @@ school period, but cannot select future dates. Class Records opens on Attendance
 followed by Timetable and Report Cards. Leave notifications disappear after the
 day following the absence ends in the school time zone (Asia/Kolkata); request
 history remains available. A student can submit only one request per date.
+The message editor has Expand/Collapse controls that preserve the draft and
+the existing 2,000-character limit. The informational Absence email alerts card
+is not shown on the student leave page; backend notification delivery is unchanged.
+Scheduled leave emails are eligible at 9:00 AM India time on that day;
+today's requests/saved absences are notified shortly after saving. Past-date
+corrections do not notify for old days. WhatsApp/SMS notices are not enabled
+until the business messaging provider and recipient permissions are ready.
 Deploy the shared backend with the additive
 `backend/db/migrations/20261203_student_leave_requests.sql` and
 `backend/db/migrations/20261204_leave_request_unique_student_date.sql` migrations first.
+Absence emails also require
+`backend/db/migrations/20261204_absence_email_deliveries.sql` and configured SMTP.
+Rebuild/install the app to update the leave page;
+notification scheduling runs on the backend, not on the student's phone.
+Run `flutter test --no-pub test/attendance_test.dart` for leave/attendance regressions.
+
+Students can also attach one handwritten-request photo using **Take Photo** or
+**Choose from Gallery**, preview/enlarge it, replace it or remove it. JPEG, PNG
+and WebP are supported; the picker requests resizing and the result must fit
+2 MiB. A photo can replace the typed message, but the parent's drawn signature
+is still required. Failed submissions retain the draft and attachment.
+Student request history and teacher attendance details offer a private,
+on-demand fullscreen photo viewer with pinch zoom. Existing automatic absence,
+duplicate-date and teacher-correction rules remain unchanged.
+
+Apply `backend/db/migrations/20261204_student_leave_photos.sql` after the leave
+migrations and **before deploying the updated backend**, then rebuild/install
+the app. Photos are stored separately behind authenticated school/class checks,
+not public upload URLs, and are not included in absence emails. iOS includes
+camera and photo-library purpose descriptions; verify permission approval,
+denial, camera and gallery on physical devices before release.
 
 ## Student Homework and Mock Tests
 

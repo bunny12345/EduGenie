@@ -9,6 +9,7 @@ import '../../widgets/section_card.dart';
 import '../../widgets/section_tab_button.dart';
 import '../../widgets/guided_highlight.dart';
 import '../../widgets/leave_signature.dart';
+import '../../widgets/leave_photo_button.dart';
 import 'teacher_report_cards_tab.dart';
 import 'teacher_timetable_tab.dart';
 
@@ -435,6 +436,8 @@ class _TeacherAttendanceTabState extends ConsumerState<TeacherAttendanceTab> wit
                         Text('${_displayDate(request['date'] as String)}${(request['date'] as String).compareTo(_notificationToday ?? register['today'] as String) > 0 ? ' · Upcoming' : ''}',
                           style: const TextStyle(fontWeight: FontWeight.w800)),
                         Text(request['message'] as String),
+                        if (request['hasPhoto'] == true) LeavePhotoButton(loadPhoto: () =>
+                          ref.read(teacherApiServiceProvider).getLeavePhoto(request['id'] as String)),
                         const SizedBox(height: 6),
                         Align(alignment: Alignment.centerLeft, child: SizedBox(
                           width: 150,

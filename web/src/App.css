@@ -6040,6 +6040,21 @@ textarea {
 .eg-leave-form, .eg-leave-history { margin-top: 16px; padding: 16px; border: 1px solid #a6a4ce66; border-radius: 16px; background: var(--card, #fff); }
 .eg-leave-form label { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; font-weight: 700; }
 .eg-leave-form input, .eg-leave-form textarea { font: inherit; padding: 10px; border: 1px solid #a6a4ce; border-radius: 10px; width: 100%; box-sizing: border-box; }
+.eg-leave-form textarea { resize: vertical; margin-bottom: 14px; }
+.eg-leave-message-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.eg-leave-message-heading label { margin-bottom: 0; }
+.eg-leave .eg-leave-message-heading button { padding: 5px 9px; font-size: 12px; color: inherit; background: transparent; }
+.eg-leave-photo-attachment { margin: 12px 0 16px; padding: 14px; border: 1px dashed #aa9bd4; border-radius: 14px; }
+.eg-leave-photo-attachment p { margin: 6px 0 10px; font-size: 13px; line-height: 1.5; }
+.eg-leave-photo-preview, .eg-leave-camera { margin-top: 12px; }
+.eg-leave-photo-preview img, .eg-leave-camera video { display: block; width: 100%; max-height: 240px; object-fit: contain; border-radius: 12px; background: #171326; }
+.eg-leave-photo-preview button { margin-top: 8px; }
+.eg-leave-photo-viewer { margin: 10px 0; max-width: 100%; min-width: 0; }
+.eg-leave-photo-viewer button { font: inherit; border: 1px solid #aa9bd4; border-radius: 9px; padding: 7px 10px; cursor: pointer; color: inherit; background: transparent; }
+.eg-leave-photo-viewer a { display: inline-block; margin: 8px; color: inherit; }
+.eg-leave-photo-frame { margin: 10px 0; overflow: auto; max-width: 100%; max-height: 65vh; border: 1px solid #a6a4ce66; border-radius: 12px; }
+.eg-leave-photo-frame img { display: block; max-width: 100%; max-height: 260px; margin: auto; object-fit: contain; }
+.eg-leave-photo-frame.is-expanded img { max-width: none; max-height: none; }
 .eg-leave-label { display: block; font-weight: 700; margin-bottom: 6px; }
 .eg-leave .eg-leave-signature-button { display: block; background: #fff; color: #5b47a3; border: 2px dashed #aa9bd4; width: min(100%, 300px); height: 90px; }
 .eg-leave-signature-image { display: block; width: 100%; height: 65px; background: #fff; border-radius: 8px; }
