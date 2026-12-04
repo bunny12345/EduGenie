@@ -302,7 +302,6 @@ export default function TeacherDashboard({ session, onLogout }) {
   const [chatLoading, setChatLoading] = useState(false);
   const [chatImages, setChatImages] = useState([]);
   const [chatImageError, setChatImageError] = useState('');
-  const [chatFollowups, setChatFollowups] = useState([]);
   const [chatVoicePlayId, setChatVoicePlayId] = useState('');
   const [chatVoiceLoadingId, setChatVoiceLoadingId] = useState('');
   const [chatReadAloudSpeed, setChatReadAloudSpeed] = useState(1);
@@ -602,7 +601,6 @@ export default function TeacherDashboard({ session, onLogout }) {
   async function onSendTutorMessage(overrideMsg) {
     const msg = (typeof overrideMsg === 'string' ? overrideMsg : chatInput).trim();
     if (!msg && !chatImages.length) return;
-    setChatFollowups([]);
     setChatImageError('');
     const conversationId = getCurrentTutorConversationId();
     const recentMessages = safeArray(chatHistory)
@@ -649,9 +647,6 @@ export default function TeacherDashboard({ session, onLogout }) {
       }
       const aiMsg = { id: `ai-${Date.now()}`, role: 'ai', text: res.reply || '…', ts: new Date().toISOString() };
       setChatHistory((prev) => [...safeArray(prev), aiMsg]);
-      if (Array.isArray(res?.followups) && res.followups.length) {
-        setChatFollowups(res.followups);
-      }
       setChatImages([]);
     } catch (e) {
       const isAborted = e?.name === 'AbortError' || String(e?.message || '').toLowerCase().includes('aborted');
@@ -3456,24 +3451,6 @@ export default function TeacherDashboard({ session, onLogout }) {
                       ) : null}
                       <div ref={chatEndRef} />
                     </div>
-                    {!chatLoading && chatFollowups.length > 0 ? (
-                      <div className="eg-ai-actions-wrap">
-                        <div className="eg-ai-actions-panel">
-                          <div className="eg-ai-followups">
-                            {chatFollowups.map((f, i) => (
-                              <button
-                                key={i}
-                                type="button"
-                                className="eg-ai-followup-btn"
-                                onClick={() => onSendTutorMessage(f)}
-                              >
-                                {f}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      </div>
-                    ) : null}
                     {chatImages.length ? (
                       <div className="eg-ai-image-preview-wrap">
                         <div className="eg-ai-image-preview-grid">

@@ -826,11 +826,13 @@ export class CurriculumService {
         .eq('id', doc.id);
       if (completed.error) throw new Error(`Could not complete lesson indexing: ${completed.error.message}`);
 
-      // Fire-and-forget: pre-build this chapter's flashcards from the freshly
-      // extracted content so students never wait on the AI (and we only spend
-      // tokens once per chapter). Failures here must not affect the upload.
-      this.flashcards.generateForLesson(lessonId, { force: true }).catch(() => { /* best-effort */ });
-      this.quizRush.generateForLesson(lessonId, { force: true }).catch(() => { /* best-effort */ });
+      // Supplementary material must not replace cards students have studied.
+      this.flashcards.generateForLesson(lessonId, { documentId: doc.id }).then((result) => {
+        if (!result.success) console.warn('Uploaded document flashcards could not be prepared', { lessonId, documentId: doc.id, reason: result.reason });
+      }).catch((error) => console.warn('Uploaded document flashcards could not be prepared', error));
+      this.quizRush.generateForLesson(lessonId, { documentId: doc.id }).then((result) => {
+        if (!result.success) console.warn('Uploaded document quiz could not be prepared', { lessonId, documentId: doc.id, reason: result.reason });
+      }).catch((error) => console.warn('Uploaded document quiz could not be prepared', error));
 
       return {
         document: { ...doc, extraction_status: 'completed' },

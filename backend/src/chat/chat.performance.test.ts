@@ -22,7 +22,7 @@ function deferred() {
   return { promise, resolve };
 }
 
-function fixture(options: { holdEmbedding?: boolean; holdPersistence?: boolean; failHistory?: boolean; failChunks?: boolean; latencyMs?: number; unsafeReply?: boolean; invalidReview?: boolean; reviewOnceInvalid?: boolean; outOfScopeReply?: boolean; reply?: string } = {}) {
+function fixture(options: { teacher?: boolean; holdEmbedding?: boolean; holdPersistence?: boolean; failHistory?: boolean; failChunks?: boolean; latencyMs?: number; unsafeReply?: boolean; invalidReview?: boolean; reviewOnceInvalid?: boolean; outOfScopeReply?: boolean; reply?: string } = {}) {
   const studentId = randomUUID();
   const conversationId = `conv-${studentId}:subject-science:lesson-lesson`;
   const embedding = deferred();
@@ -39,7 +39,7 @@ function fixture(options: { holdEmbedding?: boolean; holdPersistence?: boolean; 
   const embeddingTexts: string[] = [];
   const tables: Record<string, Row[]> = {
     students: [{ id: studentId, name: 'Learner', class_name: 'Class 8' }],
-    lessons: [{ id: 'lesson', title: 'Plants', subject: 'Science' }],
+    lessons: [{ id: 'lesson', title: 'Plants', subject: 'Science', teacher_id: studentId }],
     lesson_class_visibility: [{ lesson_id: 'lesson' }],
     lesson_chunks: [
       { id: 'c1', lesson_id: 'lesson', document_id: 'textbook', chunk_text: 'Leaves use sunlight to make food.', embedding: [1, 0] },
@@ -65,9 +65,10 @@ function fixture(options: { holdEmbedding?: boolean; holdPersistence?: boolean; 
   db.client = {
     from(table: string) {
       let additions: Row[] | undefined;
+      const equals: Array<[string, unknown]> = [];
       const query = {
         select() { return query; },
-        eq(key: string, value: unknown) { filters.push({ table, key, value }); return query; },
+        eq(key: string, value: unknown) { filters.push({ table, key, value }); equals.push([key, value]); return query; },
         in() { return query; },
         range() { return query; },
         order() { return query; },
@@ -82,7 +83,9 @@ function fixture(options: { holdEmbedding?: boolean; holdPersistence?: boolean; 
               reject(new Error('simulated lesson chunks outage'));
             } else {
               if (additions) writes.push({ table, rows: additions });
-              resolve({ data: additions || tables[table] || [], error: null });
+              const rows = additions || tables[table] || [];
+              resolve({ data: options.teacher && table === 'lessons'
+                ? rows.filter((row) => equals.every(([key, value]) => row[key] === value)) : rows, error: null });
             }
           };
           if (options.latencyMs) setTimeout(finish, options.latencyMs);
@@ -108,7 +111,7 @@ function fixture(options: { holdEmbedding?: boolean; holdPersistence?: boolean; 
     if (options.unsafeReply) return 'The angles always add to 180 degrees, or half a turn.';
     if (options.outOfScopeReply) return 'OUT_OF_SCOPE';
     if (options.reviewOnceInvalid) return 'Think about what the leaf uses to get started. What could you look for in your lesson?';
-    return options.reply || 'Leaves use sunlight to make food. Why is sunlight important?';
+    return options.reply ?? 'Leaves use sunlight to make food. Why is sunlight important?';
   };
   const embeddings: EmbeddingsService = Object.create(EmbeddingsService.prototype);
   embeddings.embed = async (text) => {
@@ -136,8 +139,13 @@ function fixture(options: { holdEmbedding?: boolean; holdPersistence?: boolean; 
   });
   const chat = new ChatService(llm, db, embeddings, auth, orchard, feed, new SchoolworkStatusService(db, feed, auth, learning));
   const snapshots: unknown[][] = [];
+  let teacherSnapshot: Array<{ role: 'user' | 'assistant'; content: string; ts: string }> = [];
   Object.defineProperties(chat, {
-    loadLocalSnapshotHistory: { value: () => [] },
+    loadLocalSnapshotHistory: { value: () => options.teacher ? teacherSnapshot : [] },
+    persistLocalSnapshotHistory: { value: (_actor: string, _conversation: string, turns: typeof teacherSnapshot) => {
+      teacherSnapshot = turns;
+      snapshots.push(turns);
+    } },
     persistSnapshotHistory: { value: async (_student: string, _conversation: string, turns: unknown[]) => {
       await persistence.promise;
       snapshots.push(turns);
@@ -149,6 +157,93 @@ function fixture(options: { holdEmbedding?: boolean; holdPersistence?: boolean; 
     prompts, requestOptions, tables, snapshots, embeddingTexts, feed, auth, growth: () => growth,
   };
 }
+
+test('teacher assistant replies and reloads its own history without student homework or progress operations', async () => {
+  const f = fixture({ teacher: true });
+  const actorId = `teacher-${f.studentId}`;
+  const conversationId = `conv-${actorId}:subject-science:lesson-lesson`;
+  f.feed.logStudentActivity = () => { throw new Error('Teacher chat must not record student activity'); };
+  const controller = new ChatController(f.chat, f.feed);
+  const req = { user: { sub: f.studentId, role: 'teacher' }, studentId: f.studentId };
+  const response = await controller.chat(req, {
+    studentId: actorId, message: 'Explain sunlight', conversationId,
+    lessonId: 'lesson', lessonTitle: 'Untrusted title', lessonSubject: 'Untrusted subject',
+    imageDataUrls: ['data:image/png;base64,dGVzdA=='],
+  });
+  assert.equal(response.success, true);
+  assert('reply' in response && response.reply.includes('Leaves'));
+  assert.equal(f.requestOptions[0].requireModelResponse, true);
+  assert.deepEqual(f.requestOptions[0].imageBase64List, ['dGVzdA==']);
+  const prompt = f.prompts[0][0].content;
+  assert.match(prompt, /helping a teacher/);
+  assert(prompt.includes(String.raw`\frac{numerator}{denominator}`));
+  assert.match(prompt, /regional-language prose in its original script/);
+  assert.match(prompt, /Plants.*Science/);
+  assert.match(prompt, /Lesson.pdf|Important questions.pdf/);
+  assert.doesNotMatch(prompt, /Untrusted title|Untrusted subject|ASSIGNED HOMEWORK GUARDRAIL/);
+  assert.deepEqual([...new Set(f.reads)].sort(), ['lesson_chunks', 'lesson_documents', 'lessons']);
+  assert.deepEqual(f.writes, []);
+  assert.equal(f.growth(), 0);
+  const history = await controller.history(req, actorId, conversationId);
+  assert.equal(history.messages.length, 2);
+  assert.equal(history.messages[0].text, 'Explain sunlight');
+  assert(history.messages[1].text.includes('Leaves'));
+  await controller.chat(req, { studentId: actorId, message: 'Give an example', conversationId, lessonId: 'lesson' });
+  assert(f.prompts[1].some((turn) => turn.role === 'assistant' && turn.content.includes('Leaves')));
+  assert.equal(f.snapshots.length, 2);
+});
+
+test('teacher chat rejects foreign identities, conversations and units; student-only helpers remain restricted', async () => {
+  const f = fixture({ teacher: true });
+  const actorId = `teacher-${f.studentId}`;
+  const req = { user: { sub: f.studentId, role: 'teacher' } };
+  const controller = new ChatController(f.chat, f.feed);
+  await assert.rejects(controller.chat(req, { studentId: 'teacher-other', message: 'Hi', lessonId: 'lesson' }), /another chat account/);
+  await assert.rejects(controller.history(req, actorId, 'conv-teacher-other:subject-science'), /another chat conversation/);
+  await assert.rejects(controller.quickChat(req, { studentId: actorId, message: 'Hi' }), /Student access required/);
+  await assert.rejects(controller.chat({ user: { sub: f.studentId, role: 'student' } }, {
+    studentId: actorId, message: 'Hi', lessonId: 'lesson',
+  }), /another student/);
+  await assert.rejects(controller.chat({ user: { sub: f.studentId, role: 'school_admin' } }, {
+    message: 'Hi', lessonId: 'lesson',
+  }), /Student access required/);
+  f.tables.lessons[0].teacher_id = 'another-teacher';
+  await assert.rejects(f.chat.handleMessage(actorId, 'Hi', { lessonId: 'lesson' }), /not available/);
+  assert.deepEqual(f.prompts, []);
+  assert.deepEqual(f.snapshots, []);
+});
+
+test('teacher voice uses the authenticated teacher identity and does not add student activity', async () => {
+  const f = fixture({ teacher: true });
+  const actorId = `teacher-${f.studentId}`;
+  const req = { user: { sub: f.studentId, role: 'teacher' } };
+  f.feed.logStudentActivity = () => { throw new Error('Teacher voice must not record student activity'); };
+  f.chat.generateLocalTtsAudio = async () => ({
+    audioBase64: 'dGVzdA==', mimeType: 'audio/mpeg', provider: 'fixture',
+    voice: 'ash', text: 'Leaves', targetLanguage: 'en-US',
+  });
+  f.chat.prepareSpokenExplanation = async () => 'A spoken explanation.';
+  const controller = new ChatController(f.chat, f.feed);
+  assert.equal((await controller.localTtsAudio(req, { studentId: actorId, text: 'Leaves' })).success, true);
+  assert.equal((await controller.speechScript(req, { studentId: actorId, text: 'Leaves' })).success, true);
+});
+
+test('teacher source and model failures return explicit errors without recording a successful conversation', async () => {
+  for (const options of [{ failChunks: true }, { reply: '' }]) {
+    const f = fixture({ teacher: true, ...options });
+    const actorId = `teacher-${f.studentId}`;
+    f.feed.logStudentActivity = () => { throw new Error('Failed teacher chat must not record student activity'); };
+    const controller = new ChatController(f.chat, f.feed);
+    const result = await controller.chat({ user: { sub: f.studentId, role: 'teacher' } }, {
+      studentId: actorId, lessonId: 'lesson', message: 'Explain sunlight',
+    });
+    assert.equal(result.success, false);
+    assert('error' in result && result.error.length > 0);
+    assert(!('reply' in result));
+    assert.deepEqual(f.snapshots, []);
+    assert.deepEqual(f.writes, []);
+  }
+});
 
 test('Home Sam reports today’s assigned homework and submissions without curriculum or a model call', async () => {
   const f = fixture({ holdEmbedding: true });

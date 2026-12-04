@@ -9,8 +9,11 @@ jest.mock('./SupportBubble', () => () => null);
 jest.mock('./StudentProgress', () => () => null);
 jest.mock('./MathMarkdown', () => ({ text, className }) => <span data-testid="formatted-message" className={className}>{text}</span>);
 
+const originalScrollIntoView = Element.prototype.scrollIntoView;
+
 beforeEach(() => {
   jest.resetAllMocks();
+  Element.prototype.scrollIntoView = jest.fn();
   window.location.hash = '';
   window.localStorage.clear();
   api.getTeacherDashboard.mockResolvedValue({ summary: {} });
@@ -20,6 +23,10 @@ beforeEach(() => {
   api.getTeacherAssignedHomework.mockResolvedValue({ assignments: [] });
   api.listCurriculumLessons.mockResolvedValue({ lessons: [] });
   api.getReportCardExams.mockResolvedValue({ exams: [] });
+});
+
+afterEach(() => {
+  Element.prototype.scrollIntoView = originalScrollIntoView;
 });
 
 function openDashboard() {
@@ -125,6 +132,32 @@ test('teacher assistant formats AI replies but preserves teacher messages and vo
   expect(getByTestId('formatted-message')).toHaveClass('eg-ai-msg-markdown');
   expect(getByRole('button', { name: 'Play Voice' })).toBeInTheDocument();
   expect(getByTextWithoutFormatting(teacherText)).toBeInTheDocument();
+});
+
+test('teacher assistant sends the teacher-scoped unit conversation and displays its reply', async () => {
+  const suggestion = 'What should I cover next in Fractions?';
+  api.getTeacherProfile.mockResolvedValue({ profile: { subject: 'Mathematics', grades: ['Class 8'] } });
+  api.listCurriculumLessons.mockResolvedValue({ lessons: [{ id: 'unit', title: 'Fractions', subject: 'Mathematics' }] });
+  api.getChatHistory.mockResolvedValue({ success: true, messages: [] });
+  api.sendChat.mockResolvedValue({ success: true, reply: 'Use fraction strips for this lesson.', followups: [suggestion] });
+  const { getByRole, findByRole, findByText, getByPlaceholderText, queryByRole, container } = openDashboard();
+  fireEvent.click(getByRole('button', { name: /AI Assistant/i }));
+  const lesson = await findByRole('option', { name: 'Fractions' });
+  fireEvent.change(lesson.parentElement, { target: { value: 'unit' } });
+  await waitFor(() => expect(api.getChatHistory).toHaveBeenCalledWith(
+    'teacher-teacher', 'conv-teacher-teacher:subject-mathematics:lesson-unit'
+  ));
+  fireEvent.change(getByPlaceholderText('Ask about Fractions... (Enter to send)'), { target: { value: 'Explain fractions' } });
+  fireEvent.click(getByRole('button', { name: 'Send', exact: true }));
+  await findByText('Use fraction strips for this lesson.');
+  expect(queryByRole('button', { name: suggestion })).not.toBeInTheDocument();
+  expect(container.querySelector('.eg-ai-followups')).toBeNull();
+  const args = api.sendChat.mock.calls[0];
+  expect(args[0]).toBe('teacher-teacher');
+  expect(args[1]).toBe('Explain fractions');
+  expect(args[3]).toBe('conv-teacher-teacher:subject-mathematics:lesson-unit');
+  expect(args.slice(8, 11)).toEqual(['unit', 'Fractions', 'Mathematics']);
+  expect(getByPlaceholderText('Ask about Fractions... (Enter to send)')).toBeEnabled();
 });
 
 function getByTextWithoutFormatting(text) {

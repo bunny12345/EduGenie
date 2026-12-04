@@ -16,8 +16,7 @@ import '../../widgets/tutor_message.dart';
 /// Teacher "AI Assistant" tab — mirrors `TeacherDashboard.jsx`'s
 /// `activeSection === 'ai-assistant'` section exactly: locked-subject +
 /// lesson dropdown, speed control, chat with per-message "Play Voice",
-/// simple follow-up chips (no collapsible Quiz Me/Explain Back/etc — the
-/// teacher section doesn't have those, only the student one does), image
+/// shared math/Markdown replies without suggestion chips, image
 /// attach row, and the "Select a unit to get started" empty state. Same
 /// dark `.eg-ai-panel` gradient/colors as the student AI Tutor.
 class TeacherAiAssistantTab extends ConsumerStatefulWidget {
@@ -245,20 +244,6 @@ class _TeacherAiAssistantTabState extends ConsumerState<TeacherAiAssistantTab> {
                     onToggleVoice: _toggleVoice,
                   ),
           ),
-          if (lesson != null &&
-              !tutorState.sending &&
-              tutorState.followups.isNotEmpty)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: Wrap(
-                spacing: 7,
-                runSpacing: 7,
-                children: [
-                  for (final f in tutorState.followups)
-                    _FollowupChip(label: f, onTap: () => _send(f)),
-                ],
-              ),
-            ),
           if (lesson != null)
             _InputRow(
               controller: _inputCtrl,
@@ -640,40 +625,6 @@ class _MessageBubble extends StatelessWidget {
               ),
             ),
         ],
-      ),
-    );
-  }
-}
-
-class _FollowupChip extends StatelessWidget {
-  final String label;
-  final VoidCallback onTap;
-
-  const _FollowupChip({required this.label, required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: AiTutorColors.followupBg,
-      borderRadius: BorderRadius.circular(999),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(999),
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-          decoration: BoxDecoration(
-            border: Border.all(color: AiTutorColors.followupBorder),
-            borderRadius: BorderRadius.circular(999),
-          ),
-          child: Text(
-            label,
-            style: const TextStyle(
-              fontSize: 12.5,
-              color: AiTutorColors.followupText,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ),
       ),
     );
   }

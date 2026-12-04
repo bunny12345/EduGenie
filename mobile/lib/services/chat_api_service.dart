@@ -15,8 +15,16 @@ class ChatApiService {
 
   String _errorMessage(DioException e) {
     final data = e.response?.data;
-    if (data is Map && data['error'] != null) return data['error'].toString();
     if (data is Map && data['message'] != null) return data['message'].toString();
+    if (data is Map && data['error'] != null) return data['error'].toString();
+    if (e.type == DioExceptionType.connectionError) {
+      return 'Unable to connect to the AI service. Check your connection and try again.';
+    }
+    if (e.type == DioExceptionType.connectionTimeout ||
+        e.type == DioExceptionType.receiveTimeout ||
+        e.type == DioExceptionType.sendTimeout) {
+      return 'The AI service took too long to respond. Please try again.';
+    }
     return e.message ?? 'Network error';
   }
 
@@ -26,7 +34,11 @@ class ChatApiService {
         'studentId': studentId,
         'conversationId': conversationId,
       });
-      final data = Map<String, dynamic>.from(res.data as Map);
+      final body = res.data;
+      if (body is! Map) {
+        throw Exception('The AI service returned an unexpected response. Please try again.');
+      }
+      final data = Map<String, dynamic>.from(body);
       if (data['success'] == false) throw Exception(data['error']?.toString() ?? 'getChatHistory failed');
       final list = data['messages'] as List? ?? [];
       return list.map((m) => ChatMessage.fromJson(Map<String, dynamic>.from(m as Map))).toList();
@@ -62,7 +74,11 @@ class ChatApiService {
         if (imageDataUrls.isNotEmpty) 'imageDataUrls': imageDataUrls,
         if (imageNames.isNotEmpty) 'imageNames': imageNames,
       });
-      final data = Map<String, dynamic>.from(res.data as Map);
+      final body = res.data;
+      if (body is! Map) {
+        throw Exception('The AI service returned an unexpected response. Please try again.');
+      }
+      final data = Map<String, dynamic>.from(body);
       if (data['success'] == false || data['reply'] == null) {
         throw Exception(data['error']?.toString() ?? data['message']?.toString() ?? 'Chat request failed');
       }

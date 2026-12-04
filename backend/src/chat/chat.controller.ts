@@ -3,6 +3,7 @@ import { ChatService } from './chat.service';
 import { AuthGuard } from '../auth/auth.guard';
 import { LocalFeedService } from '../shared/local-feed.service';
 import { requireStudentIdentity } from '../auth/student-identity';
+import { requireChatIdentity } from '../auth/chat-identity';
 import { spokenLanguage } from './sam-languages';
 
 @Controller('chat')
@@ -31,7 +32,7 @@ export class ChatController {
     }
   ) {
     const { message, personality, conversationId, recentMessages, imageDataUrl, imageDataUrls, imageNames, lessonId, lessonTitle, lessonSubject } = payload;
-    const studentId = requireStudentIdentity(req, payload.studentId);
+    const studentId = requireChatIdentity(req, payload.studentId, conversationId);
     try {
       const response = await this.chatService.handleMessage(studentId, message, {
         personality,
@@ -44,7 +45,7 @@ export class ChatController {
         lessonTitle,
         lessonSubject,
       });
-      this.localFeed.logStudentActivity(studentId, {
+      if (req.user?.role === 'student') this.localFeed.logStudentActivity(studentId, {
         type: 'chat',
         action: 'sent',
         title: 'Chat message',
@@ -80,7 +81,7 @@ export class ChatController {
   @Get('history')
   @UseGuards(AuthGuard)
   async history(@Req() req: any, @Query('studentId') studentId?: string, @Query('conversationId') conversationId?: string) {
-    const id = req.studentId || studentId || 'anon';
+    const id = requireChatIdentity(req, studentId, conversationId);
     const messages = await this.chatService.getHistory(id, conversationId);
     return { success: true, messages };
   }
@@ -110,7 +111,7 @@ export class ChatController {
     @Req() req: any,
     @Body() payload: { studentId?: string; text: string; targetLanguage?: string; voice?: string; speed?: number; format?: string; subject?: string; speechPrepared?: boolean }
   ) {
-    const id = req.studentId || payload.studentId || 'anon';
+    const id = requireChatIdentity(req, payload.studentId);
     const tts = await this.chatService.generateLocalTtsAudio(payload?.text, payload?.targetLanguage, payload?.voice, payload?.speed, payload?.format, payload?.subject, payload?.speechPrepared === true);
     if (!tts?.audioBase64) {
       return {
@@ -119,7 +120,7 @@ export class ChatController {
       };
     }
 
-    this.localFeed.logStudentActivity(id, {
+    if (req.user?.role === 'student') this.localFeed.logStudentActivity(id, {
       type: 'chat',
       action: 'tts-local',
       title: 'Voice playback',
@@ -136,7 +137,7 @@ export class ChatController {
     @Req() req: any,
     @Body() payload: { studentId?: string; text: string; targetLanguage?: string; subject?: string },
   ) {
-    requireStudentIdentity(req, payload?.studentId);
+    requireChatIdentity(req, payload?.studentId);
     try {
       const speechText = await this.chatService.prepareSpokenExplanation(payload?.text, payload?.targetLanguage, payload?.subject);
       return { success: true, speechText };

@@ -87,6 +87,23 @@ Run `flutter test --no-pub test/strict_exam_test.dart test/quick_sam_bubble_test
 and `flutter analyze --no-pub`. Native device verification is still required
 before a school rollout; this development machine has no Android/Xcode target.
 
+## Teacher AI Assistant
+
+The teacher assistant shares `/chat`, lesson scoping, history and voice contracts
+with the website. Authenticated teacher access requires the updated backend;
+student-only learning exercises remain restricted to students. Connection and
+timeout failures show concise retry guidance instead of raw browser/CORS internals,
+and server authorization messages remain visible. This error-display improvement
+requires an updated mobile build; the backend access fix also supports existing
+installed clients.
+
+Teacher replies use the same `TutorMessage`, Markdown and LaTeX packages as
+student Sam, including rendered fractions/equations and regional-language text.
+Teacher suggestion chips are hidden, including follow-ups returned by older
+backends; student Sam suggestions and learning actions are unchanged.
+
+Run `flutter test --no-pub test/chat_api_service_test.dart test/teacher_chat_formatting_test.dart`.
+
 ## Automatically imported curriculum units
 
 The school website's Multi-Unit PDF importer publishes curriculum units, each

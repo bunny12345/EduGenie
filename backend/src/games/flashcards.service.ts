@@ -4,6 +4,7 @@ import { LlmService } from '../llm/llm.service';
 import { OrchardService } from '../orchard/orchard.service';
 import { LocalFeedService } from '../shared/local-feed.service';
 import { normalizeSubjectKey, subjectEntryFor } from '../orchard/orchard.constants';
+import { generatedQuestionKey, readGenerationRows, runLessonGeneration } from './lesson-generation';
 import {
   GAME_CATALOG,
   GameCatalogEntry,
@@ -29,10 +30,13 @@ const CHAPTER_COMPLETION_COINS = 100;
 interface GenerateOptions {
   count?: number;
   force?: boolean; // regenerate even if the deck already has cards
+  documentId?: string; // append only from this upload, preserving existing cards
 }
 
 @Injectable()
 export class FlashcardsService {
+  private readonly pendingGeneration = new Map<string, Promise<void>>();
+
   constructor(
     private readonly db: SupabaseService,
     private readonly llm: LlmService,
@@ -71,16 +75,6 @@ export class FlashcardsService {
     }
   }
 
-  private async deleteRows(table: string, eqs: Array<[string, any]>): Promise<void> {
-    try {
-      let q: any = this.db.client.from(table).delete();
-      for (const [k, v] of eqs) q = q.eq(k, v);
-      await q;
-    } catch {
-      /* non-fatal */
-    }
-  }
-
   // ─── arcade catalog ─────────────────────────────────────────────────────────
   listGames(): GameCatalogEntry[] {
     return [...GAME_CATALOG].sort((a, b) => a.order - b.order);
@@ -107,7 +101,7 @@ export class FlashcardsService {
   }
 
   private async findDeckByKey(key: string): Promise<any | null> {
-    const rows = await this.selectRows('flashcard_decks', [['deck_key', key]]);
+    const rows = await readGenerationRows(this.db, 'flashcard_decks', [['deck_key', key]]);
     return (rows && rows[0]) || null;
   }
 
@@ -120,10 +114,14 @@ export class FlashcardsService {
     lessonId?: string | null;
     source?: string;
   }): Promise<any> {
+    if (params.lessonId) {
+      const decks = await readGenerationRows(this.db, 'flashcard_decks', [['lesson_id', params.lessonId]]);
+      if (decks[0]) return decks[0];
+    }
     const key = buildDeckKey(params.subjectKey, params.className, params.chapterTitle);
     const existing = await this.findDeckByKey(key);
     if (existing) return existing;
-    return this.insertRow('flashcard_decks', {
+    const result = await this.db.client.from('flashcard_decks').insert({
       deck_key: key,
       subject_key: params.subjectKey,
       class_name: params.className || null,
@@ -136,7 +134,10 @@ export class FlashcardsService {
       generated_at: null,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
-    });
+    }).select('*');
+    if (result.error) throw new Error(`Unable to create flashcard deck: ${result.error.message}`);
+    if (!result.data?.[0]?.id) throw new Error('Flashcard deck was not created');
+    return result.data[0];
   }
 
   // Scale the number of cards to the lesson size so big chapters get more
@@ -247,11 +248,12 @@ export class FlashcardsService {
     deck: any,
     cards: Array<{ front: string; back: string; hint?: string; difficulty?: string }>,
     source: string,
+    existing: any[] = [],
   ): Promise<number> {
-    let order = 0;
-    for (const c of cards) {
+    let order = existing.reduce((max, card) => Math.max(max, Number(card.order_index || 0)), 0);
+    const rows = cards.map((c) => {
       order += 1;
-      await this.insertRow('flashcards', {
+      return {
         deck_id: deck.id,
         subject_key: deck.subject_key,
         class_name: deck.class_name || null,
@@ -266,13 +268,16 @@ export class FlashcardsService {
         source,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
-      });
-    }
-    await this.updateRows(
-      'flashcard_decks',
-      { card_count: cards.length, generated_at: new Date().toISOString(), source },
-      [['id', deck.id]],
-    );
+      };
+    });
+    const inserted = await this.db.client.from('flashcards').insert(rows).select('id');
+    if (inserted.error) throw new Error(`Unable to save generated flashcards: ${inserted.error.message}`);
+    if (inserted.data?.length !== cards.length) throw new Error('Not all generated flashcards were saved');
+    const updated = await this.db.client.from('flashcard_decks').update({
+      card_count: existing.length + cards.length, generated_at: new Date().toISOString(), source,
+      updated_at: new Date().toISOString(),
+    }).eq('id', deck.id);
+    if (updated.error) throw new Error(`Unable to update flashcard count: ${updated.error.message}`);
     return cards.length;
   }
 
@@ -280,10 +285,14 @@ export class FlashcardsService {
    * Auto-generate a chapter's flashcards from an uploaded lesson's content.
    * Called (fire-and-forget) after a lesson document finishes extraction, so
    * cards are ready before the student ever opens the game — no live AI wait.
-   * Idempotent: if the deck already has cards, it does nothing (saves tokens).
+   * A document-scoped upload appends new questions without replacing old cards.
    */
   async generateForLesson(lessonId: string, opts: GenerateOptions = {}): Promise<{ success: boolean; deckId?: string; cards?: number; skipped?: boolean; reason?: string }> {
-    const lessonRows = await this.selectRows('lessons', [['id', lessonId]]);
+    return runLessonGeneration(this.pendingGeneration, lessonId, () => this.generateLessonCards(lessonId, opts));
+  }
+
+  private async generateLessonCards(lessonId: string, opts: GenerateOptions) {
+    const lessonRows = await readGenerationRows(this.db, 'lessons', [['id', lessonId]]);
     const lesson = lessonRows && lessonRows[0];
     if (!lesson) return { success: false, reason: 'lesson-not-found' };
     const subjectKey = normalizeSubjectKey(lesson.subject);
@@ -295,7 +304,7 @@ export class FlashcardsService {
     // visibility when the lesson row itself has none.
     let deckClassName = String(lesson.class_name || '').trim();
     if (!deckClassName) {
-      const vis = await this.selectRows('lesson_class_visibility', [['lesson_id', lessonId]]);
+      const vis = await readGenerationRows(this.db, 'lesson_class_visibility', [['lesson_id', lessonId]]);
       const firstVisible = (vis || []).find((v) => v.is_visible !== false && v.class_name);
       deckClassName = String(firstVisible?.class_name || '').trim();
     }
@@ -308,16 +317,13 @@ export class FlashcardsService {
       source: 'ai',
     });
 
-    if (!opts.force && Number(deck.card_count || 0) > 0) {
+    if (!opts.documentId && !opts.force && Number(deck.card_count || 0) > 0) {
       return { success: true, deckId: deck.id, skipped: true, reason: 'already-generated' };
     }
 
-    // When force-regenerating, remove old cards so we don't get duplicates
-    if (opts.force && Number(deck.card_count || 0) > 0) {
-      await this.deleteRows('flashcards', [['deck_id', deck.id]]);
-    }
-
-    const chunks = await this.selectRows('lesson_chunks', [['lesson_id', lessonId]]);
+    const filters: Array<[string, string]> = [['lesson_id', lessonId]];
+    if (opts.documentId) filters.push(['document_id', opts.documentId]);
+    const chunks = await readGenerationRows(this.db, 'lesson_chunks', filters);
     const content = (chunks || [])
       .sort((a, b) => Number(a.chunk_index || 0) - Number(b.chunk_index || 0))
       .map((c) => String(c.chunk_text || ''))
@@ -326,10 +332,27 @@ export class FlashcardsService {
 
     const meta = this.subjectMeta(subjectKey);
     const count = opts.count || this.computeCardCount(content);
-    const cards = await this.generateCardsWithLlm(content, chapterTitle, meta.displayName, count);
+    let cards = await this.generateCardsWithLlm(content, chapterTitle, meta.displayName, count);
     if (!cards.length) return { success: false, deckId: deck.id, reason: 'generation-empty' };
 
-    const inserted = await this.insertCards(deck, cards, 'ai');
+    const existing = opts.documentId
+      ? await readGenerationRows(this.db, 'flashcards', [['deck_id', deck.id]])
+      : [];
+    if (opts.documentId) {
+      const seen = new Set(existing.map((card) => generatedQuestionKey(card.front)));
+      cards = cards.filter((card) => {
+        const key = generatedQuestionKey(card.front);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      if (!cards.length) return { success: true, deckId: deck.id, cards: 0, skipped: true, reason: 'no-new-cards' };
+    } else if (opts.force) {
+      const deleted = await this.db.client.from('flashcards').delete().eq('deck_id', deck.id);
+      if (deleted.error) throw new Error(`Unable to replace flashcards: ${deleted.error.message}`);
+    }
+
+    const inserted = await this.insertCards(deck, cards, 'ai', existing);
     return { success: true, deckId: deck.id, cards: inserted };
   }
 

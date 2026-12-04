@@ -7,8 +7,8 @@ import 'tutor_providers.dart';
 
 /// Teacher AI Assistant state — mirrors the (simpler, non-gamified) subset of
 /// `TutorState`/`TutorNotifier` that `TeacherDashboard.jsx`'s AI Assistant
-/// section actually uses: lesson selection, chat history, sending, images,
-/// and follow-up chips. No due-review nudge / Quiz Rush / Explain Back /
+/// section uses: lesson selection, chat history, sending and images.
+/// No due-review nudge / Quiz Rush / Explain Back /
 /// Story Mode / Talk to Sam — the teacher section doesn't have those on web.
 class TeacherTutorState {
   final Map<String, dynamic>? lesson;

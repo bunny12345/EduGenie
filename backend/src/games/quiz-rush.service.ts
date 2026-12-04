@@ -4,6 +4,7 @@ import { LlmService } from '../llm/llm.service';
 import { OrchardService } from '../orchard/orchard.service';
 import { normalizeSubjectKey, subjectEntryFor } from '../orchard/orchard.constants';
 import { deckKey as buildDeckKey } from './games.constants';
+import { generatedQuestionKey, readGenerationRows, runLessonGeneration } from './lesson-generation';
 
 const MAX_CONTENT_CHARS = 6000;    // cap LLM input per chapter → save tokens
 const DEFAULT_QUESTIONS_PER_CHAPTER = 8;
@@ -17,6 +18,7 @@ const DIFFICULTY_RANK: Record<string, number> = { easy: 0, medium: 1, hard: 2 };
 interface GenerateOptions {
   count?: number;
   force?: boolean; // regenerate even if the deck already has questions
+  documentId?: string; // append only from this upload, preserving existing questions
 }
 
 /**
@@ -28,6 +30,8 @@ interface GenerateOptions {
  */
 @Injectable()
 export class QuizRushService {
+  private readonly pendingGeneration = new Map<string, Promise<void>>();
+
   constructor(
     private readonly db: SupabaseService,
     private readonly llm: LlmService,
@@ -65,16 +69,6 @@ export class QuizRushService {
     }
   }
 
-  private async deleteRows(table: string, eqs: Array<[string, any]>): Promise<void> {
-    try {
-      let q: any = this.db.client.from(table).delete();
-      for (const [k, v] of eqs) q = q.eq(k, v);
-      await q;
-    } catch {
-      /* non-fatal */
-    }
-  }
-
   private subjectMeta(subjectKey: string) {
     const s = subjectEntryFor(subjectKey);
     return {
@@ -91,7 +85,7 @@ export class QuizRushService {
   }
 
   private async findDeckByKey(key: string): Promise<any | null> {
-    const rows = await this.selectRows('quiz_decks', [['deck_key', key]]);
+    const rows = await readGenerationRows(this.db, 'quiz_decks', [['deck_key', key]]);
     return (rows && rows[0]) || null;
   }
 
@@ -104,10 +98,14 @@ export class QuizRushService {
     lessonId?: string | null;
     source?: string;
   }): Promise<any> {
+    if (params.lessonId) {
+      const decks = await readGenerationRows(this.db, 'quiz_decks', [['lesson_id', params.lessonId]]);
+      if (decks[0]) return decks[0];
+    }
     const key = buildDeckKey(params.subjectKey, params.className, params.chapterTitle);
     const existing = await this.findDeckByKey(key);
     if (existing) return existing;
-    return this.insertRow('quiz_decks', {
+    const result = await this.db.client.from('quiz_decks').insert({
       deck_key: key,
       subject_key: params.subjectKey,
       class_name: params.className || null,
@@ -120,7 +118,10 @@ export class QuizRushService {
       generated_at: null,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
-    });
+    }).select('*');
+    if (result.error) throw new Error(`Unable to create quiz deck: ${result.error.message}`);
+    if (!result.data?.[0]?.id) throw new Error('Quiz deck was not created');
+    return result.data[0];
   }
 
   private computeQuestionCount(content: string): number {
@@ -229,11 +230,12 @@ export class QuizRushService {
     deck: any,
     questions: Array<{ question: string; options: string[]; correctIndex: number; explanation?: string; difficulty?: string }>,
     source: string,
+    existing: any[] = [],
   ): Promise<number> {
-    let order = 0;
-    for (const q of questions) {
+    let order = existing.reduce((max, question) => Math.max(max, Number(question.order_index || 0)), 0);
+    const rows = questions.map((q) => {
       order += 1;
-      await this.insertRow('quiz_questions', {
+      return {
         deck_id: deck.id,
         subject_key: deck.subject_key,
         class_name: deck.class_name || null,
@@ -248,23 +250,30 @@ export class QuizRushService {
         source,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
-      });
-    }
-    await this.updateRows(
-      'quiz_decks',
-      { question_count: questions.length, generated_at: new Date().toISOString(), source },
-      [['id', deck.id]],
-    );
+      };
+    });
+    const inserted = await this.db.client.from('quiz_questions').insert(rows).select('id');
+    if (inserted.error) throw new Error(`Unable to save generated quiz questions: ${inserted.error.message}`);
+    if (inserted.data?.length !== questions.length) throw new Error('Not all generated quiz questions were saved');
+    const updated = await this.db.client.from('quiz_decks').update({
+      question_count: existing.length + questions.length, generated_at: new Date().toISOString(), source,
+      updated_at: new Date().toISOString(),
+    }).eq('id', deck.id);
+    if (updated.error) throw new Error(`Unable to update quiz question count: ${updated.error.message}`);
     return questions.length;
   }
 
   /**
    * Auto-generate a chapter's quiz questions from an uploaded lesson's content.
    * Called fire-and-forget after a lesson document finishes extraction, exactly
-   * like FlashcardsService.generateForLesson — idempotent unless force=true.
+   * like FlashcardsService.generateForLesson. Document uploads append only.
    */
   async generateForLesson(lessonId: string, opts: GenerateOptions = {}): Promise<{ success: boolean; deckId?: string; questions?: number; skipped?: boolean; reason?: string }> {
-    const lessonRows = await this.selectRows('lessons', [['id', lessonId]]);
+    return runLessonGeneration(this.pendingGeneration, lessonId, () => this.generateLessonQuestions(lessonId, opts));
+  }
+
+  private async generateLessonQuestions(lessonId: string, opts: GenerateOptions) {
+    const lessonRows = await readGenerationRows(this.db, 'lessons', [['id', lessonId]]);
     const lesson = lessonRows && lessonRows[0];
     if (!lesson) return { success: false, reason: 'lesson-not-found' };
     const subjectKey = normalizeSubjectKey(lesson.subject);
@@ -273,7 +282,7 @@ export class QuizRushService {
     const chapterTitle = String(lesson.title || 'Chapter').trim();
     let deckClassName = String(lesson.class_name || '').trim();
     if (!deckClassName) {
-      const vis = await this.selectRows('lesson_class_visibility', [['lesson_id', lessonId]]);
+      const vis = await readGenerationRows(this.db, 'lesson_class_visibility', [['lesson_id', lessonId]]);
       const firstVisible = (vis || []).find((v) => v.is_visible !== false && v.class_name);
       deckClassName = String(firstVisible?.class_name || '').trim();
     }
@@ -286,14 +295,12 @@ export class QuizRushService {
       source: 'ai',
     });
 
-    if (!opts.force && Number(deck.question_count || 0) > 0) {
+    if (!opts.documentId && !opts.force && Number(deck.question_count || 0) > 0) {
       return { success: true, deckId: deck.id, skipped: true, reason: 'already-generated' };
     }
-    if (opts.force && Number(deck.question_count || 0) > 0) {
-      await this.deleteRows('quiz_questions', [['deck_id', deck.id]]);
-    }
-
-    const chunks = await this.selectRows('lesson_chunks', [['lesson_id', lessonId]]);
+    const filters: Array<[string, string]> = [['lesson_id', lessonId]];
+    if (opts.documentId) filters.push(['document_id', opts.documentId]);
+    const chunks = await readGenerationRows(this.db, 'lesson_chunks', filters);
     const content = (chunks || [])
       .sort((a, b) => Number(a.chunk_index || 0) - Number(b.chunk_index || 0))
       .map((c) => String(c.chunk_text || ''))
@@ -302,10 +309,27 @@ export class QuizRushService {
 
     const meta = this.subjectMeta(subjectKey);
     const count = opts.count || this.computeQuestionCount(content);
-    const questions = await this.generateQuestionsWithLlm(content, chapterTitle, meta.displayName, count);
+    let questions = await this.generateQuestionsWithLlm(content, chapterTitle, meta.displayName, count);
     if (!questions.length) return { success: false, deckId: deck.id, reason: 'generation-empty' };
 
-    const inserted = await this.insertQuestions(deck, questions, 'ai');
+    const existing = opts.documentId
+      ? await readGenerationRows(this.db, 'quiz_questions', [['deck_id', deck.id]])
+      : [];
+    if (opts.documentId) {
+      const seen = new Set(existing.map((question) => generatedQuestionKey(question.question)));
+      questions = questions.filter((question) => {
+        const key = generatedQuestionKey(question.question);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      if (!questions.length) return { success: true, deckId: deck.id, questions: 0, skipped: true, reason: 'no-new-questions' };
+    } else if (opts.force) {
+      const deleted = await this.db.client.from('quiz_questions').delete().eq('deck_id', deck.id);
+      if (deleted.error) throw new Error(`Unable to replace quiz questions: ${deleted.error.message}`);
+    }
+
+    const inserted = await this.insertQuestions(deck, questions, 'ai', existing);
     return { success: true, deckId: deck.id, questions: inserted };
   }
 

@@ -415,6 +415,51 @@ lesson and retains the draft on failure, reporting any cleanup failure explicitl
 Normal document/lesson APIs serve the result to existing web/mobile clients.
 No schema or RLS changes are needed. Validate with the curriculum fixtures below.
 
+### Teacher AI Assistant
+
+The website and mobile teacher assistant use the existing `/chat` API with a
+server-derived `teacher-<teacherId>` actor. Chat, history and voice endpoints
+accept authenticated teachers as well as students; Quick Sam and student
+learning exercises remain student-only. Teacher actor/conversation IDs must
+match the authenticated account, and the selected unit must belong to that
+teacher. Unit titles/subjects come from the verified curriculum record.
+
+Teacher replies use a teacher-facing prompt and the selected unit's indexed
+documents, including question banks. Images and follow-up history are supported.
+Replies request Markdown structure and LaTeX fractions/equations for the shared
+student/teacher renderers, preserving regional-language text in its native script.
+The updated website and mobile teacher interfaces do not display suggestion chips.
+Teacher history uses the existing file-backed chat snapshots, not student UUID
+tables. Teacher chats do not update student homework, orchard activity or mastery.
+Model/source failures remain explicit; they are not replaced with canned replies.
+Deploy the backend to restore access for existing website and mobile clients.
+No database migration or API URL/CORS configuration change is required.
+
+Validate with `npx tsc --noEmit` and
+`TS_NODE_TRANSPILE_ONLY=1 node --test -r ts-node/register src/chat/chat.performance.test.ts`.
+
+### Supplementary curriculum PDFs
+
+Adding a PDF (or pasted text) to an existing unit preserves its current
+flashcards, card IDs, student review schedules, orchard mastery, and saved game
+sessions. Upload-triggered flashcard and arcade Quiz Rush generation reads only
+the new document and appends questions not already present in the deck.
+Duplicate checks ignore question casing, whitespace and trailing sentence
+punctuation; they do not promise semantic matching of differently worded questions.
+Existing stories and story completion remain unchanged.
+
+Generation is queued per unit in each service process so overlapping uploads
+check the latest saved deck before appending. Generation failures are logged and
+leave existing cards intact; they do not invalidate an otherwise indexed upload.
+Explicit force-generation and PDF/unit deletion remain separate operations:
+this protection does not change deletion behavior or recover previously lost
+progress. Deploy the backend for both web and mobile; no app update or migration
+is required.
+
+Validate with `npx tsc --noEmit` and
+`TS_NODE_TRANSPILE_ONLY=1 node --test -r ts-node/register scripts/curriculum_supplementary_upload_test.js`.
+Fixtures use only in-memory data and stubbed model responses.
+
 ### Multi-lesson curriculum PDF import
 
 School-admin-only `POST /curriculum/pdf-import/preview` accepts `{teacherId,
