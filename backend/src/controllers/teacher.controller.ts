@@ -1559,7 +1559,7 @@ export class TeacherController {
     this.ensureTeacher(req);
     const subject = body?.subject || 'General';
     const title = body?.title || 'Homework';
-    const dueAt = body?.dueAt || null;
+    let dueAt = body?.dueAt || null;
     const now = new Date();
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const parsedStartAt = body?.startAt ? new Date(body.startAt) : null;
@@ -1627,7 +1627,12 @@ export class TeacherController {
     if (gradingGuidance.length > 4000) {
       return { success: false, error: 'AI marking guidance must be 4,000 characters or fewer.' };
     }
-    const startAt = body?.startAt || null;
+    let startAt = body?.startAt || null;
+    if (!startAt && !dueAt) {
+      const assignedAt = new Date();
+      startAt = assignedAt.toISOString();
+      dueAt = new Date(assignedAt.getTime() + 24 * 60 * 60 * 1000).toISOString();
+    }
     const className = body?.className || targetClass || null;
     const attachmentUrlsRaw = Array.isArray(body?.attachmentUrls)
       ? body.attachmentUrls

@@ -51,6 +51,91 @@ test('a sole registered class is selected even without students', async () => {
   await waitFor(() => expect(api.listCurriculumLessons).toHaveBeenCalledWith(expect.objectContaining({ className: 'Class 9' })));
 });
 
+test('undated homework confirmation shows the schedule returned by the server', async () => {
+  api.getTeacherProfile.mockResolvedValue({ profile: { subject: 'Science', grades: ['Class 8'] } });
+  const startAt = new Date().toISOString();
+  const dueAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+  api.assignTeacherHomework.mockResolvedValue({
+    success: true,
+    created: 1,
+    assignments: [{ id: 'hw-1', assignmentGroupId: 'group-1', startAt, dueAt }],
+  });
+  const { container, select, getByPlaceholderText, getByRole, findByText } = openDashboard();
+  await waitFor(() => expect(select.value).toBe('Class 8'));
+  expect(await findByText('Leave both dates blank to start when assigned and set the due time 24 hours later.')).toBeInTheDocument();
+  fireEvent.change(getByPlaceholderText('Homework title (e.g. Unit 5 – Photosynthesis)'), {
+    target: { value: 'Worksheet' },
+  });
+  fireEvent.click(getByRole('button', { name: '✅ Assign to Class 8' }));
+  await waitFor(() => expect(api.assignTeacherHomework).toHaveBeenCalledWith(expect.objectContaining({
+    startAt: null,
+    dueAt: null,
+  })));
+  await waitFor(() => expect(container.querySelector('.td-note')).toHaveTextContent(`Due: ${new Date(dueAt).toLocaleString()}`));
+});
+
+test.each([
+  ['default duration', {}, 30],
+  ['saved custom duration', { duration_minutes: 45 }, 45],
+])('mock-test assignment uses only a start time and %s', async (_, savedDuration, duration) => {
+  api.getTeacherProfile.mockResolvedValue({ profile: { subject: 'Science', grades: ['Class 8'] } });
+  api.getTests.mockResolvedValue({ tests: [{
+    id: 'test-1', title: 'Fractions quiz', subject: 'Science', className: 'Class 8', status: 'draft', ...savedDuration,
+  }] });
+  api.assignTest.mockResolvedValue({ success: true, test: { title: 'Fractions quiz' } });
+  const { select, getByRole, findByRole, findByText, getByLabelText, queryByLabelText } = openDashboard();
+  await waitFor(() => expect(select.value).toBe('Class 8'));
+  fireEvent.click(await findByRole('button', { name: /Assigned Tests/ }));
+  const assign = await findByRole('button', { name: 'Assign', exact: true });
+  fireEvent.click(assign);
+  expect(await findByText('Set a start time before assigning this test.')).toBeInTheDocument();
+  expect(api.assignTest).not.toHaveBeenCalled();
+  expect(queryByLabelText('Closes At')).not.toBeInTheDocument();
+  const startValue = '2026-12-10T23:45';
+  const start = new Date(startValue);
+  const end = new Date(start.getTime() + duration * 60000);
+  fireEvent.change(getByLabelText('Starts At'), { target: { value: startValue } });
+  expect(getByLabelText('End time for Fractions quiz')).toHaveTextContent(end.toLocaleString());
+  fireEvent.click(getByRole('checkbox', { name: /Strict exam/ }));
+  fireEvent.click(assign);
+  await waitFor(() => expect(api.assignTest).toHaveBeenCalledWith('test-1', {
+    startAt: start.toISOString(), endAt: end.toISOString(), strictMode: true,
+  }));
+});
+
+test('editing a draft duration refreshes its calculated end without changing existing assignments', async () => {
+  api.getTeacherProfile.mockResolvedValue({ profile: { subject: 'Science', grades: ['Class 8'] } });
+  let draft = { id: 'draft', title: 'Quiz', subject: 'Science', className: 'Class 8', status: 'draft', durationMinutes: 30 };
+  const assigned = {
+    id: 'assigned', title: 'Older quiz', subject: 'Science', className: 'Class 8', status: 'assigned',
+    durationMinutes: 30, startAt: '2026-12-10T09:00:00Z', endAt: '2026-12-10T12:00:00Z',
+  };
+  api.getTests.mockImplementation(async () => ({ tests: [draft, assigned] }));
+  api.listTestQuestions.mockResolvedValue({ questions: [] });
+  api.updateTest.mockImplementation(async (_, payload) => {
+    draft = { ...draft, ...payload };
+    return { test: draft };
+  });
+  api.assignTest.mockResolvedValue({ success: true, test: { title: 'Quiz' } });
+  const { select, findByRole, getByLabelText, getByRole, getAllByRole, getAllByPlaceholderText, getByText } = openDashboard();
+  await waitFor(() => expect(select.value).toBe('Class 8'));
+  fireEvent.click(await findByRole('button', { name: /Assigned Tests/ }));
+  await findByRole('button', { name: 'Assign', exact: true });
+  const start = new Date('2026-12-10T09:00');
+  fireEvent.change(getByLabelText('Starts At'), { target: { value: '2026-12-10T09:00' } });
+  fireEvent.click(getAllByRole('button', { name: 'Edit', exact: true })[0]);
+  await findByRole('button', { name: 'Save Changes' });
+  fireEvent.change(getAllByPlaceholderText('Duration (minutes)')[1], { target: { value: '60' } });
+  fireEvent.click(getByRole('button', { name: 'Save Changes' }));
+  const end = new Date(start.getTime() + 60 * 60000);
+  await waitFor(() => expect(getByLabelText('End time for Quiz')).toHaveTextContent(end.toLocaleString()));
+  expect(getByText(`Attempt window: ${new Date(assigned.startAt).toLocaleString()} → ${new Date(assigned.endAt).toLocaleString()}`)).toBeInTheDocument();
+  fireEvent.click(getByRole('button', { name: 'Assign', exact: true }));
+  await waitFor(() => expect(api.assignTest).toHaveBeenCalledWith('draft', {
+    startAt: start.toISOString(), endAt: end.toISOString(), strictMode: false,
+  }));
+});
+
 test('multiple registered classes are offered even if the roster contains one', async () => {
   api.getTeacherStudents.mockResolvedValue({ students: [{ id: 's1', name: 'Alex', className: 'Class 8' }] });
   api.getTeacherProfile.mockResolvedValue({ profile: { subject: 'Science', grades: ['Class 8', 'Class 9'] } });

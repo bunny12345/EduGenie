@@ -29,7 +29,7 @@ class HomeworkState {
 DateTime? _parseDate(String? iso) => iso == null ? null : DateTime.tryParse(iso);
 
 HomeworkState homeworkState(HomeworkItem h) {
-  final due = _parseDate(h.dueAt) ?? _parseDate(h.startAt);
+  final due = _parseDate(h.dueAt) ?? _parseDate(h.createdAt);
   final rawStatus = h.status.toLowerCase();
   final resubmitted = rawStatus == 'resubmitted' || h.dueStatus.toLowerCase() == 'resubmitted' || h.remark.toLowerCase() == 'resubmitted';
   final submitted = rawStatus == 'submitted' || rawStatus == 'graded' || rawStatus == 'resubmitted';
@@ -58,7 +58,9 @@ HomeworkState homeworkState(HomeworkItem h) {
       bg: Color(0xFFF3F4F6),
     );
   }
-  final daysSinceDue = DateTime.now().difference(due).inDays;
+  final daysSinceDue = (DateTime.now().difference(due).inMilliseconds /
+          Duration.millisecondsPerDay)
+      .floor();
   final overdue = daysSinceDue >= 0;
   final expired = daysSinceDue > 3;
   if (expired) {

@@ -131,11 +131,14 @@ class _SchoolBanner extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
             child: Row(
               children: [
-                Image.asset(
-                  'assets/branding/logo.png',
-                  width: 38,
-                  height: 38,
-                  excludeFromSemantics: true,
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: Image.asset(
+                    'assets/branding/store_icon.png',
+                    width: 38,
+                    height: 38,
+                    excludeFromSemantics: true,
+                  ),
                 ),
                 const SizedBox(width: 12),
                 Expanded(

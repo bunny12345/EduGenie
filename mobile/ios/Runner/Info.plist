@@ -31,9 +31,9 @@
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>AcademiX saves downloaded homework attachment images to your photo library.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>AcademiX lets you select photos for homework and handwritten leave requests.</string>
+	<string>AcademiX lets you select photos for the AI Tutor, homework and handwritten leave requests.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>AcademiX uses the camera when you choose to photograph homework or a handwritten leave request.</string>
+	<string>AcademiX uses the camera when you choose to take a photo for the AI Tutor, homework or a handwritten leave request.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

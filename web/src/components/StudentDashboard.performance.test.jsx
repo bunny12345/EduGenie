@@ -36,6 +36,116 @@ beforeEach(() => {
   api.checkInReward.mockResolvedValue({ alreadyCheckedIn: true });
 });
 
+test('Stop discards a late reply without interrupting the next tutor request', async () => {
+  const scroll = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = jest.fn();
+  const today = new Date().toISOString().slice(0, 10);
+  localStorage.setItem('sam-autogreeted:conv-student:subject-science:lesson-unit', today);
+  api.listCurriculumLessons.mockResolvedValue({ lessons: [{ id: 'unit', title: 'Plants', subject: 'Science' }] });
+  api.getChatHistory.mockResolvedValue({ messages: [] });
+  let finishFirst;
+  let finishSecond;
+  api.sendChat
+    .mockImplementationOnce(() => new Promise((resolve) => { finishFirst = resolve; }))
+    .mockImplementationOnce(() => new Promise((resolve) => { finishSecond = resolve; }));
+  const { unmount } = render(<StudentDashboard studentId="student" onLogout={() => {}} />);
+  try {
+    fireEvent.click(await screen.findByRole('button', { name: 'AI Tutor', exact: true }));
+    const option = await screen.findByRole('option', { name: 'Plants' });
+    fireEvent.change(option.parentElement, { target: { value: 'unit' } });
+    const input = await screen.findByPlaceholderText(/Ask about Plants/);
+    fireEvent.change(input, { target: { value: 'First question' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send', exact: true }));
+    expect(await screen.findByRole('button', { name: 'Stop' })).toBeInTheDocument();
+    const signal = api.sendChat.mock.calls[0][11];
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    expect(signal.aborted).toBe(true);
+
+    fireEvent.change(input, { target: { value: 'Second question' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send', exact: true }));
+    await act(async () => finishFirst({ reply: 'Old reply' }));
+    expect(screen.queryByText('Old reply')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeInTheDocument();
+    await act(async () => finishSecond({ reply: 'New reply' }));
+    expect(screen.getByText('New reply')).toBeInTheDocument();
+  } finally {
+    unmount();
+    localStorage.removeItem('sam-autogreeted:conv-student:subject-science:lesson-unit');
+    Element.prototype.scrollIntoView = scroll;
+  }
+});
+
+test('Sam records only on request, lets the student edit, and stops a pending reply', async () => {
+  const scroll = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = jest.fn();
+  const mediaDevices = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices');
+  const oldRecorder = window.MediaRecorder;
+  const track = { stop: jest.fn() };
+  const getUserMedia = jest.fn().mockResolvedValue({ getTracks: () => [track] });
+  Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia } });
+  class Recorder {
+    static isTypeSupported() { return true; }
+    constructor() { this.state = 'inactive'; }
+    start() { this.state = 'recording'; }
+    stop() {
+      this.state = 'inactive';
+      this.ondataavailable?.({ data: new Blob(['voice'], { type: 'audio/webm' }) });
+      this.onstop?.();
+    }
+  }
+  window.MediaRecorder = Recorder;
+  const today = new Date().toISOString().slice(0, 10);
+  localStorage.setItem('sam-autogreeted:conv-student:subject-science:lesson-unit', today);
+  api.listCurriculumLessons.mockResolvedValue({ lessons: [{ id: 'unit', title: 'Plants', subject: 'Science' }] });
+  api.getChatHistory.mockResolvedValue({ messages: [] });
+  api.transcribeTutorAudio.mockResolvedValue({ text: 'Explain plants' });
+  let finishReply;
+  api.sendChat.mockImplementation(() => new Promise((resolve) => { finishReply = resolve; }));
+  const { unmount } = render(<StudentDashboard studentId="student" onLogout={() => {}} />);
+  try {
+    fireEvent.click(await screen.findByRole('button', { name: 'AI Tutor', exact: true }));
+    const option = await screen.findByRole('option', { name: 'Plants' });
+    fireEvent.change(option.parentElement, { target: { value: 'unit' } });
+    await screen.findByPlaceholderText(/Ask about Plants/);
+    fireEvent.click(screen.getByRole('button', { name: 'Talk to Sam' }));
+    const dialog = screen.getByRole('dialog', { name: 'Talk to Sam' });
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 850)));
+    expect(getUserMedia).not.toHaveBeenCalled();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Record' }));
+    fireEvent.click(await within(dialog).findByRole('button', { name: 'Finish' }));
+    const transcript = await within(dialog).findByLabelText('Review your question');
+    await waitFor(() => expect(transcript).toHaveValue('Explain plants'));
+    expect(api.sendChat).not.toHaveBeenCalled();
+    fireEvent.change(transcript, { target: { value: 'Explain plant roots' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Send' }));
+    expect(api.sendChat.mock.calls[0][1]).toBe('Explain plant roots');
+    const signal = api.sendChat.mock.calls[0][11];
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Stop' }));
+    expect(signal.aborted).toBe(true);
+    await act(async () => finishReply({ reply: 'Late answer' }));
+    expect(screen.queryByText('Late answer')).not.toBeInTheDocument();
+    expect(track.stop).toHaveBeenCalled();
+
+    let finishTranscription;
+    api.transcribeTutorAudio.mockImplementationOnce(() => new Promise((resolve) => { finishTranscription = resolve; }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Record' }));
+    fireEvent.click(await within(dialog).findByRole('button', { name: 'Finish' }));
+    await waitFor(() => expect(api.transcribeTutorAudio).toHaveBeenCalledTimes(2));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'End chat with Sam' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Talk to Sam' }));
+    await act(async () => finishTranscription({ text: 'Old recording' }));
+    expect(screen.getByLabelText('Review your question')).toHaveValue('');
+  } finally {
+    unmount();
+    if (mediaDevices) Object.defineProperty(navigator, 'mediaDevices', mediaDevices);
+    else delete navigator.mediaDevices;
+    window.MediaRecorder = oldRecorder;
+    Element.prototype.scrollIntoView = scroll;
+    localStorage.removeItem('sam-autogreeted:conv-student:subject-science:lesson-unit');
+  }
+});
+
 test('unsubmitted homework offers help and opens the existing Home Sam without changing the sidebar', async () => {
   window.location.hash = 'Home/Science';
   api.getHomework.mockResolvedValue({ homework: [

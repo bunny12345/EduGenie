@@ -1414,7 +1414,7 @@ export default function SchoolDashboard({ session, onLogout }) {
       {/* ── Sidebar ── */}
       <nav className="td-sidebar">
         <div className="td-sidebar-brand">
-          <img src="/logo.png" alt="AcademiX" className="td-sidebar-logo" />
+          <img src="/logo512.png" alt="AcademiX" className="td-sidebar-logo" />
           <span className="td-sidebar-title">AcademiX</span>
         </div>
 

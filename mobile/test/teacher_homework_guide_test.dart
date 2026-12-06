@@ -19,6 +19,8 @@ class _Api extends TeacherApiService {
   _Api() : super(ApiClient());
   int calls = 0;
   String? error;
+  String? assignedStartAt;
+  String? assignedDueAt;
 
   @override
   Future<Map<String, dynamic>> assignHomework({
@@ -34,6 +36,8 @@ class _Api extends TeacherApiService {
     List<String> lessonTitles = const [],
   }) async {
     calls++;
+    assignedStartAt = startAt;
+    assignedDueAt = dueAt;
     if (error != null) throw Exception(error);
     return {'success': true, 'created': 1};
   }
@@ -167,12 +171,18 @@ void main() {
       expect(find.text('Next: Review resources and marking (optional)'), findsOneWidget);
       await _tapVisible(tester, find.text('Skip optional step'));
       expect(find.text('Next: Set a schedule (optional)'), findsOneWidget);
+      expect(
+        find.text('Leave both dates blank to start when assigned and set the due time 24 hours later.'),
+        findsOneWidget,
+      );
       await _tapVisible(tester, find.text('Skip optional step'));
       expect(find.text('Next: Review and assign'), findsOneWidget);
       FocusManager.instance.primaryFocus?.unfocus();
       await tester.pumpAndSettle();
       await _tapVisible(tester, find.text('✅ Assign to Class 8'));
       expect(api.calls, 1);
+      expect(api.assignedStartAt, isNull);
+      expect(api.assignedDueAt, isNull);
       expect(tester.takeException(), isNull);
     });
   }

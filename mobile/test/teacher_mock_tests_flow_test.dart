@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:intl/intl.dart';
 import 'package:mobile/screens/teacher/teacher_home_tab.dart';
 import 'package:mobile/services/api_client.dart';
 import 'package:mobile/services/teacher_api_service.dart';
@@ -84,14 +85,16 @@ Future<void> _visibleTap(WidgetTester tester, Finder finder) async {
   await tester.pumpAndSettle();
 }
 
-Future<void> _chooseDateTime(WidgetTester tester, Finder field, int hour) async {
+Future<DateTime> _chooseDateTime(WidgetTester tester, Finder field, int hour, [int minute = 0]) async {
   await _visibleTap(tester, field);
+  final date = tester.widget<DatePickerDialog>(find.byType(DatePickerDialog)).initialDate!;
   await tester.tap(find.text('OK'));
   await tester.pumpAndSettle();
   final picker = tester.widget<CupertinoDatePicker>(find.byType(CupertinoDatePicker));
-  picker.onDateTimeChanged(DateTime(2026, 1, 1, hour));
+  picker.onDateTimeChanged(DateTime(2026, 1, 1, hour, minute));
   await tester.tap(find.text('Done'));
   await tester.pumpAndSettle();
+  return DateTime(date.year, date.month, date.day, hour, minute);
 }
 
 void main() {
@@ -164,11 +167,18 @@ void main() {
       expect(title.hitTestable(), findsOneWidget);
       expect(tester.widget<GuidedHighlight>(find.ancestor(of: title, matching: find.byType(GuidedHighlight)).first).active, isTrue);
       await tester.enterText(title, 'Fractions quiz');
+      final duration = dark ? 45 : 30;
+      if (dark) {
+        await tester.enterText(
+          find.byWidgetPredicate((w) => w is TextField && w.decoration?.labelText == 'Duration (minutes)'),
+          '$duration',
+        );
+      }
       FocusManager.instance.primaryFocus?.unfocus();
       await tester.pumpAndSettle();
       await _visibleTap(tester, create);
       expect(api.tests.single['status'], 'draft');
-      expect(api.tests.single['durationMinutes'], 30);
+      expect(api.tests.single['durationMinutes'], duration);
       expect(find.text('Add Question to "Fractions quiz"').hitTestable(), findsOneWidget);
 
       await _visibleTap(tester, find.text('Add Question'));
@@ -214,14 +224,17 @@ void main() {
       expect(find.text('Strict exam'), findsNothing);
       await _visibleTap(tester, find.text('3. Schedule & assign'));
       await _visibleTap(tester, find.text('Assign'));
-      expect(find.text('Set both an opens-at and closes-at time before assigning this test.'), findsOneWidget);
+      expect(find.text('Set a start time before assigning this test.'), findsOneWidget);
+      expect(find.text('Closes At'), findsNothing);
       await _visibleTap(tester, find.text('Strict exam'));
-      await _chooseDateTime(tester, find.text('dd/mm/yyyy, --:--').first, 9);
-      await _chooseDateTime(tester, find.text('dd/mm/yyyy, --:--').last, 10);
-      api.assignmentError = 'The closing time must be after the opening time.';
+      expect(find.text('dd/mm/yyyy, --:--'), findsOneWidget);
+      final chosenStart = await _chooseDateTime(tester, find.text('dd/mm/yyyy, --:--'), 23, 45);
+      final expectedEnd = chosenStart.add(Duration(minutes: duration));
+      expect(find.text('Ends automatically: ${DateFormat('d MMM, h:mm a').format(expectedEnd)} ($duration minutes after start)'), findsOneWidget);
+      api.assignmentError = 'The closing time must be in the future.';
       await _visibleTap(tester, find.text('Assign'));
       expect(find.text(api.assignmentError!), findsOneWidget);
-      expect(find.text('Opens At').hitTestable(), findsOneWidget);
+      expect(find.text('Starts At').hitTestable(), findsOneWidget);
       api.assignmentError = null;
       await _visibleTap(tester, find.text('3. Schedule & assign'));
       await _visibleTap(tester, find.text('3. Schedule & assign'));
@@ -229,8 +242,12 @@ void main() {
       await _visibleTap(tester, find.text('Assign'));
       expect(api.assignment!['testId'], 'test-1');
       expect(api.assignment!['strictMode'], isTrue);
-      expect(DateTime.parse(api.assignment!['startAt'] as String).hour, 9);
-      expect(DateTime.parse(api.assignment!['endAt'] as String).hour, 10);
+      final start = DateTime.parse(api.assignment!['startAt'] as String);
+      final end = DateTime.parse(api.assignment!['endAt'] as String);
+      expect(start, chosenStart.toUtc());
+      expect(end.difference(start), Duration(minutes: duration));
+      expect(end.toLocal(), expectedEnd);
+      expect(end.toLocal().day, isNot(chosenStart.day));
       expect(find.text('Test assigned.'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });

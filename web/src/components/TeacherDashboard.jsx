@@ -87,6 +87,14 @@ function shortDateTime(value) {
   return dt.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
 
+function testScheduleEnd(test, startAt) {
+  if (!test || !startAt) return null;
+  const start = new Date(startAt);
+  const duration = Number(test.durationMinutes ?? test.duration_minutes ?? 30);
+  const end = new Date(start.getTime() + duration * 60 * 1000);
+  return Number.isFinite(duration) && duration >= 1 && !Number.isNaN(end.getTime()) ? end : null;
+}
+
 function announcementScheduleLabel(a) {
   const startAt = a?.startAt || a?.start_at || null;
   const endAt = a?.endAt || a?.end_at || null;
@@ -419,7 +427,7 @@ export default function TeacherDashboard({ session, onLogout }) {
   const [testQuestions, setTestQuestions] = useState([]);
   const [testsNote, setTestsNote] = useState('');
   const [showTestsList, setShowTestsList] = useState(false);
-  const [assignWindowByTestId, setAssignWindowByTestId] = useState({}); // testId -> { startAt, endAt } (datetime-local strings)
+  const [assignWindowByTestId, setAssignWindowByTestId] = useState({}); // testId -> { startAt, strictMode }
   const [editingTestId, setEditingTestId] = useState(null);
   const [editingTestTitle, setEditingTestTitle] = useState('');
   const [editingTestSubject, setEditingTestSubject] = useState('');
@@ -1089,18 +1097,18 @@ export default function TeacherDashboard({ session, onLogout }) {
   async function onAssignTest(testId) {
     if (!testId) return;
     const scheduleWindow = assignWindowByTestId[testId] || {};
-    if (!scheduleWindow.startAt || !scheduleWindow.endAt) {
-      setTestsNote('Set both an opens-at and closes-at time before assigning this test.');
+    if (!scheduleWindow.startAt) {
+      setTestsNote('Set a start time before assigning this test.');
       return;
     }
     const startAtDate = new Date(scheduleWindow.startAt);
-    const endAtDate = new Date(scheduleWindow.endAt);
-    if (Number.isNaN(startAtDate.getTime()) || Number.isNaN(endAtDate.getTime())) {
-      setTestsNote('Invalid opens-at/closes-at time.');
+    if (Number.isNaN(startAtDate.getTime())) {
+      setTestsNote('Choose a valid start time.');
       return;
     }
-    if (endAtDate <= startAtDate) {
-      setTestsNote('The closing time must be after the opening time.');
+    const endAtDate = testScheduleEnd(tests.find((test) => test.id === testId), scheduleWindow.startAt);
+    if (!endAtDate) {
+      setTestsNote('Set a valid test duration before assigning this test.');
       return;
     }
     setBusy(`assignTest-${testId}`);
@@ -1557,17 +1565,18 @@ export default function TeacherDashboard({ session, onLogout }) {
       });
       const created = Number(res?.created || 0);
       if (created) {
+        const savedAssignment = res.assignments?.[0];
         const newAssignment = {
-          id: res.assignments?.[0]?.id || Date.now(),
-          assignmentGroupId: res.assignments?.[0]?.assignmentGroupId || `asg-local-${Date.now()}`,
+          id: savedAssignment?.id || Date.now(),
+          assignmentGroupId: savedAssignment?.assignmentGroupId || `asg-local-${Date.now()}`,
           title: assignTitle,
           subject: assignSubject,
           note: assignNote,
           gradingGuidance: assignGradingGuidance.trim(),
           attachmentUrls: allAttachmentUrls,
           attachmentUrl: allAttachmentUrls[0] || null,
-          startAt: assignStartAt || null,
-          dueAt: assignDueAt || null,
+          startAt: savedAssignment?.startAt ?? (assignStartAt || null),
+          dueAt: savedAssignment?.dueAt ?? (assignDueAt || null),
           className: teacherTargetClass,
           createdAt: new Date().toISOString()
         };
@@ -1590,7 +1599,7 @@ export default function TeacherDashboard({ session, onLogout }) {
           }
           return dedup;
         });
-        setNote(`${hasLocalOnlyPreview ? '⚠ Some images were local-only and were not saved. ' : ''}✅ Assigned "${assignTitle}" | Due: ${assignDueAt ? new Date(assignDueAt).toLocaleString() : 'Not set'} | Class: ${teacherTargetClass} | Students: ${created}`);
+        setNote(`${hasLocalOnlyPreview ? '⚠ Some images were local-only and were not saved. ' : ''}✅ Assigned "${assignTitle}" | Due: ${newAssignment.dueAt ? new Date(newAssignment.dueAt).toLocaleString() : 'Not set'} | Class: ${teacherTargetClass} | Students: ${created}`);
         // Clear form
         setAssignTitle('');
         setAssignNote('');
@@ -2212,7 +2221,7 @@ export default function TeacherDashboard({ session, onLogout }) {
       {/* ── Sidebar ── */}
       <nav className="td-sidebar">
         <div className="td-sidebar-brand">
-          <img src="/logo.png" alt="AcademiX" className="td-sidebar-logo" />
+          <img src="/logo512.png" alt="AcademiX" className="td-sidebar-logo" />
           <span className="td-sidebar-title">AcademiX</span>
         </div>
 
@@ -2852,6 +2861,9 @@ export default function TeacherDashboard({ session, onLogout }) {
                     />
                   </div>
                 </div>
+                <p style={{ fontSize: '12px', color: '#666', margin: '6px 0' }}>
+                  Leave both dates blank to start when assigned and set the due time 24 hours later.
+                </p>
                 <button type="submit" disabled={busy === 'assign' || assignAttachmentUploading}>
                   {busy === 'assign'
                     ? 'Assigning...'
@@ -3219,8 +3231,9 @@ export default function TeacherDashboard({ session, onLogout }) {
                                 Strict exam: block AI Tutor; pause individual students on tab/app switches. Timer keeps running.
                               </label>
                               <div>
-                                <label className="td-field-label">Opens At</label>
+                                <label className="td-field-label" htmlFor={`test-start-${t.id}`}>Starts At</label>
                                 <input
+                                  id={`test-start-${t.id}`}
                                   type="datetime-local"
                                   className="td-input"
                                   value={assignWindowByTestId[t.id]?.startAt || ''}
@@ -3228,14 +3241,12 @@ export default function TeacherDashboard({ session, onLogout }) {
                                 />
                               </div>
                               <div>
-                                <label className="td-field-label">Closes At</label>
-                                <input
-                                  type="datetime-local"
-                                  className="td-input"
-                                  value={assignWindowByTestId[t.id]?.endAt || ''}
-                                  min={assignWindowByTestId[t.id]?.startAt || undefined}
-                                  onChange={(e) => updateAssignWindow(t.id, 'endAt', e.target.value)}
-                                />
+                                <span className="td-field-label">Ends automatically</span>
+                                <output className="td-test-window-note" aria-label={`End time for ${t.title}`}>
+                                  {testScheduleEnd(t, assignWindowByTestId[t.id]?.startAt)?.toLocaleString()
+                                    || 'Choose a start time with a valid saved duration.'}
+                                  {' '}({t.durationMinutes ?? t.duration_minutes ?? 30} minutes after start)
+                                </output>
                               </div>
                             </div>
                           ) : (

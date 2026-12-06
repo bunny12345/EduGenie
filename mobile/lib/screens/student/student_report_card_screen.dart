@@ -172,7 +172,7 @@ class ReportCardSheet extends StatelessWidget {
             height: 56,
             decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
             padding: const EdgeInsets.all(8),
-            child: Image.asset('assets/branding/logo.png', errorBuilder: (_, _, _) => const Icon(Icons.school_rounded)),
+            child: Image.asset('assets/branding/store_icon.png', errorBuilder: (_, _, _) => const Icon(Icons.school_rounded)),
           ),
           const SizedBox(height: 8),
           const Text(

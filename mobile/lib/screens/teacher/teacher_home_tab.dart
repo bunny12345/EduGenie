@@ -1573,6 +1573,11 @@ class _AssignHomeworkPanelState extends ConsumerState<_AssignHomeworkPanel> {
                         ),
                       ],
                     ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Leave both dates blank to start when assigned and set the due time 24 hours later.',
+                      style: TextStyle(fontSize: 12, color: AppColors.of(context).muted),
+                    ),
                     if (_startError != null || _dueError != null)
                       Padding(
                         padding: const EdgeInsets.only(top: 6),
@@ -2266,9 +2271,18 @@ class _HistoryCalendarSheetState extends State<_HistoryCalendarSheet> {
 // ── Mock Tests ────────────────────────────────────────────────────────────
 
 bool _isTestScheduleError(String? note) =>
+    note == 'Set a start time before assigning this test.' ||
+    note == 'Set a valid test duration before assigning this test.' ||
     note == 'Set both an opens-at and closes-at time before assigning this test.' ||
     note == 'The closing time must be after the opening time.' ||
     note == 'The closing time must be in the future.';
+
+DateTime? _testScheduleEnd(Map<String, dynamic> test, DateTime? start) {
+  if (start == null) return null;
+  final duration = num.tryParse((test['durationMinutes'] ?? test['duration_minutes'] ?? 30).toString());
+  if (duration == null || !duration.isFinite || duration < 1) return null;
+  return start.add(Duration(milliseconds: (duration * 60000).round()));
+}
 
 class _MockTestsPanel extends ConsumerStatefulWidget {
   final String targetClass;
@@ -2325,10 +2339,9 @@ class _MockTestsPanelState extends ConsumerState<_MockTestsPanel> {
   final _editingDurationCtrl = TextEditingController();
   bool _savingTest = false;
 
-  // ── Per-test "Opens At"/"Closes At" draft before Assign ─────────────────
+  // ── Per-test start time before Assign ─────────────────────────────────
   final Map<String, DateTime?> _assignStartByTestId = {};
   final Map<String, bool> _strictByTestId = {};
-  final Map<String, DateTime?> _assignEndByTestId = {};
   String? _assigningId;
   String? _reusingId;
 
@@ -2638,13 +2651,16 @@ class _MockTestsPanelState extends ConsumerState<_MockTestsPanel> {
     }
   }
 
-  Future<void> _assignTest(String testId) async {
+  Future<void> _assignTest(Map<String, dynamic> test) async {
+    final testId = test['id']?.toString() ?? '';
     _noteArea = 'test:$testId';
     final start = _assignStartByTestId[testId];
-    final end = _assignEndByTestId[testId];
+    final end = _testScheduleEnd(test, start);
     if (start == null || end == null) {
       setState(() {
-        _note = 'Set both an opens-at and closes-at time before assigning this test.';
+        _note = start == null
+            ? 'Set a start time before assigning this test.'
+            : 'Set a valid test duration before assigning this test.';
         _guidePulse++;
       });
       final key = _scheduleKeys[testId];
@@ -2655,8 +2671,8 @@ class _MockTestsPanelState extends ConsumerState<_MockTestsPanel> {
     try {
       await ref.read(teacherApiServiceProvider).assignTest(
             testId,
-            startAt: start.toIso8601String(),
-            endAt: end.toIso8601String(),
+            startAt: start.toUtc().toIso8601String(),
+            endAt: end.toUtc().toIso8601String(),
             strictMode: _strictByTestId[testId] == true,
           );
       ref.invalidate(teacherTestsProvider);
@@ -2999,16 +3015,11 @@ class _MockTestsPanelState extends ConsumerState<_MockTestsPanel> {
                         onReuse: () => _reuseTest(t),
                         assigning: _assigningId == t['id']?.toString(),
                         assignStart: _assignStartByTestId[t['id']?.toString() ?? ''],
-                        assignEnd: _assignEndByTestId[t['id']?.toString() ?? ''],
                         onAssignStartChanged: (v) => setState(() {
                           _assignStartByTestId[t['id']?.toString() ?? ''] = v;
                           if (_noteArea == 'test:${t['id']}' && _isTestScheduleError(_note)) _note = null;
                         }),
-                        onAssignEndChanged: (v) => setState(() {
-                          _assignEndByTestId[t['id']?.toString() ?? ''] = v;
-                          if (_noteArea == 'test:${t['id']}' && _isTestScheduleError(_note)) _note = null;
-                        }),
-                        onAssign: () => _assignTest(t['id']?.toString() ?? ''),
+                        onAssign: () => _assignTest(t),
                         strictMode: _strictByTestId[t['id']?.toString() ?? ''] == true,
                         onStrictChanged: (value) => setState(() => _strictByTestId[t['id']?.toString() ?? ''] = value),
                         note: _noteArea == 'test:${t['id']}' ? _note : null,
@@ -3047,9 +3058,7 @@ class _TestTile extends StatelessWidget {
   final VoidCallback onReuse;
   final bool assigning;
   final DateTime? assignStart;
-  final DateTime? assignEnd;
   final ValueChanged<DateTime?> onAssignStartChanged;
-  final ValueChanged<DateTime?> onAssignEndChanged;
   final VoidCallback onAssign;
   final bool strictMode;
   final ValueChanged<bool> onStrictChanged;
@@ -3080,9 +3089,7 @@ class _TestTile extends StatelessWidget {
     required this.onReuse,
     required this.assigning,
     required this.assignStart,
-    required this.assignEnd,
     required this.onAssignStartChanged,
-    required this.onAssignEndChanged,
     required this.onAssign,
     required this.strictMode,
     required this.onStrictChanged,
@@ -3102,6 +3109,7 @@ class _TestTile extends StatelessWidget {
     final deletionLocked = isAssigned && test['strictMode'] == true &&
         (endAt == null || endAt.isAfter(DateTime.now()));
     final fmt = DateFormat('d MMM, h:mm a');
+    final scheduledEnd = _testScheduleEnd(test, assignStart);
 
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
@@ -3181,7 +3189,7 @@ class _TestTile extends StatelessWidget {
               shape: const Border(),
               collapsedShape: const Border(),
               title: const Text('3. Schedule & assign', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
-              subtitle: Text('Set the test window and assign to students.', style: TextStyle(fontSize: 11, color: AppColors.of(context).muted)),
+              subtitle: Text('Choose a start time. The saved duration sets the end.', style: TextStyle(fontSize: 11, color: AppColors.of(context).muted)),
               children: [
                 Material(
                   color: AppColors.of(context).background,
@@ -3195,15 +3203,16 @@ class _TestTile extends StatelessWidget {
                 ),
                 GuidedHighlight(
                   key: scheduleKey,
-                  active: panelActive && (_isTestScheduleError(note) || (guideActive && (assignStart == null || assignEnd == null))),
+                  active: panelActive && (_isTestScheduleError(note) || (guideActive && assignStart == null)),
                   pulseVersion: guidePulse,
-                  child: Row(
-                    children: [
-                      Expanded(child: _DateTimeField(label: 'Opens At', value: assignStart, onChanged: onAssignStartChanged)),
-                      const SizedBox(width: 8),
-                      Expanded(child: _DateTimeField(label: 'Closes At', value: assignEnd, onChanged: onAssignEndChanged)),
-                    ],
-                  ),
+                  child: _DateTimeField(label: 'Starts At', value: assignStart, onChanged: onAssignStartChanged),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  scheduledEnd == null
+                      ? 'Ends automatically ${duration ?? 30} minutes after start.'
+                      : 'Ends automatically: ${fmt.format(scheduledEnd)} (${duration ?? 30} minutes after start)',
+                  style: TextStyle(fontSize: 11, color: AppColors.of(context).muted),
                 ),
                 if (_isTestScheduleError(note))
                   Text(note!, style: TextStyle(fontSize: 12, color: AppColors.readableAccent(AppColors.danger, dark: AppColors.of(context).isDark))),

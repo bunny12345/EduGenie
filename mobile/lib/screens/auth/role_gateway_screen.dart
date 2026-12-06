@@ -202,15 +202,15 @@ class _RoleGatewayScreenState extends ConsumerState<RoleGatewayScreen> {
               width: 44,
               height: 44,
               decoration: BoxDecoration(
-                gradient: const LinearGradient(colors: [AppColors.brand, AppColors.brand2]),
+                color: Colors.white,
                 borderRadius: BorderRadius.circular(12),
               ),
               alignment: Alignment.center,
               clipBehavior: Clip.antiAlias,
               child: Image.asset(
-                'assets/branding/logo.png',
+                'assets/branding/store_icon.png',
                 fit: BoxFit.contain,
-                errorBuilder: (_, _, _) => const Text('EG', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800)),
+                errorBuilder: (_, _, _) => const Text('EG', style: TextStyle(color: AppColors.brand, fontWeight: FontWeight.w800)),
               ),
             ),
             const SizedBox(width: 12),

@@ -3,11 +3,11 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:image_picker/image_picker.dart';
 
 import '../../models/chat_message.dart';
 import '../../state/exam_access_provider.dart';
 import '../../widgets/exam_tutor_notice.dart';
+import '../../widgets/image_source_sheet.dart';
 import '../../models/curriculum_lesson.dart';
 import '../../state/student_providers.dart';
 import '../../state/talk_to_sam_provider.dart';
@@ -62,16 +62,29 @@ class _StudentAiTutorScreenState extends ConsumerState<StudentAiTutorScreen> {
   }
 
   Future<void> _pickImages() async {
-    final picker = ImagePicker();
-    final files = await picker.pickMultiImage(imageQuality: 80, limit: 6);
-    if (files.isEmpty) return;
-    final images = <PendingImage>[];
-    for (final file in files) {
-      final bytes = await file.readAsBytes();
-      final mimeType = file.mimeType ?? 'image/jpeg';
-      images.add(PendingImage(name: file.name, dataUrl: 'data:$mimeType;base64,${base64Encode(bytes)}'));
+    final tutor = ref.read(tutorProvider);
+    if (tutor.sending) return;
+    try {
+      final files = await pickImagesWithSourceChoice(context, limit: 6);
+      if (!mounted || files.isEmpty) return;
+      final images = <PendingImage>[];
+      for (final file in files) {
+        final bytes = await file.readAsBytes();
+        final mimeType = file.mimeType ?? 'image/jpeg';
+        images.add(PendingImage(name: file.name, dataUrl: 'data:$mimeType;base64,${base64Encode(bytes)}'));
+      }
+      if (!mounted) return;
+      final current = ref.read(tutorProvider);
+      if (current.sending || current.subject != tutor.subject || current.lesson?.id != tutor.lesson?.id) return;
+      ref.read(tutorProvider.notifier).addImages(images);
+    } catch (error) {
+      debugPrint('Tutor photo selection failed (${error.runtimeType}).');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Could not open the camera or photos. Check permissions and try again.'),
+        ));
+      }
     }
-    ref.read(tutorProvider.notifier).addImages(images);
   }
 
   @override
@@ -1050,7 +1063,11 @@ class _InputRow extends ConsumerWidget {
               const SizedBox(width: 2),
               _TalkToSamMicButton(talkState: talkState),
               const SizedBox(width: 6),
-              _SendButton(sending: sending, onSend: onSend),
+              _SendButton(
+                sending: sending,
+                onSend: onSend,
+                onStop: () => ref.read(tutorProvider.notifier).stopSending(),
+              ),
             ],
           ),
         ),
@@ -1282,13 +1299,14 @@ class _WaveformState extends State<_Waveform> with SingleTickerProviderStateMixi
 class _SendButton extends StatelessWidget {
   final bool sending;
   final void Function([String?]) onSend;
+  final VoidCallback onStop;
 
-  const _SendButton({required this.sending, required this.onSend});
+  const _SendButton({required this.sending, required this.onSend, required this.onStop});
 
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
-      onTap: sending ? null : () => onSend(),
+      onTap: sending ? onStop : () => onSend(),
       child: Container(
         height: 42,
         padding: const EdgeInsets.symmetric(horizontal: 18),
@@ -1348,7 +1366,7 @@ class _SamLiveOverlay extends ConsumerWidget {
           ),
         ),
         child: SafeArea(
-          child: Column(
+          child: LayoutBuilder(builder: (context, constraints) => Column(
             children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 12, 0),
@@ -1422,9 +1440,14 @@ class _SamLiveOverlay extends ConsumerWidget {
                   ],
                 ),
               ),
-              _TalkToSamPanel(talkState: talkState, fallbackCaption: lastAi?.text ?? ''),
+              ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: constraints.maxHeight * 0.6),
+                child: SingleChildScrollView(
+                  child: _TalkToSamPanel(talkState: talkState, tutorSending: tutorState.sending, fallbackCaption: lastAi?.text ?? ''),
+                ),
+              ),
             ],
-          ),
+          )),
         ),
       ),
     );
@@ -1499,17 +1522,49 @@ class _SamCaptionState extends ConsumerState<_SamCaption> {
 
 /// Bottom panel of the full-screen Sam view: the reply caption (scrolls with
 /// her voice), status line, transcript, errors and the mic controls.
-class _TalkToSamPanel extends ConsumerWidget {
+class _TalkToSamPanel extends ConsumerStatefulWidget {
   final TalkToSamState talkState;
+  final bool tutorSending;
   final String fallbackCaption;
 
-  const _TalkToSamPanel({required this.talkState, required this.fallbackCaption});
+  const _TalkToSamPanel({required this.talkState, required this.tutorSending, required this.fallbackCaption});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final thinking = talkState.busy || talkState.speaking;
+  ConsumerState<_TalkToSamPanel> createState() => _TalkToSamPanelState();
+}
+
+class _TalkToSamPanelState extends ConsumerState<_TalkToSamPanel> {
+  late final TextEditingController _transcript;
+
+  @override
+  void initState() {
+    super.initState();
+    _transcript = TextEditingController(text: widget.talkState.transcript);
+  }
+
+  @override
+  void didUpdateWidget(covariant _TalkToSamPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_transcript.text != widget.talkState.transcript) {
+      _transcript.value = TextEditingValue(
+        text: widget.talkState.transcript,
+        selection: TextSelection.collapsed(offset: widget.talkState.transcript.length),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _transcript.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final talkState = widget.talkState;
+    final thinking = talkState.busy || talkState.speaking || widget.tutorSending;
     final statusLabel = talkState.recording
-        ? "🎙️ Listening... (speak, I'll auto-detect when you stop)"
+        ? '🎙️ Recording... tap Finish when you are done'
         : talkState.voicePlaying
             ? '🔊 Sam is talking...'
             : thinking
@@ -1531,7 +1586,7 @@ class _TalkToSamPanel extends ConsumerWidget {
         : talkState.voicePlaying
             ? const Color(0xFF96FFBE)
             : Colors.white70;
-    final caption = talkState.caption.isNotEmpty ? talkState.caption : fallbackCaption;
+    final caption = talkState.caption.isNotEmpty ? talkState.caption : widget.fallbackCaption;
 
     return Container(
       padding: const EdgeInsets.all(12),
@@ -1570,11 +1625,23 @@ class _TalkToSamPanel extends ConsumerWidget {
               Expanded(child: Text(statusLabel, style: TextStyle(color: labelColor, fontSize: 12, fontWeight: FontWeight.w500))),
             ],
           ),
-          if (talkState.transcript.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: Text('You said: "${talkState.transcript}"', style: const TextStyle(color: Colors.white, fontSize: 12, fontStyle: FontStyle.italic)),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _transcript,
+            onChanged: (text) => ref.read(talkToSamProvider.notifier).updateTranscript(text),
+            enabled: !talkState.recording && !talkState.busy && !widget.tutorSending,
+            minLines: 1,
+            maxLines: 3,
+            style: const TextStyle(color: Colors.white, fontSize: 13),
+            decoration: const InputDecoration(
+              labelText: 'Review your question',
+              hintText: 'Record or type a question',
+              labelStyle: TextStyle(color: Color(0xFFDCE4FF)),
+              hintStyle: TextStyle(color: Color(0xFFAABBE0)),
+              border: OutlineInputBorder(),
+              isDense: true,
             ),
+          ),
           if (talkState.error?.isNotEmpty == true)
             Padding(
               padding: const EdgeInsets.only(top: 8),
@@ -1596,30 +1663,36 @@ class _TalkToSamPanel extends ConsumerWidget {
                 ],
               ),
             ),
-          if (talkState.recording)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: ElevatedButton.icon(
-                onPressed: () => ref.read(talkToSamProvider.notifier).stopRecordingAndSend(),
-                icon: const Icon(Icons.stop_rounded),
-                label: const Text('Send Now'),
-                style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFDC3C50), foregroundColor: Colors.white),
-              ),
-            )
-          else if (!talkState.speaking && !talkState.busy)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: ElevatedButton.icon(
-                onPressed: () => ref.read(talkToSamProvider.notifier).startRecording(),
-                icon: const Icon(Icons.mic_rounded),
-                label: const Text('Start speaking'),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0x661E3278),
-                  foregroundColor: const Color(0xFFF0F6FF),
-                  side: const BorderSide(color: Color(0x66788FFF)),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: ElevatedButton.icon(
+                  onPressed: talkState.busy || widget.tutorSending ? null : () {
+                    final sam = ref.read(talkToSamProvider.notifier);
+                    if (talkState.recording) {
+                      sam.stopRecordingForReview();
+                    } else {
+                      sam.startRecording();
+                    }
+                  },
+                  icon: Icon(talkState.recording ? Icons.stop_rounded : Icons.mic_rounded),
+                  label: Text(talkState.recording ? 'Finish' : 'Record'),
                 ),
               ),
-            ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: ElevatedButton(
+                  onPressed: widget.tutorSending || talkState.speaking || talkState.busy
+                      ? () => ref.read(talkToSamProvider.notifier).stopResponse()
+                      : talkState.recording || talkState.transcript.trim().isEmpty
+                          ? null
+                          : () => ref.read(talkToSamProvider.notifier).sendTranscript(),
+                  child: Text(widget.tutorSending || talkState.speaking || talkState.busy ? 'Stop' : 'Send'),
+                ),
+              ),
+            ],
+          ),
         ],
       ),
     );

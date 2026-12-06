@@ -2,17 +2,33 @@
 
 This project was bootstrapped with [Create React App](https://github.com/facebook/create-react-app).
 
-## Illustrated AcademiX branding
+## Teacher homework schedule
 
-`public/logo.png` is the transparent illustrated logo used by login, all portal
-headers and report cards. It is byte-identical to the Flutter master at
-`mobile/assets/branding/logo.png`. The blue A, graduation cap, book, swoosh, star,
-name and tagline are preserved with a matte painted finish.
+When both schedule fields are blank, the backend starts a new homework
+assignment at assignment time and sets the due time 24 hours later. A partially
+specified schedule is unchanged, as are existing assignments. Deploy the
+backend for both teacher clients to use this default and the website for the
+updated guidance and confirmation.
+
+## Teacher mock-test schedule
+
+Teachers choose only Starts At when assigning a mock test. The end is calculated
+from the test's saved duration (30 minutes by default) and shown read-only before
+assignment. Editing a draft's duration updates this calculation. Existing assigned
+windows, student timers and strict-exam controls are unchanged. Deploy the website
+to use the start-only form; the existing assignment API contract is unchanged.
+
+## AcademiX branding
+
+`public/logo.png` is the approved turquoise A-and-book artwork with a midnight-navy
+AcademiX wordmark on white. It is byte-identical to the Flutter master at
+`mobile/assets/branding/logo.png`. Compact portal icons use the matching
+emblem-only `public/logo512.png` to stay legible on dark sidebars.
 
 After replacing the master, run `swift tool/build_launcher_icons.swift` from
 `mobile/` on macOS. This updates both clients' logo/icon assets, including
 correctly sized web manifest icons, favicon PNG/ICO and the 180px Apple touch icon.
-Small icons use only the emblem so the name/tagline do not become unreadable.
+Small icons use only the emblem so the wordmark does not become unreadable.
 Deploy the generated public assets together; the source replacement alone does
 not update the production website.
 
@@ -246,6 +262,14 @@ revisits, and skip overlapping scheduled requests. Hidden browser tabs pause
 refreshes and refresh stale visible data when returning. Tutor history polls
 only while AI Tutor is open. User actions still refresh their affected data.
 Errors continue to appear through the existing panel messages.
+
+The student tutor's Stop button cancels the current request immediately.
+Backend model cancellation depends on the server detecting the disconnect;
+network intermediaries can delay or hide it.
+
+In the full-screen unit tutor, Sam records only after Record is pressed.
+Finish transcribes the recording for editing; Send submits it, and Stop
+interrupts a pending reply or voice. Home Quick Sam is unchanged.
 
 The teacher dashboard makes one initial roster request; the same filter effect
 continues to refresh it when search or class selection changes.

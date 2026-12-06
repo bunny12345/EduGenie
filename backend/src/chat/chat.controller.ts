@@ -33,6 +33,12 @@ export class ChatController {
   ) {
     const { message, personality, conversationId, recentMessages, imageDataUrl, imageDataUrls, imageNames, lessonId, lessonTitle, lessonSubject } = payload;
     const studentId = requireChatIdentity(req, payload.studentId, conversationId);
+    const abortController = new AbortController();
+    const onClose = () => {
+      if (!req.res?.writableEnded) abortController.abort();
+    };
+    req.res?.on('close', onClose);
+    if (req.res?.destroyed) abortController.abort();
     try {
       const response = await this.chatService.handleMessage(studentId, message, {
         personality,
@@ -44,6 +50,7 @@ export class ChatController {
         lessonId,
         lessonTitle,
         lessonSubject,
+        signal: abortController.signal,
       });
       if (req.user?.role === 'student') this.localFeed.logStudentActivity(studentId, {
         type: 'chat',
@@ -54,8 +61,11 @@ export class ChatController {
       });
       return { success: true, ...response, speechLanguage: response.speechLanguage || spokenLanguage(message, recentMessages, lessonSubject) };
     } catch (error) {
+      if (abortController.signal.aborted) return;
       console.warn('AI Tutor request failed', error);
       return { success: false, error: error instanceof Error ? error.message : 'Sam could not answer right now. Please try again.' };
+    } finally {
+      req.res?.off('close', onClose);
     }
   }
 

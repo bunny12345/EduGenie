@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { randomUUID } from 'crypto';
 import { performance } from 'perf_hooks';
+import { EventEmitter } from 'events';
+import { createServer } from 'http';
 import { ChatService } from './chat.service';
 import { ChatController } from './chat.controller';
 import { LlmService } from '../llm/llm.service';
@@ -153,10 +155,60 @@ function fixture(options: { teacher?: boolean; holdEmbedding?: boolean; holdPers
     upsertLessonMasteryRecord: { value: async () => { backgroundDone.resolve(); } },
   });
   return {
-    chat, studentId, conversationId, embedding, embeddingStarted, persistence, backgroundDone, reads, filters, writes,
+    chat, llm, studentId, conversationId, embedding, embeddingStarted, persistence, backgroundDone, reads, filters, writes,
     prompts, requestOptions, tables, snapshots, embeddingTexts, feed, auth, growth: () => growth,
   };
 }
+
+test('disconnecting a tutor request cancels generation and prevents a late reply from entering history', async () => {
+  const f = fixture();
+  const started = deferred();
+  const finish = deferred();
+  let signal: AbortSignal | undefined;
+  f.llm.query = async (_messages, opts) => {
+    signal = opts?.signal;
+    started.resolve();
+    await finish.promise;
+    return 'A late reply';
+  };
+  const response = Object.assign(new EventEmitter(), { writableEnded: false });
+  const req = { user: { sub: f.studentId, role: 'student' }, res: response };
+  const request = new ChatController(f.chat, f.feed).chat(req, {
+    studentId: f.studentId, message: 'Explain sunlight', conversationId: f.conversationId,
+    lessonId: 'lesson', lessonSubject: 'Science',
+  });
+  await started.promise;
+  response.emit('close');
+  assert.equal(signal?.aborted, true);
+  finish.resolve();
+  await request;
+  assert.equal(response.listenerCount('close'), 0);
+  assert.equal(f.chat['getCacheHistory'](f.studentId, f.conversationId).some((turn) => turn.content === 'A late reply'), false);
+  assert.equal(f.snapshots.length, 0);
+  assert.equal(f.writes.some((write) => write.rows.some((row) => row.message === 'A late reply')), false);
+});
+
+test('model cancellation aborts the provider request without trying a fallback', async () => {
+  const started = deferred();
+  let requests = 0;
+  const server = createServer(() => { requests++; started.resolve(); });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const address = server.address();
+    assert(address && typeof address !== 'string');
+    const llm = new LlmService();
+    llm.llmUrl = `http://127.0.0.1:${address.port}`;
+    llm.ollamaOnly = true;
+    const controller = new AbortController();
+    const request = llm.query('Explain plants', { signal: controller.signal });
+    await started.promise;
+    controller.abort();
+    await assert.rejects(request, { name: 'AbortError' });
+    assert.equal(requests, 1);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
 
 test('teacher assistant replies and reloads its own history without student homework or progress operations', async () => {
   const f = fixture({ teacher: true });

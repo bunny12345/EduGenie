@@ -48,8 +48,11 @@ verify on a Play-installed, opted-in test account with a newer eligible build.
 The teacher Mock Tests tab separates draft creation, question editing, and
 scheduling. Creating or selecting a test opens its question editor; **View
 tests & assign** returns to the selected test, where **Schedule & assign**
-reveals the attempt window and strict-exam controls. Drafts remain invisible
-to students until assigned.
+reveals the start-time and strict-exam controls. Teachers choose only Starts At;
+the end is calculated from the saved test duration (30 minutes by default) and
+shown before assigning. Existing assigned windows are unchanged. Drafts remain
+invisible to students until assigned. Rebuild the app to use the start-only form;
+the existing assignment API contract is unchanged.
 
 Teachers can enable Strict exam before assigning a scheduled mock test. Their
 assigned-test Exam monitor shows student statuses and interruption summaries,
@@ -103,6 +106,19 @@ Teacher suggestion chips are hidden, including follow-ups returned by older
 backends; student Sam suggestions and learning actions are unchanged.
 
 Run `flutter test --no-pub test/chat_api_service_test.dart test/teacher_chat_formatting_test.dart`.
+
+The student unit tutor's Stop button cancels the current request and unlocks
+the input immediately. The backend also cancels model requests when it detects
+the disconnect; intermediaries can delay or hide that disconnect.
+
+In the unit tutor's full-screen Sam, students tap Record and then Finish.
+The transcription appears for review and editing before Send; recording does
+not start or stop automatically. Stop interrupts a pending reply or voice.
+Home Quick Sam keeps its existing voice flow.
+
+The student AI Tutor's attachment button offers Take Photo and Choose from
+Gallery. Both add images to the existing preview for review/removal before
+Send, with the same six-image limit and unit-scoped chat request.
 
 ## Automatically imported curriculum units
 
@@ -174,6 +190,11 @@ can still skip questions and submit after confirmation, or review unanswered
 questions first. Highlights and guided scrolling respect reduced-motion
 settings.
 
+For student homework, the shared API uses the assignment creation time when no
+due date is set on older or partially scheduled assignments. Like the website,
+the app marks it overdue and hides an unsubmitted assignment from the normal
+list after four 24-hour days; this does not delete it.
+
 The Homework screen has a persistent, raised **Homework / Mock Tests** switch.
 Both views keep the selected subject; homework drafts, filters and expanded
 instructions/feedback survive switching views. Subject badges on Homework count
@@ -235,6 +256,11 @@ textbook content. The guidance is not included in student-facing homework
 responses, and the teacher still reviews and submits the suggested grade.
 The teacher Homework tab groups the form into details, optional resources and
 schedule, with a separate recent-assignments section and a history shortcut.
+For new assignments with both schedule fields blank, the shared backend sets
+the start to assignment time and the due time 24 hours later. If only one date
+is supplied, it is preserved without filling the other. Existing assignments are
+unchanged. Deploy the backend for both teacher clients to use the new default;
+rebuild the app to show the scheduling guidance.
 After a successful assignment it scrolls to the recent list; expired
 assignments remain available in history.
 The next-step guide highlights the class, title and suggested optional sections
@@ -515,12 +541,11 @@ be verified with Command Line Tools alone.
 
 ### Branding, permissions and verification
 
-The illustrated AcademiX logo keeps the blue A, cap, open book, swoosh and gold
-star, with a matte painted finish instead of glossy metallic shading.
-`assets/branding/logo.png` is the transparent master, including the name and
-tagline. The generator copies it byte-for-byte to the website's `public/logo.png`
-and extracts the emblem for native/browser/store icons on opaque white squares.
-Android density icons, all iOS asset-catalog sizes,
+The approved AcademiX logo has a turquoise A with flat, sweeping book curves and
+a midnight-navy wordmark on white. `assets/branding/logo.png` is the complete
+approved artwork; the generator copies it byte-for-byte to the website's
+`public/logo.png` and extracts its emblem for compact UI and launcher icons.
+Android density icons, iOS and macOS asset-catalog sizes, the Windows icon,
 `assets/branding/store_icon.png` (512px Play listing source), website favicons,
 touch/PWA icons and Flutter-web icons are generated together on macOS:
 
@@ -531,11 +556,12 @@ flutter test test/role_router_test.dart test/release_configuration_test.dart tes
 
 Android 8+ uses a white adaptive background and a separate transparent emblem
 layer so launchers do not shrink the mark inside a second round bubble. The
-emblem fills about two-thirds of the visible circle while remaining inside
-Android's 66dp safe circle; older Android density icons use a slightly larger
-emblem. The master logo, iOS and website sizing remain unchanged.
-The script uses the illustrated logo's emblem crop; review it after any logo
-replacement. iOS icons have no alpha channel, and maskable browser icons have
+emblem fills about three-quarters of the visible circle along its widest
+dimension while remaining inside Android's 66dp safe circle. The master logo,
+older Android icons, iOS and website sizing remain unchanged.
+The script uses the approved artwork's fixed emblem crop and validates its master
+dimensions; update the crop and review icons after any logo replacement.
+iOS icons have no alpha channel, and maskable browser icons have
 extra safe-zone padding. Rebuild/relaunch the app after replacing bundled assets;
 deploy the website assets to update the live site. Android Internet/microphone
 permissions are in the main manifest so release builds don't depend on debug

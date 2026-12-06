@@ -110,18 +110,19 @@ void main() {
         verifyPng('$directory/${item['filename']}', (points * scale).round());
       }
       verifyPng('assets/branding/store_icon.png', 512);
+      for (final size in [16, 32, 64, 128, 256, 512, 1024]) {
+        verifyPng('macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_$size.png', size);
+      }
     },
   );
 
   test(
-    'web and mobile share the transparent logo and correctly sized icons',
+    'web and mobile share the approved logo and correctly sized icons',
     () {
       final master = File('assets/branding/logo.png').readAsBytesSync();
-      expect(
-        master[25],
-        6,
-        reason: 'The full logo must retain RGBA transparency',
-      );
+      final header = ByteData.sublistView(master);
+      expect(header.getUint32(16), 1544);
+      expect(header.getUint32(20), 1019);
       expect(File('../web/public/logo.png').readAsBytesSync(), master);
 
       final manifest =
@@ -139,13 +140,14 @@ void main() {
       expect(html, contains('href="%PUBLIC_URL%/apple-touch-icon.png"'));
 
       final ico = File('../web/public/favicon.ico').readAsBytesSync();
-      final header = ByteData.sublistView(ico);
-      expect(header.getUint16(2, Endian.little), 1);
-      expect(header.getUint16(4, Endian.little), 4);
+      expect(File('windows/runner/resources/app_icon.ico').readAsBytesSync(), ico);
+      final icoHeader = ByteData.sublistView(ico);
+      expect(icoHeader.getUint16(2, Endian.little), 1);
+      expect(icoHeader.getUint16(4, Endian.little), 4);
       for (var index = 0; index < 4; index++) {
         final entry = 6 + index * 16;
-        final length = header.getUint32(entry + 8, Endian.little);
-        final offset = header.getUint32(entry + 12, Endian.little);
+        final length = icoHeader.getUint32(entry + 8, Endian.little);
+        final offset = icoHeader.getUint32(entry + 12, Endian.little);
         expect(offset + length, lessThanOrEqualTo(ico.length));
         expect(ico.sublist(offset, offset + 8), [
           137,
@@ -179,20 +181,22 @@ void main() {
       expect(image.width, entry.value);
       expect(image.height, entry.value);
       expect(rgba.getUint8(3), 0, reason: 'Adaptive foreground corners must be transparent');
-      var minY = image.height;
-      var maxY = 0;
+      var minX = image.width, minY = image.height;
+      var maxX = 0, maxY = 0;
       var radius = 0.0;
       final center = image.width / 2;
       for (var y = 0; y < image.height; y++) {
         for (var x = 0; x < image.width; x++) {
           if (rgba.getUint8((y * image.width + x) * 4 + 3) <= 32) continue;
+          minX = math.min(minX, x);
+          maxX = math.max(maxX, x);
           minY = math.min(minY, y);
           maxY = math.max(maxY, y);
           radius = math.max(radius, math.sqrt(math.pow(x + 0.5 - center, 2) + math.pow(y + 0.5 - center, 2)));
         }
       }
       final visibleDiameter = image.width * 72 / 108;
-      expect((maxY - minY + 1) / visibleDiameter, inInclusiveRange(0.63, 0.70), reason: 'The emblem should visibly fill about two-thirds of the round icon');
+      expect(math.max(maxX - minX + 1, maxY - minY + 1) / visibleDiameter, inInclusiveRange(0.74, 0.81), reason: 'The emblem should fill about three-quarters of the round icon along its widest dimension');
       expect(radius, lessThanOrEqualTo(image.width * 33 / 108 + 1), reason: 'All artwork must remain inside the adaptive 66dp safe circle');
       image.dispose();
       codec.dispose();

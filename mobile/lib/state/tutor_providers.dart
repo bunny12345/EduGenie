@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/chat_message.dart';
@@ -172,13 +173,20 @@ class TutorState {
 /// onSendTutorMessage) but scoped to a single notifier for mobile.
 class TutorNotifier extends Notifier<TutorState> {
   Timer? _pollTimer;
+  CancelToken? _sendToken;
   // Bumped whenever a send starts/finishes so an in-flight poll started
   // before that can be recognised as stale and discarded.
   int _sendEpoch = 0;
+  int _conversationEpoch = 0;
 
   @override
   TutorState build() {
-    ref.onDispose(() => _pollTimer?.cancel());
+    ref.onDispose(() {
+      _pollTimer?.cancel();
+      _sendToken?.cancel();
+      _sendToken = null;
+      _conversationEpoch++;
+    });
     return const TutorState();
   }
 
@@ -191,16 +199,21 @@ class TutorNotifier extends Notifier<TutorState> {
 
   void setSubject(String subject) {
     if (subject == state.subject) return;
+    stopSending();
+    _conversationEpoch++;
     _pollTimer?.cancel();
     state = TutorState(subject: subject);
     loadDueReviewNudge();
   }
 
   Future<void> selectLesson(CurriculumLesson? lesson) async {
+    stopSending();
+    final conversationEpoch = ++_conversationEpoch;
     state = TutorState(subject: state.subject, lesson: lesson);
     _pollTimer?.cancel();
     if (lesson != null) {
       await loadHistory();
+      if (conversationEpoch != _conversationEpoch) return;
       // Keeps this conversation in sync with web (or other clients) sending
       // messages on the same conversationId — same idea as web's chat poll,
       // just on the mobile side too.
@@ -213,12 +226,20 @@ class TutorNotifier extends Notifier<TutorState> {
     final studentId = ref.read(sessionProvider).value?.userId ?? '';
     final lesson = state.lesson;
     if (studentId.isEmpty || lesson == null) return;
+    final conversationEpoch = _conversationEpoch;
+    final sendEpoch = _sendEpoch;
     state = state.copyWith(loadingHistory: true, error: null);
     try {
       final convId = conversationIdFor(studentId, state.subject, lesson.id);
       final messages = await ref.read(chatApiServiceProvider).getChatHistory(studentId, convId);
+      if (conversationEpoch != _conversationEpoch) return;
+      if (sendEpoch != _sendEpoch) {
+        state = state.copyWith(loadingHistory: false);
+        return;
+      }
       state = state.copyWith(messages: messages, loadingHistory: false);
     } catch (e) {
+      if (conversationEpoch != _conversationEpoch) return;
       state = state.copyWith(loadingHistory: false, error: e.toString());
     }
   }
@@ -267,18 +288,29 @@ class TutorNotifier extends Notifier<TutorState> {
     state = state.copyWith(chatImages: const []);
   }
 
-  Future<void> sendMessage(String text) async {
+  void stopSending() {
+    final token = _sendToken;
+    if (token == null) return;
+    _sendToken = null;
+    _sendEpoch++;
+    token.cancel();
+    state = state.copyWith(sending: false);
+  }
+
+  Future<ChatMessage?> sendMessage(String text) async {
     final trimmed = text.trim();
     final lesson = state.lesson;
     final images = state.chatImages;
-    if ((trimmed.isEmpty && images.isEmpty) || lesson == null || state.sending) return;
+    if ((trimmed.isEmpty && images.isEmpty) || lesson == null || state.sending) return null;
     final studentId = ref.read(sessionProvider).value?.userId ?? '';
-    if (studentId.isEmpty) return;
+    if (studentId.isEmpty) return null;
 
     final convId = conversationIdFor(studentId, state.subject, lesson.id);
     final messageText = trimmed.isNotEmpty ? trimmed : 'Please explain these ${images.length} image${images.length == 1 ? '' : 's'}.';
     final userMsg = ChatMessage.optimisticUser(messageText, imageDataUrls: images.map((i) => i.dataUrl).toList());
     final historyBeforeSend = state.messages;
+    final token = CancelToken();
+    _sendToken = token;
     _sendEpoch++;
     state = state.copyWith(messages: [...historyBeforeSend, userMsg], sending: true, error: null, followups: const [], chatImages: const []);
 
@@ -297,16 +329,23 @@ class TutorNotifier extends Notifier<TutorState> {
             lessonSubject: state.subject,
             imageDataUrls: images.map((i) => i.dataUrl).toList(),
             imageNames: images.map((i) => i.name).toList(),
+            cancelToken: token,
           );
+      if (!identical(_sendToken, token)) return null;
       final aiMsg = ChatMessage.ai(res['reply'].toString(), speechLanguage: res['speechLanguage'] as String? ?? 'en-US', speechSubject: res['speechSubject'] as String? ?? '');
       final followups = (res['followups'] as List? ?? []).map((f) => f.toString()).toList();
+      _sendToken = null;
       _sendEpoch++;
       state = state.copyWith(messages: [...state.messages, aiMsg], sending: false, followups: followups);
+      return aiMsg;
     } catch (e) {
+      if (!identical(_sendToken, token)) return null;
+      _sendToken = null;
       final message = e.toString().replaceFirst('Exception: ', '');
       final errMsg = ChatMessage.ai('⚠️ $message');
       _sendEpoch++;
       state = state.copyWith(messages: [...state.messages, errMsg], sending: false, error: message);
+      return errMsg;
     }
   }
 

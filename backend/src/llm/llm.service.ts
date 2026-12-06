@@ -20,12 +20,13 @@ export class LlmService {
     return m.includes(':') ? m : `${m}:latest`;
   }
 
-  private async requestOllamaChat(payload: any): Promise<{ ok: boolean; reply?: string; status?: number; errorText?: string }> {
+  private async requestOllamaChat(payload: any, signal?: AbortSignal): Promise<{ ok: boolean; reply?: string; status?: number; errorText?: string }> {
     try {
       const res = await fetch(`${this.llmUrl}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
+        body: JSON.stringify(payload),
+        signal,
       });
 
       if (res.ok) {
@@ -47,6 +48,7 @@ export class LlmService {
       }
       return { ok: false, status: res.status, errorText };
     } catch (e: any) {
+      signal?.throwIfAborted();
       return { ok: false, errorText: String(e?.message || e || 'request failed') };
     }
   }
@@ -55,7 +57,8 @@ export class LlmService {
     messages: Array<{ role: string; content: string }>,
     hasImage: boolean,
     ollamaMessages: Array<{ role: string; content: string; images?: string[] }>,
-    responseFormat?: 'json'
+    responseFormat?: 'json',
+    signal?: AbortSignal,
   ): Promise<{ reply?: string; error?: string }> {
     if (!hasImage) {
       const plain = await this.requestOllamaChat({
@@ -63,7 +66,7 @@ export class LlmService {
         messages,
         stream: false,
         ...(responseFormat ? { format: responseFormat } : {})
-      });
+      }, signal);
       if (plain.ok && plain.reply) return { reply: plain.reply };
       return { error: plain.errorText || `status ${plain.status || 'unknown'}` };
     }
@@ -83,7 +86,7 @@ export class LlmService {
         messages: ollamaMessages,
         stream: false,
         ...(responseFormat ? { format: responseFormat } : {})
-      });
+      }, signal);
 
       if (res.ok && res.reply) {
         return { reply: res.reply };
@@ -113,8 +116,9 @@ export class LlmService {
    */
   async query(
     promptOrMessages: string | Array<{ role: string; content: string }>,
-    opts?: { imageBase64?: string; imageBase64List?: string[]; requireModelResponse?: boolean; responseFormat?: 'json' }
+    opts?: { imageBase64?: string; imageBase64List?: string[]; requireModelResponse?: boolean; responseFormat?: 'json'; signal?: AbortSignal }
   ): Promise<string> {
+    opts?.signal?.throwIfAborted();
     // Normalize to messages array for all providers
     const messages: Array<{ role: string; content: string }> =
       typeof promptOrMessages === 'string'
@@ -145,7 +149,7 @@ export class LlmService {
 
     // Strict mode: Ollama only, no OpenAI or mock fallback.
     if (this.ollamaOnly) {
-      const strictRes = await this.queryOllamaWithFallback(messages, hasImage, ollamaMessages, opts?.responseFormat);
+      const strictRes = await this.queryOllamaWithFallback(messages, hasImage, ollamaMessages, opts?.responseFormat, opts?.signal);
       if (strictRes.reply) return strictRes.reply;
       if (strictRes.error) console.warn('Ollama strict mode request failed', strictRes.error);
       if (opts?.requireModelResponse) throw new Error('AI correction is unavailable. The configured AI model could not read the submission.');
@@ -186,6 +190,7 @@ export class LlmService {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${process.env.OPENAI_API_KEY}`
           },
+          signal: opts?.signal,
           body: JSON.stringify({
             model: this.openAiModel,
             messages: openAiMessages,
@@ -201,13 +206,14 @@ export class LlmService {
         }
         console.warn('OpenAI chat request returned non-ok status', res.status);
       } catch (e) {
+        opts?.signal?.throwIfAborted();
         console.warn('OpenAI chat request error', e?.message || e);
       }
     }
 
     // ── 2. Ollama ─────────────────────────────────────────────────────────────
     if (this.isTruthy(process.env.USE_OLLAMA) || String(process.env.LLM_PROVIDER || '').trim().toLowerCase() === 'ollama') {
-      const ollamaRes = await this.queryOllamaWithFallback(messages, hasImage, ollamaMessages, opts?.responseFormat);
+      const ollamaRes = await this.queryOllamaWithFallback(messages, hasImage, ollamaMessages, opts?.responseFormat, opts?.signal);
       if (ollamaRes.reply) return ollamaRes.reply;
       if (ollamaRes.error) console.warn('Ollama request error', ollamaRes.error);
     }
@@ -223,13 +229,15 @@ export class LlmService {
       const res = await fetch(this.llmUrl + '/v1/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt })
+        body: JSON.stringify({ prompt }),
+        signal: opts?.signal,
       });
       if (res.ok) {
         const data: any = await res.json();
         return data?.reply || data?.text || 'Sorry, I could not generate a reply right now.';
       }
     } catch (e) {
+      opts?.signal?.throwIfAborted();
       console.warn('Mock LLM request error', e?.message || e);
     }
 

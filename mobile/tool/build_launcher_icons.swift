@@ -7,13 +7,12 @@ let source = root.appendingPathComponent("assets/branding/logo.png")
 let sourceData = try Data(contentsOf: source)
 guard let input = NSBitmapImageRep(data: sourceData),
       let original = input.cgImage,
-      let emblem = original.cropping(to: CGRect(
-        x: 250.0 / 1325 * Double(original.width),
-        y: 40.0 / 1187 * Double(original.height),
-        width: 830.0 / 1325 * Double(original.width),
-        height: 850.0 / 1187 * Double(original.height)
-      )) else {
-    fatalError("Cannot read the AcademiX logo emblem")
+      original.width == 1544, original.height == 1019,
+      let crop = original.cropping(to: CGRect(
+        x: 250, y: 85, width: 1040, height: 615
+      )),
+      let emblem = crop.copy(maskingColorComponents: [240, 255, 240, 255, 240, 255]) else {
+    fatalError("Cannot crop the approved 1544x1019 AcademiX logo")
 }
 
 func pngData(_ pixels: Int, inset: Double = 0.72, transparent: Bool = false) -> Data {
@@ -56,7 +55,7 @@ for (density, pixels) in [("mdpi", 48), ("hdpi", 72), ("xhdpi", 96), ("xxhdpi", 
     try FileManager.default.createDirectory(at: drawable, withIntermediateDirectories: true)
     // A 108dp adaptive layer is masked to 72dp. Keep the complete emblem
     // inside the central 66dp safe circle without legacy launcher padding.
-    try render(pixels * 108 / 48, to: drawable.appendingPathComponent("ic_launcher_foreground.png"), inset: 0.45, transparent: true)
+    try render(pixels * 108 / 48, to: drawable.appendingPathComponent("ic_launcher_foreground.png"), inset: 0.53, transparent: true)
 }
 let ios = root.appendingPathComponent("ios/Runner/Assets.xcassets/AppIcon.appiconset")
 struct IconCatalog: Decodable {
@@ -78,6 +77,10 @@ for item in catalog.images {
         fatalError("Invalid icon size in the iOS catalog")
     }
     try render(Int((points * scale).rounded()), to: ios.appendingPathComponent(file))
+}
+let macos = root.appendingPathComponent("macos/Runner/Assets.xcassets/AppIcon.appiconset")
+for size in [16, 32, 64, 128, 256, 512, 1024] {
+    try render(size, to: macos.appendingPathComponent("app_icon_\(size).png"))
 }
 try render(512, to: root.appendingPathComponent("assets/branding/store_icon.png"))
 
@@ -107,6 +110,7 @@ for (size, image) in zip(sizes, images) {
 }
 for image in images { ico.append(image) }
 try ico.write(to: web.appendingPathComponent("favicon.ico"))
+try ico.write(to: root.appendingPathComponent("windows/runner/resources/app_icon.ico"))
 
 let flutterWeb = root.appendingPathComponent("web")
 try render(32, to: flutterWeb.appendingPathComponent("favicon.png"), inset: 0.9)
@@ -114,4 +118,4 @@ for size in [192, 512] {
     try render(size, to: flutterWeb.appendingPathComponent("icons/Icon-\(size).png"))
     try render(size, to: flutterWeb.appendingPathComponent("icons/Icon-maskable-\(size).png"), inset: 0.56)
 }
-print("Generated matching illustrated branding for web, Android, iOS and store listings.")
+print("Generated matching AcademiX branding for web, native launchers and store listings.")

@@ -118,6 +118,49 @@ test('teacher homework assignments persist private AI marking guidance in existi
   assert.equal(result.assignments[0].gradingGuidance, guidance);
 });
 
+test('undated teacher homework starts when assigned and is due exactly 24 hours later', async () => {
+  const fixture = controllerFixture();
+  const before = Date.now();
+  const result = await fixture.controller.assignHomework(request, {
+    title: 'Worksheet',
+    className: 'Class 8',
+    startAt: null,
+    dueAt: null,
+  });
+  const after = Date.now();
+  const row = fixture.insertedRows()[0];
+
+  assert.equal(result.success, true);
+  assert.ok(Date.parse(row.start_at) >= before && Date.parse(row.start_at) <= after);
+  assert.equal(Date.parse(row.due_at) - Date.parse(row.start_at), 24 * 60 * 60 * 1000);
+  assert.equal(row.tasks.meta.startAt, row.start_at);
+  assert.equal(row.tasks.meta.dueAt, row.due_at);
+  assert.equal(result.assignments[0].startAt, row.start_at);
+  assert.equal(result.assignments[0].dueAt, row.due_at);
+});
+
+test('teacher homework preserves explicitly supplied dates and partially empty schedules', async () => {
+  const startAt = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
+  const dueAt = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
+  for (const dates of [
+    { startAt, dueAt },
+    { startAt, dueAt: null },
+    { startAt: null, dueAt },
+  ]) {
+    const fixture = controllerFixture();
+    const result = await fixture.controller.assignHomework(request, {
+      title: 'Worksheet',
+      className: 'Class 8',
+      ...dates,
+    });
+    assert.equal(result.success, true);
+    assert.equal(fixture.insertedRows()[0].start_at, dates.startAt);
+    assert.equal(fixture.insertedRows()[0].due_at, dates.dueAt);
+    assert.equal(result.assignments[0].startAt, dates.startAt);
+    assert.equal(result.assignments[0].dueAt, dates.dueAt);
+  }
+});
+
 test('AI correction reads linked textbook chunks and applies the default and teacher rubrics', async () => {
   const fixture = controllerFixture(
     {

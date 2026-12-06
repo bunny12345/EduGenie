@@ -608,8 +608,8 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
   const talkMediaStreamRef = React.useRef(null);
   const talkAudioChunksRef = React.useRef([]);
   const talkMimeTypeRef = React.useRef('audio/webm');
-  const talkSilenceTimerRef = React.useRef(null);
-  const talkAudioContextRef = React.useRef(null);
+  const samInputRevisionRef = React.useRef(0);
+  const samSpeechRevisionRef = React.useRef(0);
   const currentReadAloudRef = React.useRef({ messageId: '', text: '', languageCode: '' });
   const speechSessionRef = React.useRef(0);
   // Lip-sync: analyser on Sam's voice so the avatar's mouth follows the audio.
@@ -621,7 +621,10 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
   const samCaptionRef = React.useRef(null);
   const speechVoicesRef = React.useRef([]);
   const chatRequestAbortRef = React.useRef(null);
+  const chatSendEpochRef = React.useRef(0);
   const chatEndRef = React.useRef(null);
+  const samConversationRef = React.useRef('');
+  samConversationRef.current = getCurrentTutorConversationId();
 
   // ── Interactive Learning State ─────────────────────────────────────────
   const [checkQuestion, setCheckQuestion] = useState(null); // inline MCQ in chat
@@ -658,6 +661,9 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
   examAccessBlockedRef.current = examAccess.blocked;
   useEffect(() => {
     if (!examAccess.blocked) return;
+    samInputRevisionRef.current += 1;
+    samSpeechRevisionRef.current += 1;
+    onStopTutorMessageSend();
     samSessionActiveRef.current = false;
     setSamSessionActive(false);
     setTalkToSamOpen(false);
@@ -1191,10 +1197,12 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
   // the web and mobile apps' chat views in sync when the same conversation
   // is used from both (e.g. a message sent on mobile shows up here too).
   async function pollChatHistory() {
-    if (chatLoading) return; // don't clobber an in-flight send
+    if (chatLoading || chatRequestAbortRef.current) return;
+    const epoch = chatSendEpochRef.current;
     try {
       const conversationId = getCurrentTutorConversationId();
       const res = await getChatHistory(studentId, conversationId);
+      if (epoch !== chatSendEpochRef.current || chatRequestAbortRef.current) return;
       const history = withoutAutoStarters(res?.messages);
       setChatHistory((prev) => {
         // The just-sent exchange is persisted in the background (fire-and-
@@ -1345,6 +1353,9 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
 
   useEffect(() => {
     return () => {
+      samSessionActiveRef.current = false;
+      samInputRevisionRef.current += 1;
+      samSpeechRevisionRef.current += 1;
       if (talkMediaRecorderRef.current && talkMediaRecorderRef.current.state !== 'inactive') {
         try { talkMediaRecorderRef.current.stop(); } catch { /* ignore */ }
       }
@@ -2389,6 +2400,7 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
   }, [chatLoading]);
 
   async function onSendTutorMessage(overrideMsg, opts = {}) {
+    if (chatRequestAbortRef.current) return null;
     const msg = (typeof overrideMsg === 'string' ? overrideMsg : chatInput).trim();
     if (!msg && !chatImages.length) return null;
     const targetLesson = opts?.lesson || selectedTutorLesson;
@@ -2425,6 +2437,8 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
 
     const abortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
     chatRequestAbortRef.current = abortController;
+    chatSendEpochRef.current += 1;
+    const sendEpoch = chatSendEpochRef.current;
 
     setChatInput('');
     setChatLoading(true);
@@ -2444,6 +2458,7 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
         targetLesson?.subject || targetSubject || undefined,
         abortController?.signal
       );
+      if (sendEpoch !== chatSendEpochRef.current || abortController?.signal.aborted) return null;
       // If the backend returned an error response (401/403/500 etc.), surface it
       if (!res?.reply && (res?.error || res?.message || res?.statusCode)) {
         throw new Error(res?.message || res?.error || 'Chat request failed');
@@ -2463,7 +2478,7 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
       }
       // Auto-speak when Sam session is active (use ref to avoid stale closure)
       if ((samSessionActiveRef.current || opts?.speak) && res.reply) {
-        speakSamResponse(res.reply, { autoListen: true, language: res.speechLanguage || 'en-US', subject: res.speechSubject || '' });
+        speakSamResponse(res.reply, { language: res.speechLanguage || 'en-US', subject: res.speechSubject || '' });
       }
       // Show follow-up suggestions if provided
       if (Array.isArray(res?.followups) && res.followups.length) {
@@ -2474,6 +2489,7 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
       loadLearningTimelinePanel();
       return { aiMsg, reply: res.reply };
     } catch (e) {
+      if (sendEpoch !== chatSendEpochRef.current || abortController?.signal.aborted) return null;
       const isAborted = e?.name === 'AbortError' || String(e?.message || '').toLowerCase().includes('aborted');
       if (isAborted) {
         setPanelErrorKey('chat', '');
@@ -2489,8 +2505,11 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
       setPanelErrorKey('chat', e?.message || 'Unable to send chat message.');
       return null;
     } finally {
-      chatRequestAbortRef.current = null;
-      setChatLoading(false);
+      if (sendEpoch === chatSendEpochRef.current) {
+        chatRequestAbortRef.current = null;
+        chatSendEpochRef.current += 1;
+        setChatLoading(false);
+      }
     }
   }
 
@@ -2498,6 +2517,7 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
     if (!chatRequestAbortRef.current) return;
     chatRequestAbortRef.current.abort();
     chatRequestAbortRef.current = null;
+    chatSendEpochRef.current += 1;
     setChatLoading(false);
     setPanelErrorKey('chat', '');
   }
@@ -2513,9 +2533,10 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
   }
 
   async function onStartTalkToSamRecording() {
-    if (talkToSamRecording || talkToSamBusy) return;
+    if (talkToSamRecording || talkToSamBusy || chatRequestAbortRef.current || !samSessionActiveRef.current) return;
+    const revision = ++samInputRevisionRef.current;
+    stopTalkToSamSpeaking();
     setTalkToSamError('');
-    setTalkToSamTranscript('');
     // Don't let a message's voice audio bleed into the mic recording.
     stopLocalVoicePlayback();
 
@@ -2524,8 +2545,13 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
       return;
     }
 
+    setTalkToSamBusy(true);
     try {
       const stream = await window.navigator.mediaDevices.getUserMedia({ audio: true });
+      if (revision !== samInputRevisionRef.current || !samSessionActiveRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       talkMediaStreamRef.current = stream;
 
       const supportedTypes = [
@@ -2544,75 +2570,23 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
       recorder.onerror = () => {
         setTalkToSamError('Microphone recording failed. Please try again.');
         setTalkToSamRecording(false);
-        cleanupSilenceDetection();
+        stream.getTracks().forEach((track) => track.stop());
+        talkMediaStreamRef.current = null;
+        talkMediaRecorderRef.current = null;
       };
       recorder.start(250); // collect data every 250ms for faster processing
       talkMediaRecorderRef.current = recorder;
       setTalkToSamRecording(true);
-
-      // ── Silence detection using Web Audio API ──
-      try {
-        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-        talkAudioContextRef.current = audioCtx;
-        const source = audioCtx.createMediaStreamSource(stream);
-        const analyser = audioCtx.createAnalyser();
-        analyser.fftSize = 512;
-        analyser.smoothingTimeConstant = 0.3;
-        source.connect(analyser);
-
-        const dataArray = new Uint8Array(analyser.frequencyBinCount);
-        const SILENCE_THRESHOLD = 15; // audio level below this = silence
-        const SILENCE_DURATION = 1800; // ms of silence before auto-stop
-        const MIN_SPEECH_DURATION = 600; // must have at least 600ms of speech before silence can trigger
-        let silenceStart = null;
-        let hasSpeechStarted = false;
-        let speechStartTime = null;
-
-        const checkSilence = () => {
-          if (!talkMediaRecorderRef.current || talkMediaRecorderRef.current.state === 'inactive') return;
-          analyser.getByteFrequencyData(dataArray);
-          const avg = dataArray.reduce((sum, val) => sum + val, 0) / dataArray.length;
-
-          if (avg > SILENCE_THRESHOLD) {
-            // Speech detected
-            silenceStart = null;
-            if (!hasSpeechStarted) {
-              hasSpeechStarted = true;
-              speechStartTime = Date.now();
-            }
-          } else if (hasSpeechStarted) {
-            // Silence after speech
-            const speechDuration = Date.now() - (speechStartTime || Date.now());
-            if (speechDuration >= MIN_SPEECH_DURATION) {
-              if (!silenceStart) {
-                silenceStart = Date.now();
-              } else if (Date.now() - silenceStart >= SILENCE_DURATION) {
-                // Auto-stop: enough silence after speech
-                cleanupSilenceDetection();
-                onStopTalkToSamRecording();
-                return;
-              }
-            }
-          }
-
-          talkSilenceTimerRef.current = requestAnimationFrame(checkSilence);
-        };
-        talkSilenceTimerRef.current = requestAnimationFrame(checkSilence);
-      } catch { /* silence detection is optional enhancement */ }
+      setTalkToSamTranscript('');
     } catch {
-      setTalkToSamError('Microphone permission denied or unavailable.');
-      setTalkToSamRecording(false);
-    }
-  }
-
-  function cleanupSilenceDetection() {
-    if (talkSilenceTimerRef.current) {
-      cancelAnimationFrame(talkSilenceTimerRef.current);
-      talkSilenceTimerRef.current = null;
-    }
-    if (talkAudioContextRef.current) {
-      try { talkAudioContextRef.current.close(); } catch { /* ignore */ }
-      talkAudioContextRef.current = null;
+      if (revision === samInputRevisionRef.current) {
+        talkMediaStreamRef.current?.getTracks().forEach((track) => track.stop());
+        talkMediaStreamRef.current = null;
+        setTalkToSamError('Microphone permission denied or unavailable.');
+        setTalkToSamRecording(false);
+      }
+    } finally {
+      if (revision === samInputRevisionRef.current) setTalkToSamBusy(false);
     }
   }
 
@@ -2676,6 +2650,7 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
 
   // Stop any current Sam speaking audio (non-blocking — doesn't prevent input)
   function stopTalkToSamSpeaking() {
+    samSpeechRevisionRef.current += 1;
     samLevelLiveRef.current = false;
     setSamVoicePlaying(false);
     if (talkToSamAudioRef.current) {
@@ -2690,7 +2665,6 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
       try { window.speechSynthesis.cancel(); } catch { /* ignore */ }
     }
     samSpeakQueueRef.current = [];
-    cleanupSilenceDetection();
     setTalkToSamSpeaking(false);
   }
   // Routes Sam's audio through an analyser (still audible) so we can measure
@@ -2769,52 +2743,40 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
     return () => cancelAnimationFrame(raf);
   }, [samVoicePlaying]);
 
-  // Speak Sam's response — runs in background, auto-listens after done
+  // Speak Sam's response without starting the microphone automatically.
   async function speakSamResponse(text, opts = {}) {
     if (!text) return;
     const cleanText = getReadAloudText(text);
     if (!cleanText) return;
 
+    const revision = samSpeechRevisionRef.current;
     // A message's own "Play Voice" audio takes the same speakers Sam is
     // about to use — stop it so the two never overlap.
     stopLocalVoicePlayback();
 
     // If already speaking, queue it
     if (talkToSamAudioRef.current || (typeof window !== 'undefined' && window.speechSynthesis && window.speechSynthesis.speaking)) {
-      samSpeakQueueRef.current.push({ text: cleanText, autoListen: opts.autoListen !== false, language: opts.language || 'en-US', subject: opts.subject || '' });
+      samSpeakQueueRef.current.push({ text: cleanText, language: opts.language || 'en-US', subject: opts.subject || '' });
       return;
     }
 
-    async function playNext(speechText, autoListen, language, subject) {
+    async function playNext(speechText, language, subject) {
+      if (revision !== samSpeechRevisionRef.current || !samSessionActiveRef.current) return;
       if (!speechText) {
         setTalkToSamSpeaking(false);
-        // Auto-listen after Sam finishes speaking (voice-loop)
-        if (autoListen && samSessionActiveRef.current) {
-          setTimeout(() => {
-            if (samSessionActiveRef.current && !talkToSamBusy) {
-              onStartTalkToSamRecording();
-            }
-          }, 400);
-        }
         return;
       }
       setTalkToSamSpeaking(true);
 
       const onDone = () => {
+        if (revision !== samSpeechRevisionRef.current) return;
         samLevelLiveRef.current = false;
         setSamVoicePlaying(false);
         talkToSamAudioRef.current = null;
         const next = samSpeakQueueRef.current.shift();
-        if (next) playNext(next.text, next.autoListen, next.language, next.subject);
+        if (next) playNext(next.text, next.language, next.subject);
         else {
           setTalkToSamSpeaking(false);
-          if (autoListen && samSessionActiveRef.current) {
-            setTimeout(() => {
-              if (samSessionActiveRef.current && !talkToSamBusy) {
-                onStartTalkToSamRecording();
-              }
-            }, 400);
-          }
         }
       };
 
@@ -2822,7 +2784,7 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
       try {
         const tts = await generateLocalTtsAudio(speechText, language, studentId, 'shimmer', 1.15, subject);
         // If Sam was closed while awaiting TTS, abort playback
-        if (!samSessionActiveRef.current) { setTalkToSamSpeaking(false); return; }
+        if (revision !== samSpeechRevisionRef.current || !samSessionActiveRef.current) return;
         const audioBase64 = String(tts?.audioBase64 || '').trim();
         if (audioBase64) {
           const blob = base64ToBlob(audioBase64, tts?.mimeType || 'audio/mpeg');
@@ -2841,10 +2803,12 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
           talkToSamAudioRef.current = audio;
           talkToSamAudioUrlRef.current = url;
           await attachSamAnalyser(audio);
+          if (revision !== samSpeechRevisionRef.current || !samSessionActiveRef.current) return;
           await audio.play();
           played = true;
         }
       } catch { /* fallback below */ }
+      if (revision !== samSpeechRevisionRef.current || !samSessionActiveRef.current) return;
 
       // Browser SpeechSynthesis fallback
       if (!played && language !== 'en-US') {
@@ -2870,7 +2834,7 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
       }
     }
 
-    await playNext(cleanText, opts.autoListen !== false, opts.language || 'en-US', opts.subject || '');
+    await playNext(cleanText, opts.language || 'en-US', opts.subject || '');
   }
 
   // Send a message as Sam's voice input — does NOT block, Sam speaks reply in background
@@ -2883,12 +2847,14 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
     return result;
   }
 
-  // Voice recording for Sam — continuous flow
+  // Finish recording and prepare an editable transcript.
   async function onStopTalkToSamRecording() {
     const recorder = talkMediaRecorderRef.current;
     if (!recorder || recorder.state === 'inactive') return;
 
-    cleanupSilenceDetection();
+    const revision = samInputRevisionRef.current;
+    const conversationId = getCurrentTutorConversationId();
+    const stream = talkMediaStreamRef.current;
     setTalkToSamBusy(true);
 
     try {
@@ -2900,20 +2866,20 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
         recorder.stop();
       });
 
-      const stream = talkMediaStreamRef.current;
       if (stream) {
         stream.getTracks().forEach((track) => {
           try { track.stop(); } catch { /* ignore */ }
         });
       }
-      talkMediaStreamRef.current = null;
-      talkMediaRecorderRef.current = null;
+      if (talkMediaStreamRef.current === stream) talkMediaStreamRef.current = null;
+      if (talkMediaRecorderRef.current === recorder) talkMediaRecorderRef.current = null;
+      if (revision !== samInputRevisionRef.current || !samSessionActiveRef.current) return;
       setTalkToSamRecording(false);
 
       const base64 = await blobToBase64(audioBlob);
+      if (revision !== samInputRevisionRef.current || !samSessionActiveRef.current) return;
       if (!base64) throw new Error('Empty audio recording');
 
-      const conversationId = getCurrentTutorConversationId();
       const transcription = await transcribeTutorAudio(studentId, {
         audioBase64: base64,
         mimeType: talkMimeTypeRef.current || 'audio/webm',
@@ -2922,6 +2888,11 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
         lessonSubject: selectedTutorLesson?.subject || tutorSubject || undefined,
         conversationId,
       });
+      if (revision !== samInputRevisionRef.current || !samSessionActiveRef.current) return;
+      if (conversationId !== samConversationRef.current) {
+        setTalkToSamError('The selected unit changed. Please record your question again.');
+        return;
+      }
 
       const recognized = String(transcription?.text || '').trim();
       if (!recognized) {
@@ -2930,24 +2901,36 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
       }
 
       setTalkToSamTranscript(recognized);
-      if (explainBackActive) {
-        // Explain Back is open — treat the spoken answer as the explanation
-        // instead of a normal chat message, and evaluate it right away.
-        setTalkToSamOpen(false);
-        setExplainBackInput(recognized);
-        await onSubmitExplainBack(recognized);
-      } else {
-        await onSamSendMessage(recognized);
-      }
     } catch (e) {
-      setTalkToSamError(e?.message || 'Voice input failed. Please try again.');
+      if (revision === samInputRevisionRef.current) setTalkToSamError(e?.message || 'Voice input failed. Please try again.');
     } finally {
-      setTalkToSamBusy(false);
+      if (revision === samInputRevisionRef.current) setTalkToSamBusy(false);
     }
   }
 
-  // Toggle popup — ChatGPT voice assistant style:
-  // Open → greet → auto-listen → student speaks → reply + speak → auto-listen → loop
+  async function onSendSamTranscript() {
+    const text = talkToSamTranscript.trim();
+    if (!text || talkToSamBusy || talkToSamRecording || chatRequestAbortRef.current) return;
+    stopTalkToSamSpeaking();
+    setTalkToSamTranscript('');
+    if (explainBackActive) {
+      setTalkToSamOpen(false);
+      samSessionActiveRef.current = false;
+      setSamSessionActive(false);
+      setExplainBackInput(text);
+      await onSubmitExplainBack(text);
+    } else {
+      await onSamSendMessage(text);
+    }
+  }
+
+  function onStopSamResponse() {
+    samInputRevisionRef.current += 1;
+    onStopTutorMessageSend();
+    stopTalkToSamSpeaking();
+    setTalkToSamBusy(false);
+  }
+
   function onToggleTalkToSamPopup() {
     const wasOpen = talkToSamOpen;
     // A message's voice button is also disabled while opening Sam, but
@@ -2958,10 +2941,12 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
     setTalkToSamTranscript('');
 
     if (wasOpen) {
+      samInputRevisionRef.current += 1;
       // Deactivate session FIRST so in-flight TTS requests abort
       setSamSessionActive(false);
       samSessionActiveRef.current = false;
       stopTalkToSamSpeaking();
+      onStopTutorMessageSend();
       // Stop active recording & release mic
       if (talkMediaRecorderRef.current && talkMediaRecorderRef.current.state !== 'inactive') {
         try { talkMediaRecorderRef.current.stop(); } catch { /* ignore */ }
@@ -2992,12 +2977,14 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
       } else {
         greeting = `Hey ${studentName}! I'm Sam, your study buddy. What would you like to learn today?`;
       }
-      // Speak greeting, then auto-start listening when done
-      setTimeout(() => speakSamResponse(greeting, { autoListen: true }), 300);
+      const revision = samSpeechRevisionRef.current;
+      setTimeout(() => {
+        if (revision === samSpeechRevisionRef.current && samSessionActiveRef.current) speakSamResponse(greeting);
+      }, 300);
     }
   }
 
-  // Mic toggle — press to start, press again to stop & send
+  // Mic toggle — press to start, then finish to review the transcription.
   async function onTalkToSamPrimaryAction() {
     if (talkToSamBusy) return;
     if (talkToSamRecording) {
@@ -3321,7 +3308,11 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
         </div>
         <div className="eg-ai-context">
           <div className="eg-ai-context-row">
-            <select value={tutorSubject} onChange={(e) => setTutorSubject(e.target.value)} className="eg-ai-select" disabled={!subjects.length}>
+            <select value={tutorSubject} onChange={(e) => {
+              onStopTutorMessageSend();
+              chatSendEpochRef.current += 1;
+              setTutorSubject(e.target.value);
+            }} className="eg-ai-select" disabled={!subjects.length}>
               {subjects.length
                 ? subjects.map((subject) => <option key={subject} value={subject}>{subject}</option>)
                 : <option value="">No subjects yet</option>}
@@ -3329,6 +3320,8 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
             <select
               value={selectedTutorLessonId}
               onChange={(e) => {
+                onStopTutorMessageSend();
+                chatSendEpochRef.current += 1;
                 const nextId = e.target.value;
                 setSelectedTutorLessonId(nextId);
                 setSelectedTutorLesson(tutorLessons.find((lesson) => String(lesson.id || '') === String(nextId)) || null);
@@ -3781,20 +3774,24 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
                   ))}
                 </div>
                 <span className="eg-talk-sam-status-label">
-                  {talkToSamRecording ? '🎙️ Listening... (speak, I\'ll auto-detect when you stop)'
+                  {talkToSamRecording ? '🎙️ Recording... tap Finish when you are done'
                     : samVoicePlaying ? '🔊 Sam is talking...'
                     : (talkToSamBusy || chatLoading || talkToSamSpeaking) ? '💭 Sam is thinking...'
                     : samSessionActive ? '✨ Sam is ready'
                     : '🎤 Start a conversation'}
                 </span>
               </div>
-              {/* Transcript of last voice input */}
-              {talkToSamTranscript && (
-                <div className="eg-talk-sam-transcript">
-                  <span className="eg-talk-sam-transcript-label">You said:</span>
-                  <span className="eg-talk-sam-transcript-text">"{talkToSamTranscript}"</span>
-                </div>
-              )}
+              <label className="eg-talk-sam-transcript">
+                <span className="eg-talk-sam-transcript-label">Review your question</span>
+                <textarea
+                  className="eg-talk-sam-transcript-input"
+                  value={talkToSamTranscript}
+                  onChange={(event) => setTalkToSamTranscript(event.target.value)}
+                  disabled={talkToSamRecording || talkToSamBusy || chatLoading}
+                  placeholder="Record or type a question"
+                  rows={2}
+                />
+              </label>
               {talkToSamError && (
                 <div className="eg-talk-sam-error-wrap">
                   <p className="eg-talk-sam-error">{talkToSamError}</p>
@@ -3808,23 +3805,30 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
                   </button>
                 </div>
               )}
-              {/* Voice control — use main chat input for text replies */}
               <div className="eg-talk-sam-input-area">
                 <p className="eg-talk-sam-hint">
                   {talkToSamRecording
-                    ? 'Speak now — I\'ll hear when you\'re done'
-                    : 'Sam will listen automatically after speaking'}
+                    ? 'Tap Finish when you are ready to review'
+                    : 'Record, review, then send your question'}
                 </p>
-                {talkToSamRecording && (
+                <div className="eg-talk-sam-review-actions">
                   <button
                     type="button"
-                    className="eg-talk-sam-voice-btn-large recording"
+                    className={`eg-talk-sam-voice-btn-large ${talkToSamRecording ? 'recording' : ''}`}
                     onClick={onTalkToSamPrimaryAction}
-                    title="Stop & send now"
+                    disabled={talkToSamBusy || chatLoading}
                   >
-                    ⏹️ Send Now
+                    {talkToSamRecording ? 'Finish' : 'Record'}
                   </button>
-                )}
+                  <button
+                    type="button"
+                    className="eg-talk-sam-voice-btn-large"
+                    onClick={talkToSamBusy || chatLoading || talkToSamSpeaking ? onStopSamResponse : onSendSamTranscript}
+                    disabled={!talkToSamBusy && !chatLoading && !talkToSamSpeaking && (talkToSamRecording || !talkToSamTranscript.trim())}
+                  >
+                    {talkToSamBusy || chatLoading || talkToSamSpeaking ? 'Stop' : 'Send'}
+                  </button>
+                </div>
               </div>
               </div>
             </div>,
@@ -4131,7 +4135,7 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
     <div className="eg-shell">
       <aside className="eg-sidebar">
         <div className="eg-logo">
-          <div className="eg-logo-mark"><img src="/logo.png" alt="AcademiX" /></div>
+          <div className="eg-logo-mark"><img src="/logo512.png" alt="AcademiX" /></div>
           <div>
             <strong>AcademiX</strong>
             <p>Your AI Study Buddy</p>

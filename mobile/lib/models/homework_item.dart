@@ -7,6 +7,7 @@ class HomeworkItem {
   final String? note;
   final String? startAt;
   final String? dueAt;
+  final String? createdAt;
   final List<String> lessonTitles;
   final String status;
   final bool submitted;
@@ -31,6 +32,7 @@ class HomeworkItem {
     this.note,
     this.startAt,
     this.dueAt,
+    this.createdAt,
     this.lessonTitles = const [],
     this.status = 'pending',
     this.submitted = false,
@@ -57,7 +59,8 @@ class HomeworkItem {
       subject: json['subject'] as String? ?? 'General',
       note: json['note'] as String?,
       startAt: json['startAt'] as String?,
-      dueAt: json['dueAt'] as String?,
+      dueAt: (json['dueAt'] ?? json['due_at']) as String?,
+      createdAt: (json['createdAt'] ?? json['created_at']) as String?,
       lessonTitles: strList(json['lessonTitles']),
       status: json['status'] as String? ?? 'pending',
       submitted: json['submitted'] as bool? ?? false,

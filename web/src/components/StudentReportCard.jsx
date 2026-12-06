@@ -114,7 +114,7 @@ export default function StudentReportCard({ greetingName, className, fetchFn, st
           <span className="eg-rc-deco eg-rc-deco-flower" aria-hidden="true">🌼</span>
 
           <div className="eg-rc-title">
-            <span className="eg-rc-logo"><img src="/logo.png" alt="" /></span>
+            <span className="eg-rc-logo"><img src="/logo512.png" alt="" /></span>
             <h2>REPORT CARD</h2>
             <span className="eg-rc-exam">{card.examName}</span>
           </div>

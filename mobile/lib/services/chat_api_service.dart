@@ -59,9 +59,10 @@ class ChatApiService {
     String? lessonSubject,
     List<String> imageDataUrls = const [],
     List<String> imageNames = const [],
+    CancelToken? cancelToken,
   }) async {
     try {
-      final res = await _client.dio.post('/chat', data: {
+      final res = await _client.dio.post('/chat', cancelToken: cancelToken, data: {
         'studentId': studentId,
         'message': message,
         'personality': 'Friendly',
@@ -84,6 +85,7 @@ class ChatApiService {
       }
       return data;
     } on DioException catch (e) {
+      if (CancelToken.isCancel(e)) rethrow;
       throw Exception(_errorMessage(e));
     }
   }

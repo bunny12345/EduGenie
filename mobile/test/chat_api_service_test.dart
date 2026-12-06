@@ -4,6 +4,18 @@ import 'package:mobile/services/api_client.dart';
 import 'package:mobile/services/chat_api_service.dart';
 
 void main() {
+  test('chat cancellation is passed through instead of reported as a connection error', () async {
+    final dio = Dio();
+    addTearDown(() => dio.close());
+    final token = CancelToken()..cancel();
+    await expectLater(
+      ChatApiService(ApiClient(dio: dio)).sendChat(
+        studentId: 'student', message: 'Hi', conversationId: 'conv-student', cancelToken: token,
+      ),
+      throwsA(isA<DioException>().having(CancelToken.isCancel, 'cancelled', isTrue)),
+    );
+  });
+
   test(
     'teacher chat preserves its actor, conversation and unit contract',
     () async {

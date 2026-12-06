@@ -5,6 +5,7 @@ import 'package:mobile/models/homework_item.dart';
 import 'package:mobile/models/test_item.dart';
 import 'package:mobile/models/session.dart';
 import 'package:mobile/screens/student/homework/homework_screen.dart';
+import 'package:mobile/screens/student/homework/homework_state.dart';
 import 'package:mobile/services/api_client.dart';
 import 'package:mobile/services/student_api_service.dart';
 import 'package:mobile/state/session_provider.dart';
@@ -77,6 +78,46 @@ class _HomeworkApi extends StudentApiService {
 }
 
 void main() {
+  test('undated homework uses creation time and expires after four days', () {
+    final now = DateTime.now();
+    HomeworkItem item(DateTime created, {String status = 'pending'}) =>
+        HomeworkItem.fromJson({
+          'id': 'assignment',
+          'created_at': created.toIso8601String(),
+          'status': status,
+        });
+
+    final recent = homeworkState(item(now.subtract(const Duration(hours: 1))));
+    expect(recent.overdue, isTrue);
+    expect(recent.hide, isFalse);
+
+    final nearlyExpired = homeworkState(item(now.subtract(const Duration(hours: 95))));
+    expect(nearlyExpired.hide, isFalse);
+
+    final expired = homeworkState(item(now.subtract(const Duration(hours: 97))));
+    expect(expired.expired, isTrue);
+    expect(expired.hide, isTrue);
+    expect(homeworkState(item(now.subtract(const Duration(days: 5)), status: 'submitted')).hide, isFalse);
+  });
+
+  test('server due date takes precedence and future homework remains pending', () {
+    final now = DateTime.now();
+    final item = HomeworkItem.fromJson({
+      'id': 'assignment',
+      'createdAt': now.subtract(const Duration(days: 5)).toIso8601String(),
+      'dueAt': now.add(const Duration(hours: 1)).toIso8601String(),
+    });
+    final state = homeworkState(item);
+    expect(state.overdue, isFalse);
+    expect(state.hide, isFalse);
+
+    final serverFallback = HomeworkItem.fromJson({
+      'id': 'undated-assignment',
+      'dueAt': now.subtract(const Duration(days: 5)).toIso8601String(),
+    });
+    expect(homeworkState(serverFallback).hide, isTrue);
+  });
+
   testWidgets(
     'Mock Tests keeps scheduled, expired, completed review and Start behavior',
     (tester) async {
