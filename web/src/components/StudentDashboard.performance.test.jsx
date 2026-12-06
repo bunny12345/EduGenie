@@ -50,24 +50,39 @@ test('Stop discards a late reply without interrupting the next tutor request', a
     .mockImplementationOnce(() => new Promise((resolve) => { finishSecond = resolve; }));
   const { unmount } = render(<StudentDashboard studentId="student" onLogout={() => {}} />);
   try {
-    fireEvent.click(await screen.findByRole('button', { name: 'AI Tutor', exact: true }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'AI Tutor', exact: true }));
+    });
     const option = await screen.findByRole('option', { name: 'Plants' });
-    fireEvent.change(option.parentElement, { target: { value: 'unit' } });
+    await act(async () => {
+      fireEvent.change(option.parentElement, { target: { value: 'unit' } });
+    });
     const input = await screen.findByPlaceholderText(/Ask about Plants/);
     fireEvent.change(input, { target: { value: 'First question' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send', exact: true }));
     expect(await screen.findByRole('button', { name: 'Stop' })).toBeInTheDocument();
     const signal = api.sendChat.mock.calls[0][11];
+    act(() => api.sendChat.mock.calls[0][12]('A partial reply'));
+    expect(screen.getByLabelText("Sam's reply in progress")).toHaveTextContent('A partial reply');
+    expect(screen.queryByRole('button', { name: 'Play Voice' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
     expect(signal.aborted).toBe(true);
+    expect(screen.queryByText('A partial reply')).not.toBeInTheDocument();
 
     fireEvent.change(input, { target: { value: 'Second question' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send', exact: true }));
+    act(() => {
+      api.sendChat.mock.calls[0][12]('Stale text');
+      api.sendChat.mock.calls[1][12]('New partial reply');
+    });
+    expect(screen.queryByText('Stale text')).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Sam's reply in progress")).toHaveTextContent('New partial reply');
     await act(async () => finishFirst({ reply: 'Old reply' }));
     expect(screen.queryByText('Old reply')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Stop' })).toBeInTheDocument();
     await act(async () => finishSecond({ reply: 'New reply' }));
     expect(screen.getByText('New reply')).toBeInTheDocument();
+    expect(screen.queryByLabelText("Sam's reply in progress")).not.toBeInTheDocument();
   } finally {
     unmount();
     localStorage.removeItem('sam-autogreeted:conv-student:subject-science:lesson-unit');
@@ -143,6 +158,108 @@ test('Sam records only on request, lets the student edit, and stops a pending re
     window.MediaRecorder = oldRecorder;
     Element.prototype.scrollIntoView = scroll;
     localStorage.removeItem('sam-autogreeted:conv-student:subject-science:lesson-unit');
+  }
+});
+
+test.each(['en-US', 'te-IN', 'prefetched-English', 'stop-prefetched-English', 'short-English'])('Tutor Sam starts short audio promptly in %s and cancels pending voice', async (mode) => {
+  const prefetched = mode.includes('prefetched');
+  const short = mode === 'short-English';
+  const language = prefetched || short ? 'en-US' : mode;
+  const oldAudio = window.Audio;
+  const oldContext = window.AudioContext;
+  const scroll = Element.prototype.scrollIntoView;
+  const createUrl = URL.createObjectURL;
+  const revokeUrl = URL.revokeObjectURL;
+  Element.prototype.scrollIntoView = jest.fn();
+  URL.createObjectURL = jest.fn(() => 'blob:fixture');
+  URL.revokeObjectURL = jest.fn();
+  const players = [];
+  window.Audio = jest.fn(() => {
+    const audio = { pause: jest.fn(), play: jest.fn(() => {
+      audio.onplaying?.();
+      return Promise.resolve();
+    }) };
+    players.push(audio);
+    return audio;
+  });
+  window.AudioContext = class {
+    state = 'suspended';
+    resume() { return new Promise(() => {}); }
+    close() { return Promise.resolve(); }
+  };
+  const text = short ? 'First safe sentence.' : `First safe sentence. ${'Keep thinking about the concept. '.repeat(20)}`.trim();
+  const script = `Verified first sentence. ${text}`;
+  const expected = language === 'en-US' ? text : script;
+  let finishRemainder;
+  const remainder = new Promise((resolve) => { finishRemainder = resolve; });
+  const tts = { audioBase64: 'YXVkaW8=', mimeType: 'audio/mpeg' };
+  if (!prefetched) api.generateLocalTtsAudio.mockResolvedValueOnce(tts);
+  if (!short) api.generateLocalTtsAudio.mockReturnValueOnce(remainder);
+  api.prepareSamSpeech.mockResolvedValue({ speechText: script });
+  api.sendChat.mockResolvedValue({ success: true, reply: text, speechLanguage: language, speechSubject: 'Science' });
+  let releaseVoice;
+  if (prefetched) {
+    const voiceReady = new Promise((resolve) => { releaseVoice = resolve; });
+    api.sendChat.mockImplementationOnce(async (...args) => {
+      const result = { success: true, reply: text.replace('sentence.', 'sentence \u{1f355}.'), speechLanguage: 'en-US', speechSubject: 'Science' };
+      args[13].onReply(result, true);
+      await voiceReady;
+      return { ...result, voiceStart: { ...tts, text: 'First safe sentence.' } };
+    });
+  }
+  api.listCurriculumLessons.mockResolvedValue({ lessons: [{ id: 'unit', title: 'Plants', subject: 'Science' }] });
+  api.getChatHistory.mockResolvedValue({ messages: [{ role: 'ai', message: 'Previous answer' }] });
+  const key = 'sam-autogreeted:conv-student:subject-science:lesson-unit';
+  localStorage.setItem(key, new Date().toISOString().slice(0, 10));
+  jest.useFakeTimers();
+  const { unmount } = render(<StudentDashboard studentId="student" onLogout={() => {}} />);
+  try {
+    fireEvent.click(await screen.findByRole('button', { name: 'AI Tutor', exact: true }));
+    const option = await screen.findByRole('option', { name: 'Plants' });
+    fireEvent.change(option.parentElement, { target: { value: 'unit' } });
+    await screen.findByPlaceholderText(/Ask about Plants/);
+    fireEvent.click(screen.getByRole('button', { name: 'Talk to Sam' }));
+    const dialog = screen.getByRole('dialog', { name: 'Talk to Sam' });
+    fireEvent.change(within(dialog).getByLabelText('Review your question'), { target: { value: 'Explain plants' } });
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Send' })); });
+    if (prefetched) {
+      expect(players).toHaveLength(0);
+      expect(api.generateLocalTtsAudio).not.toHaveBeenCalled();
+      expect(within(dialog).getByText(/First safe sentence/)).toBeInTheDocument();
+      if (mode === 'stop-prefetched-English') {
+        await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Stop' })); });
+        await act(async () => releaseVoice());
+        expect(players).toHaveLength(0);
+        expect(api.generateLocalTtsAudio).not.toHaveBeenCalled();
+        expect(within(dialog).getAllByText(/First safe sentence/)).toHaveLength(1);
+        return;
+      }
+      await act(async () => releaseVoice());
+    }
+    expect(players).toHaveLength(1);
+    expect(players[0].play).toHaveBeenCalledTimes(1);
+    expect(api.generateLocalTtsAudio).toHaveBeenCalledTimes(prefetched || short ? 1 : 2);
+    const calls = api.generateLocalTtsAudio.mock.calls;
+    if (!prefetched) expect(calls[0][0].length).toBeLessThanOrEqual(160);
+    expect([...(prefetched ? ['First safe sentence.'] : []), ...calls.map((call) => call[0])].join(' ')).toBe(expected);
+    expect(calls.every((call) => call[6] === (language !== 'en-US'))).toBe(true);
+    if (language === 'en-US') expect(api.prepareSamSpeech).not.toHaveBeenCalled();
+    else expect(api.prepareSamSpeech).toHaveBeenCalledWith(text, 'te-IN', 'student', 'Science', expect.any(AbortSignal));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Stop' }));
+    expect(calls.at(-1)[7].aborted).toBe(true);
+    await act(async () => finishRemainder(tts));
+    expect(players).toHaveLength(1);
+    expect(players[0].pause).toHaveBeenCalled();
+  } finally {
+    unmount();
+    jest.clearAllTimers();
+    jest.useRealTimers();
+    window.Audio = oldAudio;
+    window.AudioContext = oldContext;
+    URL.createObjectURL = createUrl;
+    URL.revokeObjectURL = revokeUrl;
+    Element.prototype.scrollIntoView = scroll;
+    localStorage.removeItem(key);
   }
 });
 

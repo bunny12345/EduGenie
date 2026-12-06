@@ -1,9 +1,14 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:dio/dio.dart';
 
 import '../models/chat_message.dart';
 import '../models/curriculum_lesson.dart';
 import '../models/interactive_learning.dart';
 import 'api_client.dart';
+import '../utils/performance_diagnostics.dart';
 
 /// AI Tutor chat + curriculum lessons — mirrors `sendChat`, `getChatHistory`
 /// and `listCurriculumLessons` in `web/src/api.js`. Same conversationId
@@ -12,6 +17,11 @@ class ChatApiService {
   final ApiClient _client;
 
   ChatApiService(this._client);
+
+  void _checkCancelled(CancelToken? token) {
+    final error = token?.cancelError;
+    if (error != null) throw error;
+  }
 
   String _errorMessage(DioException e) {
     final data = e.response?.data;
@@ -60,9 +70,17 @@ class ChatApiService {
     List<String> imageDataUrls = const [],
     List<String> imageNames = const [],
     CancelToken? cancelToken,
+    void Function(String)? onDelta,
+    bool prepareVoice = false,
+    void Function(Map<String, dynamic>)? onReply,
   }) async {
+    Response<dynamic>? streamResponse;
+    var outcome = PerformanceOutcome.error;
     try {
-      final res = await _client.dio.post('/chat', cancelToken: cancelToken, data: {
+      final res = await _client.dio.post(onDelta == null ? '/chat' : '/chat/stream',
+          cancelToken: cancelToken,
+          options: onDelta == null ? null : Options(responseType: ResponseType.stream, headers: {'Accept': 'application/x-ndjson'}),
+          data: {
         'studentId': studentId,
         'message': message,
         'personality': 'Friendly',
@@ -71,11 +89,17 @@ class ChatApiService {
         'lessonId': lessonId,
         'lessonTitle': lessonTitle,
         'lessonSubject': lessonSubject,
+        if (onDelta != null && prepareVoice) 'prepareVoice': true,
         if (imageDataUrls.isNotEmpty) 'imageDataUrl': imageDataUrls.first,
         if (imageDataUrls.isNotEmpty) 'imageDataUrls': imageDataUrls,
         if (imageNames.isNotEmpty) 'imageNames': imageNames,
       });
-      final body = res.data;
+      streamResponse = onDelta == null ? null : res;
+      final body = onDelta != null && res.data is ResponseBody
+          ? await _readChatStream(res.data as ResponseBody, onDelta, cancelToken,
+              prepareVoice: prepareVoice, onReply: onReply)
+          : res.data;
+      _checkCancelled(cancelToken);
       if (body is! Map) {
         throw Exception('The AI service returned an unexpected response. Please try again.');
       }
@@ -83,11 +107,80 @@ class ChatApiService {
       if (data['success'] == false || data['reply'] == null) {
         throw Exception(data['error']?.toString() ?? data['message']?.toString() ?? 'Chat request failed');
       }
+      outcome = PerformanceOutcome.success;
       return data;
     } on DioException catch (e) {
+      final response = e.response;
+      if (onDelta != null && response?.data is ResponseBody) streamResponse = response;
+      _checkCancelled(cancelToken);
       if (CancelToken.isCancel(e)) rethrow;
+      if (onDelta != null && response?.data is ResponseBody) {
+        final data = await _readChatStream(response!.data as ResponseBody, (_) {}, cancelToken);
+        throw Exception(data['error']?.toString() ?? data['message']?.toString() ?? _errorMessage(e));
+      }
       throw Exception(_errorMessage(e));
+    } on FormatException {
+      _checkCancelled(cancelToken);
+      if (onDelta == null) rethrow;
+      throw Exception('The AI service returned an invalid response stream. Please retry.');
+    } catch (_) {
+      _checkCancelled(cancelToken);
+      rethrow;
+    } finally {
+      if (streamResponse != null) {
+        _client.finishStreamingResponse(streamResponse, cancelToken?.isCancelled == true ? PerformanceOutcome.cancelled : outcome);
+      }
     }
+  }
+
+  Future<Map<String, dynamic>> _readChatStream(
+    ResponseBody body, void Function(String) onDelta, CancelToken? cancelToken, {
+    bool prepareVoice = false,
+    void Function(Map<String, dynamic>)? onReply,
+  }) async {
+    if (!(body.headers['content-type']?.join(',') ?? '').contains('application/x-ndjson')) {
+      final text = await utf8.decoder.bind(body.stream).join();
+      if (!(body.headers['content-type']?.join(',') ?? '').contains('application/json')) {
+        throw Exception('AI streaming is unavailable. Please check the backend deployment.');
+      }
+      dynamic data;
+      try { data = jsonDecode(text); }
+      on FormatException { throw Exception('The AI service returned an invalid response stream. Please retry.'); }
+      if (data is! Map) throw Exception('The AI service returned an unexpected response. Please retry.');
+      return Map<String, dynamic>.from(data);
+    }
+    var replyReceived = false;
+    Map<String, dynamic> readResult(dynamic value) {
+      if (value is! Map) throw Exception('The AI service returned an invalid response stream. Please retry.');
+      final result = Map<String, dynamic>.from(value);
+      if (result['success'] != true || result['reply'] is! String || (result['reply'] as String).trim().isEmpty) {
+        throw Exception('The AI service returned an invalid response stream. Please retry.');
+      }
+      return result;
+    }
+    await for (final line in utf8.decoder.bind(body.stream).transform(const LineSplitter())) {
+      _checkCancelled(cancelToken);
+      if (line.trim().isEmpty) continue;
+      if (line.length > (prepareVoice ? 512 : 64) * 1024) throw Exception('The AI response stream is too large. Please retry.');
+      dynamic event;
+      try { event = jsonDecode(line); }
+      on FormatException { throw Exception('The AI service returned an invalid response stream. Please retry.'); }
+      if (event is! Map) throw Exception('The AI service returned an invalid response stream. Please retry.');
+      if (event['type'] == 'error') throw Exception(event['error']?.toString() ?? 'Sam could not finish the reply. Please retry.');
+      if (event['type'] == 'delta' && event['text'] is String && !replyReceived) {
+        onDelta(event['text'] as String);
+      } else if (event['type'] == 'reply' && prepareVoice && !replyReceived) {
+        final result = readResult(event['result']);
+        replyReceived = true;
+        onReply?.call(result);
+      } else if (event['type'] == 'done' && event['result'] is Map) {
+        return readResult(event['result']);
+      } else {
+        throw Exception('The AI service returned an invalid response stream. Please retry.');
+      }
+    }
+    _checkCancelled(cancelToken);
+    throw Exception("Sam's reply was interrupted. Please retry.");
   }
 
   /// Home-page "Quick Sam" bubble — mirrors `sendQuickSamChat` in
@@ -131,11 +224,12 @@ class ChatApiService {
     }
   }
 
-  Future<Map<String, dynamic>> _post(String path, Map<String, dynamic> body) async {
+  Future<Map<String, dynamic>> _post(String path, Map<String, dynamic> body, {CancelToken? cancelToken}) async {
     try {
-      final res = await _client.dio.post(path, data: body);
+      final res = await _client.dio.post(path, data: body, cancelToken: cancelToken);
       return Map<String, dynamic>.from(res.data as Map);
     } on DioException catch (e) {
+      if (CancelToken.isCancel(e)) rethrow;
       throw Exception(_errorMessage(e));
     }
   }
@@ -201,17 +295,17 @@ class ChatApiService {
   }
 
   /// Returns a verified, originally phrased spoken explanation of the approved text.
-  Future<Map<String, dynamic>> prepareSamSpeech(String text, String studentId, {required String targetLanguage, String subject = ''}) {
+  Future<Map<String, dynamic>> prepareSamSpeech(String text, String studentId, {required String targetLanguage, String subject = '', CancelToken? cancelToken}) {
     return _post('/chat/speech-script', {
       'text': text,
       'studentId': studentId,
       'targetLanguage': targetLanguage,
       'subject': subject,
-    });
+    }, cancelToken: cancelToken);
   }
 
   /// Returns `{audioBase64, mimeType}` for local server-generated TTS.
-  Future<Map<String, dynamic>> generateLocalTtsAudio(String text, String studentId, {String targetLanguage = 'en-US', String? voice, double speed = 1, String? format, String subject = '', bool speechPrepared = false}) {
+  Future<Map<String, dynamic>> generateLocalTtsAudio(String text, String studentId, {String targetLanguage = 'en-US', String? voice, double speed = 1, String? format, String subject = '', bool speechPrepared = false, CancelToken? cancelToken}) {
     return _post('/chat/tts-audio', {
       'text': text,
       'targetLanguage': targetLanguage,
@@ -221,7 +315,42 @@ class ChatApiService {
       'format': ?format,
       'subject': subject,
       'speechPrepared': speechPrepared,
-    });
+    }, cancelToken: cancelToken);
+  }
+
+  /// Same request as [generateLocalTtsAudio], but resolves with the raw MP3
+  /// bytes as soon as the backend starts sending them.
+  Future<Stream<Uint8List>> openTtsStream(String text, String studentId, {String targetLanguage = 'en-US', String? voice, double speed = 1, String subject = '', bool speechPrepared = false, CancelToken? cancelToken}) async {
+    final Response<ResponseBody> res;
+    try {
+      res = await _client.dio.post<ResponseBody>('/chat/tts-stream',
+        cancelToken: cancelToken,
+        options: Options(responseType: ResponseType.stream, headers: {'Accept': 'audio/mpeg'}),
+        data: {
+          'text': text,
+          'targetLanguage': targetLanguage,
+          'studentId': studentId,
+          'voice': voice,
+          'speed': speed,
+          'subject': subject,
+          'speechPrepared': speechPrepared,
+        });
+    } on DioException catch (error) {
+      final response = error.response;
+      if (response?.data is ResponseBody) {
+        _client.finishStreamingResponse(response!, CancelToken.isCancel(error) ? PerformanceOutcome.cancelled : PerformanceOutcome.error);
+        unawaited((response.data as ResponseBody).stream.drain<void>().catchError((_) {}));
+      }
+      rethrow;
+    }
+    final body = res.data;
+    final type = res.headers.value(Headers.contentTypeHeader) ?? '';
+    _client.finishStreamingResponse(res, body != null && type.startsWith('audio/') ? PerformanceOutcome.success : PerformanceOutcome.error);
+    if (body == null || !type.startsWith('audio/')) {
+      unawaited(body?.stream.drain<void>().catchError((_) {}));
+      throw StateError('Sam’s streamed voice is unavailable');
+    }
+    return body.stream;
   }
 
   /// Returns `{success, text}` — transcribed speech from a recorded clip.

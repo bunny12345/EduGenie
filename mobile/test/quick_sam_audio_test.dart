@@ -76,7 +76,7 @@ class _Chat extends ChatApiService {
     return {'reply': reply, 'speechLanguage': language, 'speechSubject': subject};
   }
   @override
-  Future<Map<String, dynamic>> prepareSamSpeech(String text, String studentId, {required String targetLanguage, String subject = ''}) async {
+  Future<Map<String, dynamic>> prepareSamSpeech(String text, String studentId, {required String targetLanguage, String subject = '', CancelToken? cancelToken}) async {
     scriptRequests.add((text: text, language: targetLanguage, subject: subject));
     if (scriptFailure != null) throw StateError(scriptFailure!);
     return pendingScript != null ? pendingScript!.future : {'speechText': speechText};
@@ -91,6 +91,7 @@ class _Chat extends ChatApiService {
     String? format,
     String subject = '',
     bool speechPrepared = false,
+    CancelToken? cancelToken,
   }) {
     expect(speed, 1);
     voiceLanguages.add(targetLanguage);
@@ -169,9 +170,12 @@ void main() {
     final text = 'A quick introduction. ${List.filled(100, 'More explanation').join(' ')}';
     final chunks = splitSamSpeech(text);
     expect(chunks.first, 'A quick introduction.');
-    expect(chunks.first.length, lessThanOrEqualTo(240));
+    expect(chunks.first.length, lessThanOrEqualTo(160));
     expect(chunks.skip(1).every((chunk) => chunk.length <= 600), isTrue);
     expect(chunks.join(' '), text);
+    final longOpening = '${List.filled(12, 'A long opening without punctuation').join(' ')}. Next step.';
+    expect(splitSamSpeech(longOpening).first.length, lessThanOrEqualTo(160));
+    expect(splitSamSpeech(longOpening).join(' '), longOpening);
   });
 
   test('selected homework stays on every follow-up and is forgotten when Sam closes', () async {

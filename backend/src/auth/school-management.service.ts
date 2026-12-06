@@ -656,22 +656,27 @@ export class SchoolManagementService {
       }
     }
 
-    if ((this.db.client as any)?.isMock) {
-      await this.deleteInMock(schoolId, studentIds, teacherIds, testIds, examIds);
-    } else {
-      const result: any = await this.db.client.rpc('owner_delete_school', {
-        p_school_id: schoolId,
-        p_confirmation: confirmation,
-        p_student_ids: studentIds,
-        p_teacher_ids: teacherIds
-      });
-      if (result?.error) {
-        if (/not found|schema cache|function/i.test(String(result.error.message || ''))) {
-          throw new ServiceUnavailableException('The permanent school-delete function is not deployed. No data was deleted.');
+    this.chat.invalidateCurriculumCache();
+    try {
+      if ((this.db.client as any)?.isMock) {
+        await this.deleteInMock(schoolId, studentIds, teacherIds, testIds, examIds);
+      } else {
+        const result: any = await this.db.client.rpc('owner_delete_school', {
+          p_school_id: schoolId,
+          p_confirmation: confirmation,
+          p_student_ids: studentIds,
+          p_teacher_ids: teacherIds
+        });
+        if (result?.error) {
+          if (/not found|schema cache|function/i.test(String(result.error.message || ''))) {
+            throw new ServiceUnavailableException('The permanent school-delete function is not deployed. No data was deleted.');
+          }
+          throw new ServiceUnavailableException(`School deletion could not be completed: ${result.error.message || 'unknown database error'}`);
         }
-        throw new ServiceUnavailableException(`School deletion could not be completed: ${result.error.message || 'unknown database error'}`);
+        if (!result?.data) throw new ServiceUnavailableException('The database did not confirm the school deletion.');
       }
-      if (!result?.data) throw new ServiceUnavailableException('The database did not confirm the school deletion.');
+    } finally {
+      this.chat.invalidateCurriculumCache();
     }
 
     const verify: any = await this.db.client.from('schools').select('id').eq('id', schoolId).limit(1);

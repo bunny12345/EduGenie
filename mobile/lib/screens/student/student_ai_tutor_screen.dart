@@ -110,6 +110,13 @@ class _StudentAiTutorScreenState extends ConsumerState<StudentAiTutorScreen> {
       final historyJustLoaded = previous?.loadingHistory == true && !next.loadingHistory;
       final sendingChanged = previous?.sending != next.sending;
       if (historyJustLoaded || sendingChanged) _scrollToBottom();
+      if (next.sending && previous?.streamingReply != next.streamingReply) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (_scrollCtrl.hasClients && _scrollCtrl.position.extentAfter < 150) {
+            _scrollCtrl.jumpTo(_scrollCtrl.position.maxScrollExtent);
+          }
+        });
+      }
     });
     final tutorState = ref.watch(tutorProvider);
 
@@ -411,9 +418,12 @@ class _ChatArea extends StatelessWidget {
       child: ListView.builder(
         controller: scrollCtrl,
         padding: const EdgeInsets.fromLTRB(14, 14, 14, 100),
-        itemCount: tutorState.messages.length + (tutorState.sending ? 1 : 0),
+        itemCount: tutorState.messages.length + (tutorState.sending && tutorState.approvedReply.isEmpty ? 1 : 0),
         itemBuilder: (context, i) {
-          if (i >= tutorState.messages.length) return const _TypingBubble();
+          if (i >= tutorState.messages.length) {
+            return tutorState.streamingReply.isEmpty ? const _TypingBubble()
+                : _MessageBubble(message: ChatMessage.ai(tutorState.streamingReply), speed: speed, streaming: true);
+          }
           return _MessageBubble(message: tutorState.messages[i], speed: speed);
         },
       ),
@@ -453,7 +463,9 @@ class _MessageBubble extends ConsumerWidget {
   final ChatMessage message;
   final double speed;
 
-  const _MessageBubble({required this.message, required this.speed});
+  final bool streaming;
+
+  const _MessageBubble({required this.message, required this.speed, this.streaming = false});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -513,7 +525,7 @@ class _MessageBubble extends ConsumerWidget {
             // Rendered inside the same bubble (matches web's `.eg-ai-msg-actions`
             // sitting inside `.ai-msg`) instead of as a separate row below it —
             // saves vertical space in the chat so more messages fit on screen.
-            if (!isUser)
+            if (!isUser && !streaming)
               Padding(
                 padding: const EdgeInsets.only(top: 10),
                 child: Align(
@@ -1443,7 +1455,7 @@ class _SamLiveOverlay extends ConsumerWidget {
               ConstrainedBox(
                 constraints: BoxConstraints(maxHeight: constraints.maxHeight * 0.6),
                 child: SingleChildScrollView(
-                  child: _TalkToSamPanel(talkState: talkState, tutorSending: tutorState.sending, fallbackCaption: lastAi?.text ?? ''),
+                  child: _TalkToSamPanel(talkState: talkState, tutorSending: tutorState.sending, fallbackCaption: tutorState.sending ? (tutorState.approvedReply.isNotEmpty ? tutorState.approvedReply : tutorState.streamingReply) : lastAi?.text ?? ''),
                 ),
               ),
             ],
@@ -1586,7 +1598,8 @@ class _TalkToSamPanelState extends ConsumerState<_TalkToSamPanel> {
         : talkState.voicePlaying
             ? const Color(0xFF96FFBE)
             : Colors.white70;
-    final caption = talkState.caption.isNotEmpty ? talkState.caption : widget.fallbackCaption;
+    final caption = widget.tutorSending ? widget.fallbackCaption
+        : talkState.caption.isNotEmpty ? talkState.caption : widget.fallbackCaption;
 
     return Container(
       padding: const EdgeInsets.all(12),

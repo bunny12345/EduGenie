@@ -4,6 +4,50 @@ import { BadRequestException } from '@nestjs/common';
 import { SAM_LANGUAGES, spokenLanguage, speechLanguageName, teachingRequest, writtenTutorHistory, writtenTutorRequest } from './sam-languages';
 import { ChatService } from './chat.service';
 import { ChatController } from './chat.controller';
+import { EventEmitter } from 'node:events';
+
+test('closing Sam aborts speech preparation and audio requests without returning late audio', async () => {
+  for (const method of ['speechScript', 'localTtsAudio'] as const) {
+    const controller: ChatController = Object.create(ChatController.prototype);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let started!: () => void;
+    const ready = new Promise<void>((resolve) => { started = resolve; });
+    let signal: AbortSignal | undefined;
+    const generate = async (...args: unknown[]) => {
+      const candidate = args[args.length - 1];
+      assert(candidate instanceof AbortSignal);
+      signal = candidate;
+      started();
+      await held;
+      return method === 'speechScript' ? 'A late script' : { audioBase64: 'late' };
+    };
+    Reflect.set(controller, 'chatService', { prepareSpokenExplanation: generate, generateLocalTtsAudio: generate });
+    const response = Object.assign(new EventEmitter(), { writableEnded: false });
+    const request = controller[method]({ user: { sub: 'student', role: 'student' }, res: response },
+      { studentId: 'student', text: 'Approved concept', targetLanguage: 'te-IN' });
+    await ready;
+    response.emit('close');
+    assert.equal(signal?.aborted, true);
+    release();
+    assert.equal(await request, undefined);
+    assert.equal(response.listenerCount('close'), 0);
+  }
+});
+
+test('cancelled regional speech cannot continue to verification', async () => {
+  const service: ChatService = Object.create(ChatService.prototype);
+  const abort = new AbortController();
+  let calls = 0;
+  Reflect.set(service, 'llm', { query: async (_messages: unknown, options: { signal?: AbortSignal }) => {
+    calls++;
+    assert.equal(options.signal, abort.signal);
+    abort.abort();
+    return 'A draft which must not be spoken';
+  } });
+  await assert.rejects(service.prepareSpokenExplanation('Approved hint', 'te-IN', 'Science', abort.signal), { name: 'AbortError' });
+  assert.equal(calls, 1);
+});
 
 test('requested Indian voice language persists through follow-ups and can switch back to English', () => {
   const history = [{ role: 'user', content: 'Please explain in Telugu' }];

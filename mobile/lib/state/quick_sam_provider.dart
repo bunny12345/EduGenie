@@ -7,12 +7,12 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:record/record.dart';
+import '../services/sam_voice_stream.dart';
 
 import '../utils/tutor_text.dart';
 import '../utils/voice_envelope.dart';
 import '../utils/wav_encoder.dart';
 import '../utils/sam_speech_chunks.dart';
-import '../utils/sam_audio_source.dart';
 import 'session_provider.dart';
 import 'tutor_providers.dart';
 
@@ -95,6 +95,7 @@ class QuickSamNotifier extends Notifier<QuickSamState> {
   final List<int> _pcmBuffer = [];
   Timer? _recordingCap;
   CancelToken? _cancel;
+  CancelToken? _speechCancel;
   // Bumped on every close so late replies/audio from a closed session are dropped.
   int _session = 0;
   int _speechRevision = 0;
@@ -134,6 +135,7 @@ class QuickSamNotifier extends Notifier<QuickSamState> {
     ref.onDispose(() {
       _session++;
       _speechRevision++;
+      _speechCancel?.cancel();
       if (!(_audioDone?.isCompleted ?? true)) _audioDone!.complete();
       stateSub.cancel();
       positionSub.cancel();
@@ -263,22 +265,20 @@ class QuickSamNotifier extends Notifier<QuickSamState> {
     var speech = tutorSpeechText(text);
     if (speech.isEmpty || state.muted || _studentId.isEmpty) return;
     final revision = _speechRevision;
+    final cancel = CancelToken();
+    _speechCancel = cancel;
     bool valid() => session == _session && revision == _speechRevision && !state.muted;
     final service = ref.read(chatApiServiceProvider);
     final studentId = _studentId;
     final speechPrepared = language != 'en-US';
     state = state.copyWith(speechActive: true);
-    Future<({Map<String, dynamic>? tts, Object? error})> prepare(String chunk) async {
-      try {
-        return (tts: await service.generateLocalTtsAudio(chunk, studentId, targetLanguage: language, voice: 'shimmer', speed: 1, format: 'wav', subject: subject, speechPrepared: speechPrepared), error: null);
-      } catch (error) {
-        return (tts: null, error: error);
-      }
-    }
+    final streaming = ref.read(samVoiceStreamServerProvider);
+    Future<SamVoice> prepare(String chunk) => prepareSamVoice(service, streaming, chunk, studentId,
+      targetLanguage: language, speed: 1, subject: subject, speechPrepared: speechPrepared, cancel: cancel);
 
     try {
       if (speechPrepared) {
-        final result = await service.prepareSamSpeech(speech, studentId, targetLanguage: language, subject: subject);
+        final result = await service.prepareSamSpeech(speech, studentId, targetLanguage: language, subject: subject, cancelToken: cancel);
         if (!valid()) return;
         speech = (result['speechText'] as String? ?? '').trim();
         if (speech.isEmpty) throw StateError('Sam returned an empty spoken explanation');
@@ -290,26 +290,31 @@ class QuickSamNotifier extends Notifier<QuickSamState> {
         if (!valid()) return;
         if (result.error != null) throw result.error!;
         if (i + 1 < chunks.length) pending = prepare(chunks[i + 1]);
-        final tts = result.tts!;
-        final source = samAudioSource(tts);
-        _envelope = source.mimeType == 'audio/wav' ? VoiceEnvelope.fromWav(source.bytes) : null;
+        _envelope = null;
         _anchorPosition = Duration.zero;
         _anchorClock.reset();
         final done = Completer<void>();
         _audioDone = done;
-        await _player.setSource(source);
+        final source = await setSamVoiceSource(_player, streaming, result);
         if (!valid()) return;
+        // Streamed MP3 has no waveform to analyse; the avatar uses procedural lip-sync.
+        _envelope = source is BytesSource && source.mimeType == 'audio/wav' ? VoiceEnvelope.fromWav(source.bytes) : null;
         await _player.setPlaybackRate(state.speechRate.toDouble());
         if (!valid()) return;
         await _player.resume();
         await done.future;
         if (!valid()) return;
+        final streamFailure = result.clip?.failure;
+        if (streamFailure != null) throw streamFailure;
         state = state.copyWith(voicePlaying: false);
       }
     } catch (error, stack) {
+      if (!valid()) return;
       debugPrint('Quick Sam voice failed: $error\n$stack');
       if (valid()) state = state.copyWith(voicePlaying: false, error: 'Sam’s voice is unavailable. You can still read the reply.');
     } finally {
+      cancel.cancel();
+      if (identical(_speechCancel, cancel)) _speechCancel = null;
       if (valid()) {
         _audioDone = null;
         state = state.copyWith(speechActive: false);
@@ -335,6 +340,8 @@ class QuickSamNotifier extends Notifier<QuickSamState> {
 
   Future<void> _stopAudio() async {
     _speechRevision++;
+    _speechCancel?.cancel();
+    _speechCancel = null;
     if (!(_audioDone?.isCompleted ?? true)) _audioDone!.complete();
     _audioDone = null;
     _envelope = null;

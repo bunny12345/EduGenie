@@ -4,6 +4,11 @@ import { randomUUID } from 'crypto';
 import { performance } from 'perf_hooks';
 import { EventEmitter } from 'events';
 import { createServer } from 'http';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { PassThrough, Readable } from 'stream';
+import { Response as NodeFetchResponse } from 'node-fetch';
 import { ChatService } from './chat.service';
 import { ChatController } from './chat.controller';
 import { LlmService } from '../llm/llm.service';
@@ -15,6 +20,16 @@ import { LocalFeedService } from '../shared/local-feed.service';
 import { SchoolworkStatusService } from './schoolwork-status.service';
 import { LearningScoreService } from '../progress/learning-score.service';
 import { SAM_LANGUAGES } from './sam-languages';
+import { RequestPerformance, RequestPerformanceInterceptor } from '../shared/request-performance';
+import { CurriculumMaterialCache } from '../shared/curriculum-material-cache';
+import { CurriculumService } from '../curriculum/curriculum.service';
+import { FlashcardsService } from '../games/flashcards.service';
+import { QuizRushService } from '../games/quiz-rush.service';
+import { SchoolManagementService } from '../auth/school-management.service';
+import { Module } from '@nestjs/common';
+import { NestFactory } from '@nestjs/core';
+import { AuthGuard } from '../auth/auth.guard';
+import { ExamControlService } from '../exams/exam-control.service';
 
 type Row = Record<string, unknown>;
 
@@ -24,7 +39,7 @@ function deferred() {
   return { promise, resolve };
 }
 
-function fixture(options: { teacher?: boolean; holdEmbedding?: boolean; holdPersistence?: boolean; failHistory?: boolean; failChunks?: boolean; latencyMs?: number; unsafeReply?: boolean; invalidReview?: boolean; reviewOnceInvalid?: boolean; outOfScopeReply?: boolean; reply?: string } = {}) {
+function fixture(options: { teacher?: boolean; holdEmbedding?: boolean; holdPersistence?: boolean; failHistory?: boolean; failChunks?: boolean; failSourceResult?: string; latencyMs?: number; curriculumLatencyMs?: number; unsafeReply?: boolean; invalidReview?: boolean; reviewOnceInvalid?: boolean; outOfScopeReply?: boolean; reply?: string; materials?: CurriculumMaterialCache } = {}) {
   const studentId = randomUUID();
   const conversationId = `conv-${studentId}:subject-science:lesson-lesson`;
   const embedding = deferred();
@@ -34,6 +49,7 @@ function fixture(options: { teacher?: boolean; holdEmbedding?: boolean; holdPers
   if (!options.holdEmbedding) embedding.resolve();
   if (!options.holdPersistence) persistence.resolve();
   const reads: string[] = [];
+  const materialReads: string[] = [];
   const filters: Array<{ table: string; key: string; value: unknown }> = [];
   const writes: Array<{ table: string; rows: Row[] }> = [];
   const prompts: Array<Array<{ role: string; content: string }>> = [];
@@ -42,14 +58,15 @@ function fixture(options: { teacher?: boolean; holdEmbedding?: boolean; holdPers
   const tables: Record<string, Row[]> = {
     students: [{ id: studentId, name: 'Learner', class_name: 'Class 8' }],
     lessons: [{ id: 'lesson', title: 'Plants', subject: 'Science', teacher_id: studentId }],
-    lesson_class_visibility: [{ lesson_id: 'lesson' }],
+    lesson_class_visibility: [{ lesson_id: 'lesson', class_name: 'Class 8', is_visible: true }],
+    teachers: [],
     lesson_chunks: [
       { id: 'c1', lesson_id: 'lesson', document_id: 'textbook', chunk_text: 'Leaves use sunlight to make food.', embedding: [1, 0] },
       { id: 'c2', lesson_id: 'lesson', document_id: 'revision', chunk_text: 'Important question: Why do plants need sunlight?', embedding: [1, 0] },
     ],
     lesson_documents: [
-      { id: 'textbook', file_name: 'Lesson.pdf' },
-      { id: 'revision', file_name: 'Important questions.pdf' },
+      { id: 'textbook', lesson_id: 'lesson', file_name: 'Lesson.pdf' },
+      { id: 'revision', lesson_id: 'lesson', file_name: 'Important questions.pdf' },
     ],
     memories: [{ key: 'preference', value: 'Use garden examples', embedding: [1, 0] }],
     messages: [
@@ -67,6 +84,8 @@ function fixture(options: { teacher?: boolean; holdEmbedding?: boolean; holdPers
   db.client = {
     from(table: string) {
       let additions: Row[] | undefined;
+      let changes: Row | undefined;
+      let deleting = false;
       const equals: Array<[string, unknown]> = [];
       const query = {
         select() { return query; },
@@ -75,22 +94,42 @@ function fixture(options: { teacher?: boolean; holdEmbedding?: boolean; holdPers
         range() { return query; },
         order() { return query; },
         limit() { return query; },
-        insert(rows: Row[]) { additions = rows; return query; },
-        then(resolve: (result: { data: Row[]; error: null }) => void, reject: (error: Error) => void) {
+        insert(rows: Row | Row[]) {
+          additions = Array.isArray(rows) ? rows : [rows];
+          if (['lessons', 'lesson_documents'].includes(table)) {
+            additions = additions.map((row) => ({ id: randomUUID(), ...row }));
+          }
+          return query;
+        },
+        update(row: Row) { changes = row; return query; },
+        delete() { deleting = true; return query; },
+        then(resolve: (result: { data: Row[]; error: { message: string } | null }) => void, reject: (error: Error) => void) {
           reads.push(table);
+          if (!additions && !changes && !deleting && ['lesson_chunks', 'lesson_documents'].includes(table)) materialReads.push(table);
           const finish = () => {
             if (options.failHistory && table === 'messages' && !additions) {
               reject(new Error('simulated history outage'));
             } else if (options.failChunks && table === 'lesson_chunks') {
               reject(new Error('simulated lesson chunks outage'));
+            } else if (options.failSourceResult === table) {
+              resolve({ data: [], error: { message: 'simulated source query error' } });
             } else {
               if (additions) writes.push({ table, rows: additions });
+              const matches = (row: Row) => equals.every(([key, value]) => row[key] === value);
+              if (changes) (tables[table] || []).filter(matches).forEach((row) => Object.assign(row, changes));
+              if (deleting) tables[table] = (tables[table] || []).filter((row) => !matches(row));
+              if (additions && ['lessons', 'lesson_documents', 'lesson_chunks', 'lesson_class_visibility'].includes(table)) {
+                tables[table] = [...(tables[table] || []), ...additions];
+              }
               const rows = additions || tables[table] || [];
-              resolve({ data: options.teacher && table === 'lessons'
-                ? rows.filter((row) => equals.every(([key, value]) => row[key] === value)) : rows, error: null });
+              resolve({ data: (options.teacher && table === 'lessons') ||
+                  ['lesson_class_visibility', 'lesson_documents', 'teachers'].includes(table)
+                ? rows.filter(matches) : rows, error: null });
             }
           };
-          if (options.latencyMs) setTimeout(finish, options.latencyMs);
+          const latency = ['lesson_chunks', 'lesson_documents'].includes(table)
+            ? options.curriculumLatencyMs ?? options.latencyMs : options.latencyMs;
+          if (latency) setTimeout(finish, latency);
           else setImmediate(finish);
         },
       };
@@ -139,7 +178,8 @@ function fixture(options: { teacher?: boolean; holdEmbedding?: boolean; holdPers
     trend: [{ score: 580 }, { score: 612 }, { score: null, future: true }],
     subjects: [{ name: 'Science', score: 55, status: 'needs-focus' }],
   });
-  const chat = new ChatService(llm, db, embeddings, auth, orchard, feed, new SchoolworkStatusService(db, feed, auth, learning));
+  const materials = options.materials || new CurriculumMaterialCache();
+  const chat = new ChatService(llm, db, embeddings, auth, orchard, feed, new SchoolworkStatusService(db, feed, auth, learning), materials);
   const snapshots: unknown[][] = [];
   let teacherSnapshot: Array<{ role: 'user' | 'assistant'; content: string; ts: string }> = [];
   Object.defineProperties(chat, {
@@ -156,9 +196,584 @@ function fixture(options: { teacher?: boolean; holdEmbedding?: boolean; holdPers
   });
   return {
     chat, llm, studentId, conversationId, embedding, embeddingStarted, persistence, backgroundDone, reads, filters, writes,
-    prompts, requestOptions, tables, snapshots, embeddingTexts, feed, auth, growth: () => growth,
+    prompts, requestOptions, tables, snapshots, embeddingTexts, feed, auth, db, embeddings, materials, materialReads, growth: () => growth,
   };
 }
+
+function curriculumFixture(f: ReturnType<typeof fixture>) {
+  f.tables.teachers = [{ id: f.studentId, school_id: f.studentId }];
+  const flashcards: FlashcardsService = Object.create(FlashcardsService.prototype);
+  const quiz: QuizRushService = Object.create(QuizRushService.prototype);
+  flashcards.generateForLesson = async () => ({ success: true });
+  quiz.generateForLesson = async () => ({ success: true });
+  return new CurriculumService(f.db, f.embeddings, flashcards, quiz, f.llm, f.materials);
+}
+
+test('only reviewed or unlocked homework can reach a streaming client', async () => {
+  for (const locked of [false, true]) {
+    const f = fixture({ unsafeReply: locked });
+    if (!locked) f.tables.homework = [];
+    const query = f.llm.query.bind(f.llm);
+    const deltas: string[] = [];
+    f.llm.query = async (messages, opts) => {
+      const reply = await query(messages, opts);
+      if (opts?.onDelta) await opts.onDelta(reply);
+      return reply;
+    };
+    const response = await f.chat.handleMessage(f.studentId, 'Explain sunlight', {
+      lessonId: 'lesson', onDelta: async (text) => { deltas.push(text); },
+    });
+    if (locked) {
+      assert.deepEqual(deltas, []);
+      assert(f.requestOptions.every((opts) => !opts?.onDelta));
+      assert.doesNotMatch(response.reply, /180|half a turn/);
+    } else {
+      assert.equal(deltas.length, 1);
+      assert.equal(f.prompts.length, 1);
+    }
+  }
+  const f = fixture({ invalidReview: true });
+  const deltas: string[] = [];
+  await assert.rejects(f.chat.handleMessage(f.studentId, 'Explain sunlight', {
+    lessonId: 'lesson', onDelta: async (text) => { deltas.push(text); },
+  }), /verify a safe homework hint/);
+  assert.deepEqual(deltas, []);
+  assert(!f.chat['getCacheHistory'](f.studentId, `conv-${f.studentId}`).some((turn) => turn.role === 'assistant'));
+});
+
+test('HTTP chat streams before completion, preserves final metadata, and cancels on disconnect', async () => {
+  for (const stop of [false, true]) {
+    const f = fixture();
+    f.tables.homework = [];
+    f.feed.logStudentActivity = () => null;
+    f.db.verifyJwt = async (token) => token === 'Bearer fixture-token' ? { role: 'student', sub: f.studentId } : null;
+    const finished = deferred();
+    let modelSignal: AbortSignal | undefined;
+    f.llm.query = async (_messages, opts) => {
+      modelSignal = opts?.signal;
+      await opts?.onDelta?.('Leaves use ');
+      await finished.promise;
+      opts?.signal?.throwIfAborted();
+      await opts?.onDelta?.('sunlight.');
+      return 'Leaves use sunlight.';
+    };
+    @Module({
+      controllers: [ChatController],
+      providers: [
+        { provide: ChatService, useValue: f.chat },
+        { provide: LocalFeedService, useValue: f.feed },
+        { provide: SupabaseService, useValue: f.db },
+        { provide: ExamControlService, useValue: { assertTutorAccess: async () => {} } },
+        AuthGuard,
+      ],
+    })
+    class StreamTestModule {}
+    const app = await NestFactory.create(StreamTestModule, { logger: false, abortOnError: false });
+    app.useGlobalInterceptors(new RequestPerformanceInterceptor());
+    const oldLogging = process.env.PERFORMANCE_LOGGING;
+    const oldInfo = console.info;
+    const logs: string[] = [];
+    process.env.PERFORMANCE_LOGGING = 'true';
+    console.info = (message) => { logs.push(String(message)); };
+    const abort = new AbortController();
+    try {
+      await app.listen(0, '127.0.0.1');
+      const url = await app.getUrl();
+      const forbidden = await fetch(`${url}/chat/stream`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer fixture-token' },
+        body: JSON.stringify({ studentId: 'another-student', message: 'Hi' }),
+      });
+      assert.equal(forbidden.status, 403);
+      assert(!forbidden.headers.get('content-type')?.includes('ndjson'));
+      const response = await fetch(`${url}/chat/stream`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer fixture-token' }, signal: abort.signal,
+        body: JSON.stringify({ studentId: f.studentId, message: 'Explain sunlight',
+          lessonId: 'lesson', conversationId: f.conversationId }),
+      });
+      assert.match(response.headers.get('content-type')!, /application\/x-ndjson/);
+      const reader = response.body!.getReader();
+      const first = new TextDecoder().decode((await reader.read()).value);
+      assert.match(first, /"type":"delta"/);
+      assert.doesNotMatch(first, /"type":"done"/);
+      assert.equal(f.snapshots.length, 0);
+      if (stop) {
+        abort.abort();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        assert.equal(modelSignal?.aborted, true);
+        finished.resolve();
+        assert(!f.chat['getCacheHistory'](f.studentId, f.conversationId).some((turn) => turn.role === 'assistant'));
+      } else {
+        finished.resolve();
+        let tail = '';
+        while (true) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          tail += new TextDecoder().decode(chunk.value);
+        }
+        const done = tail.trim().split('\n').map((line) => JSON.parse(line)).find((event) => event.type === 'done');
+        assert.equal(done.result.success, true);
+        assert.match(done.result.reply, /Leaves use sunlight/);
+        assert.equal(done.result.conversationId, f.conversationId);
+        assert.equal(done.result.speechLanguage, 'en-US');
+        assert(Array.isArray(done.result.followups));
+        assert.equal(f.chat['getCacheHistory'](f.studentId, f.conversationId).filter((turn) => turn.role === 'assistant').length, 1);
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+      const trace = logs.filter((line) => line.startsWith('{"event":"request_performance"')).map((line) => JSON.parse(line))
+        .reverse().find((record) => record.handler === 'ChatController.stream');
+      assert.equal(trace.outcome, stop ? 'cancelled' : 'success');
+      assert(!JSON.stringify(trace).includes(f.studentId));
+    } finally {
+      finished.resolve();
+      abort.abort();
+      await app.close();
+      console.info = oldInfo;
+      if (oldLogging === undefined) delete process.env.PERFORMANCE_LOGGING;
+      else process.env.PERFORMANCE_LOGGING = oldLogging;
+    }
+  }
+});
+
+test('Sam voice streams audio bytes before synthesis completes and cancels the provider on disconnect', async () => {
+  for (const scenario of ['complete', 'stop', 'unavailable'] as const) {
+    const f = fixture();
+    const activity: unknown[] = [];
+    f.feed.logStudentActivity = (...args) => { activity.push(args); return null; };
+    f.db.verifyJwt = async (token) => token === 'Bearer fixture-token' ? { role: 'student', sub: f.studentId } : null;
+    let providerSignal: AbortSignal | undefined;
+    const upstream = new PassThrough();
+    f.chat.streamLocalTtsAudio = async (text, language, voice, speed, subject, prepared, signal) => {
+      providerSignal = signal;
+      assert.deepEqual([text, language, voice, speed, subject, prepared], ['Leaves make food.', 'en-US', 'shimmer', 1.15, 'Science', false]);
+      if (scenario === 'unavailable') return null;
+      upstream.write(Buffer.from([1, 2, 3]));
+      signal?.addEventListener('abort', () => upstream.destroy(new Error('aborted')), { once: true });
+      return { mimeType: 'audio/mpeg', voice: 'shimmer', body: upstream };
+    };
+    @Module({
+      controllers: [ChatController],
+      providers: [
+        { provide: ChatService, useValue: f.chat },
+        { provide: LocalFeedService, useValue: f.feed },
+        { provide: SupabaseService, useValue: f.db },
+        { provide: ExamControlService, useValue: { assertTutorAccess: async () => {} } },
+        AuthGuard,
+      ],
+    })
+    class VoiceStreamTestModule {}
+    const app = await NestFactory.create(VoiceStreamTestModule, { logger: false, abortOnError: false });
+    const abort = new AbortController();
+    try {
+      await app.listen(0, '127.0.0.1');
+      const url = await app.getUrl();
+      const request = (studentId: string, signal?: AbortSignal) => fetch(`${url}/chat/tts-stream`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer fixture-token' }, signal,
+        body: JSON.stringify({ studentId, text: 'Leaves make food.', targetLanguage: 'en-US', voice: 'shimmer', speed: 1.15, subject: 'Science' }),
+      });
+      assert.equal((await request('another-student')).status, 403);
+      const response = await request(f.studentId, abort.signal);
+      if (scenario === 'unavailable') {
+        assert.equal(response.status, 502);
+        assert.equal(((await response.json()) as { success: boolean }).success, false);
+        assert.equal(activity.length, 0);
+        continue;
+      }
+      assert.equal(response.headers.get('content-type'), 'audio/mpeg');
+      const reader = response.body!.getReader();
+      assert.deepEqual([...(await reader.read()).value!], [1, 2, 3]);
+      assert.equal(activity.length, 1);
+      if (scenario === 'stop') {
+        abort.abort();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        assert.equal(providerSignal?.aborted, true);
+        continue;
+      }
+      upstream.end(Buffer.from([4]));
+      assert.deepEqual([...(await reader.read()).value!], [4]);
+      assert.equal((await reader.read()).done, true);
+      assert.equal(providerSignal?.aborted, false);
+    } finally {
+      abort.abort();
+      await app.close();
+    }
+  }
+});
+
+test('streamed and whole Sam voice share the same TTS request and only the stream skips buffering', async () => {
+  const f = fixture();
+  const oldKey = process.env.OPENAI_API_KEY;
+  const bodies: Record<string, unknown>[] = [];
+  process.env.OPENAI_API_KEY = 'fixture-key';
+  f.chat['requestOpenAiSpeech'] = async (_key: string, _signal: AbortSignal | undefined, body: Record<string, unknown>) => {
+    bodies.push(body);
+    return new NodeFetchResponse(Readable.from([Buffer.from([7]), Buffer.from([8])]), { status: 200 });
+  };
+  try {
+    const stream = await f.chat.streamLocalTtsAudio('Leaves make food.', 'en-US', 'shimmer', 1.15, 'Science', false);
+    const whole = await f.chat.generateLocalTtsAudio('Leaves make food.', 'en-US', 'shimmer', 1.15, 'mp3', 'Science', false);
+    assert.equal(stream!.mimeType, 'audio/mpeg');
+    const streamed: number[] = [];
+    for await (const chunk of stream!.body) streamed.push(...chunk);
+    assert.deepEqual(streamed, [7, 8]);
+    assert.equal(whole!.audioBase64, Buffer.from([7, 8]).toString('base64'));
+    assert.deepEqual(bodies[0], bodies[1]);
+    assert.equal(bodies[0].response_format, 'mp3');
+    assert.equal(bodies[0].input, 'Leaves make food.');
+  } finally {
+    if (oldKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = oldKey;
+  }
+});
+
+test('Home Sam streams only unlocked answers and withholds the out-of-scope marker', async () => {
+  for (const mode of ['unlocked', 'locked', 'out-of-scope']) {
+    const f = fixture({ unsafeReply: mode === 'locked', outOfScopeReply: mode === 'out-of-scope' });
+    if (mode !== 'locked') f.tables.homework = [];
+    const query = f.llm.query.bind(f.llm);
+    const drafts: string[] = [];
+    const deltas: string[] = [];
+    f.llm.query = async (messages, opts) => {
+      const reply = await query(messages, opts);
+      for (const character of reply) {
+        await opts?.onDraft?.(character);
+        await opts?.onDelta?.(character);
+      }
+      return reply;
+    };
+    const response = await f.chat.handleQuickMessage(f.studentId, 'Explain sunlight', {
+      onDelta: async (text) => { deltas.push(text); },
+      onDraft: (text) => { drafts.push(text); },
+    });
+    assert(drafts.length > 0);
+    if (mode === 'unlocked') {
+      assert.match(deltas.join(''), /Leaves use sunlight/);
+      assert.equal(f.prompts.length, 1);
+    } else {
+      assert.deepEqual(deltas, []);
+      assert.doesNotMatch(response.reply, /180|half a turn|OUT_OF_SCOPE/);
+    }
+    assert.equal(f.writes.length, 0);
+  }
+});
+
+test('Home and Tutor Sam prepare audio during generation without publishing drafts; Stop cancels both', async () => {
+  const cases = ['unlocked', 'long', 'locked', 'stop', 'rewritten'].flatMap((mode) =>
+    ['home', 'tutor'].map((portal) => ({ mode, portal })));
+  cases.push({ mode: 'short', portal: 'tutor' });
+  for (const { mode, portal } of cases) {
+    const f = fixture();
+    const unlocked = mode === 'unlocked' || mode === 'long' || mode === 'short';
+    if (unlocked) f.tables.homework = [];
+    f.feed.logStudentActivity = () => null;
+    f.db.verifyJwt = async (token) => token === 'Bearer fixture-token' ? { role: 'student', sub: f.studentId } : null;
+    const modelDone = deferred();
+    const modelStarted = deferred();
+    const voiceDone = deferred();
+    const voiceStarted = deferred();
+    const reviewStarted = deferred();
+    const reviewDone = deferred();
+    let modelSignal: AbortSignal | undefined;
+    let voiceSignal: AbortSignal | undefined;
+    let synthesisCalls = 0;
+    const opening = mode === 'rewritten' ? 'The final angle is 180 degrees.'
+      : mode === 'long' ? 'Leaves need sunlight '.repeat(7).trim() : 'Leaves use sunlight to make food.';
+    const prefix = mode === 'long' ? `${opening} photosynthesis ` : `${opening} `;
+    const firstDraft = portal === 'tutor' && mode !== 'short' ? `${prefix}${'Keep thinking about sunlight. '.repeat(7)}` : prefix;
+    const reply = `${firstDraft}${mode === 'long' ? 'Photosynthesis continues through the day. ' : ''}Why is sunlight important?`;
+    f.llm.query = async (messages, opts) => {
+      if (Array.isArray(messages) && messages[0].content.includes('HOMEWORK ANSWER-LEAK REVIEW')) {
+        reviewStarted.resolve();
+        await reviewDone.promise;
+        opts?.signal?.throwIfAborted();
+        return mode === 'rewritten' ? '{"homeworkIndex":0,"safe":false}' : '{"homeworkIndex":null,"safe":true}';
+      }
+      modelSignal = opts?.signal;
+      await opts?.onDraft?.(firstDraft);
+      await opts?.onDelta?.(firstDraft);
+      modelStarted.resolve();
+      await modelDone.promise;
+      opts?.signal?.throwIfAborted();
+      await opts?.onDraft?.(reply.slice(firstDraft.length));
+      await opts?.onDelta?.(reply.slice(firstDraft.length));
+      return reply;
+    };
+    f.chat.generateLocalTtsAudio = async (text, language, voice, speed, format, subject, prepared, signal) => {
+      synthesisCalls++;
+      voiceSignal = signal;
+      assert.deepEqual([text, language, voice, speed, format, subject, prepared], [opening, 'en-US', 'shimmer', portal === 'tutor' ? 1.15 : 1, 'mp3', 'Science', true]);
+      voiceStarted.resolve();
+      await voiceDone.promise;
+      signal?.throwIfAborted();
+      return { audioBase64: 'YXVkaW8=', mimeType: 'audio/mpeg', provider: 'fixture', voice: 'shimmer', text, targetLanguage: 'en-US' };
+    };
+    @Module({
+      controllers: [ChatController],
+      providers: [
+        { provide: ChatService, useValue: f.chat },
+        { provide: LocalFeedService, useValue: f.feed },
+        { provide: SupabaseService, useValue: f.db },
+        { provide: ExamControlService, useValue: { assertTutorAccess: async () => {} } },
+        AuthGuard,
+      ],
+    })
+    class QuickStreamTestModule {}
+    const app = await NestFactory.create(QuickStreamTestModule, { logger: false, abortOnError: false });
+    const abort = new AbortController();
+    try {
+      await app.listen(0, '127.0.0.1');
+      const url = await app.getUrl();
+      const route = portal === 'tutor' ? '/chat/stream' : '/chat/quick-stream';
+      const forbidden = await fetch(`${url}${route}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer fixture-token' },
+        body: JSON.stringify({ studentId: 'another-student', message: 'Hi', prepareVoice: true }),
+      });
+      assert.equal(forbidden.status, 403);
+      assert.equal(synthesisCalls, 0);
+      const response = await fetch(`${url}${route}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer fixture-token' }, signal: abort.signal,
+        body: JSON.stringify({ studentId: f.studentId, message: 'Explain sunlight', prepareVoice: true,
+          ...(portal === 'tutor' ? { lessonId: 'lesson', conversationId: f.conversationId } : {}) }),
+      });
+      if (mode === 'short') {
+        await modelStarted.promise;
+        assert.equal(synthesisCalls, 0);
+        modelDone.resolve();
+        const frames = (await response.text()).trim().split('\n').map((line) => JSON.parse(line));
+        assert.equal(frames.find((frame) => frame.type === 'done').result.voiceStart, undefined);
+        assert.equal(synthesisCalls, 0);
+        continue;
+      }
+      const reader = response.body!.getReader();
+      await voiceStarted.promise;
+      assert.equal(synthesisCalls, 1);
+      if (mode === 'stop') {
+        abort.abort();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        assert.equal(modelSignal?.aborted, true);
+        assert.equal(voiceSignal?.aborted, true);
+        continue;
+      }
+      let received = '';
+      let bytesArrived = false;
+      const firstRead = reader.read().then((chunk) => {
+        bytesArrived = true;
+        received += new TextDecoder().decode(chunk.value);
+      });
+      if (unlocked) {
+        await firstRead;
+        assert.match(received, /"type":"delta"/);
+      }
+      if (mode === 'locked') voiceDone.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.doesNotMatch(received, /audioBase64|"type":"reply"/);
+      if (!unlocked) assert.equal(bytesArrived, false);
+      modelDone.resolve();
+      if (!unlocked) {
+        await reviewStarted.promise;
+        assert.equal(bytesArrived, false);
+      }
+      reviewDone.resolve();
+      await firstRead;
+      if (unlocked) {
+        while (!received.includes('"type":"reply"')) {
+          const chunk = await reader.read();
+          assert.equal(chunk.done, false);
+          received += new TextDecoder().decode(chunk.value);
+        }
+        assert.doesNotMatch(received, /audioBase64|"type":"done"/);
+        voiceDone.resolve();
+      }
+      while (true) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        received += new TextDecoder().decode(chunk.value);
+      }
+      const events = received.trim().split('\n').map((line) => JSON.parse(line));
+      const approved = events.find((event) => event.type === 'reply');
+      const done = events.find((event) => event.type === 'done');
+      if (mode === 'rewritten') {
+        assert.doesNotMatch(received, /180|audioBase64/);
+        assert.equal(approved.voicePending, false);
+        assert.equal(done.result.voiceStart, undefined);
+        assert.equal(voiceSignal?.aborted, true);
+        continue;
+      }
+      assert.match(approved.result.reply, /Leaves (use|need) sunlight/);
+      assert.equal(approved.voicePending, true, `Opening "${opening}" was not reused for ${JSON.stringify(approved.result.reply)}`);
+      assert.equal(done.result.voiceStart.text, opening);
+      assert(done.result.voiceStart.text.length <= 160);
+      assert.equal(done.result.voiceStart.audioBase64, 'YXVkaW8=');
+      assert.equal(synthesisCalls, 1);
+      if (mode === 'locked') assert(!events.some((event) => event.type === 'delta'));
+    } finally {
+      modelDone.resolve();
+      voiceDone.resolve();
+      reviewDone.resolve();
+      abort.abort();
+      await app.close();
+    }
+  }
+});
+
+test('warm Unit questions cut measured retrieval time without reusing answers or homework checks', async (t) => {
+  const f = fixture({ latencyMs: 10, curriculumLatencyMs: 70 });
+  const ask = async (message: string) => {
+    const trace = new RequestPerformance();
+    await trace.run(() => f.chat.handleMessage(f.studentId, message, {
+      conversationId: f.conversationId, lessonId: 'lesson', lessonSubject: 'Science',
+    }));
+    return trace.finish('ChatController.chat', 'success');
+  };
+  const cold = await ask('Explain sunlight');
+  const warm = await ask('Give another sunlight example');
+  assert.equal(f.reads.filter((table) => table === 'lesson_chunks').length, 1);
+  assert.equal(f.reads.filter((table) => table === 'lesson_documents').length, 1);
+  assert.equal(f.reads.filter((table) => table === 'lessons').length, 2);
+  assert.equal(f.prompts.length, 4);
+  assert.equal(warm.stages.homework_context?.calls, 1);
+  assert.equal(warm.stages.homework_safety?.calls, 1);
+  assert(f.embeddingTexts.includes('Explain sunlight'));
+  assert(f.embeddingTexts.includes('Give another sunlight example'));
+  const coldMs = cold.stages.lesson_reads!.durationMs;
+  const warmMs = warm.stages.lesson_reads!.durationMs;
+  assert(warmMs < coldMs * 0.65, `Warm retrieval ${warmMs}ms versus cold ${coldMs}ms`);
+  assert(warm.durationMs < cold.durationMs * 0.65, `Warm handler ${warm.durationMs}ms versus cold ${cold.durationMs}ms`);
+  t.diagnostic(`Stubbed model: curriculum ${coldMs.toFixed(1)} -> ${warmMs.toFixed(1)}ms; handler ${cold.durationMs.toFixed(1)} -> ${warm.durationMs.toFixed(1)}ms. Not production timings.`);
+});
+
+test('cached material is reranked for each question and refreshed after curriculum edits', async () => {
+  const f = fixture();
+  f.tables.lesson_chunks[1].chunk_text = 'Roots absorb water.';
+  f.tables.lesson_chunks[1].embedding = [0, 1];
+  f.embeddings.embed = async (text) => text.includes('roots') ? [0, 1] : [1, 0];
+  await f.chat.handleMessage(f.studentId, 'Explain sunlight', { lessonId: 'lesson' });
+  await f.chat.handleMessage(f.studentId, 'Explain roots', { lessonId: 'lesson' });
+  const prompts = f.prompts.filter((turns) => !turns[0].content.includes('HOMEWORK ANSWER-LEAK REVIEW'));
+  assert(prompts[0][0].content.indexOf('[Lesson.pdf]') < prompts[0][0].content.indexOf('[Important questions.pdf]'));
+  assert(prompts[1][0].content.indexOf('[Important questions.pdf]') < prompts[1][0].content.indexOf('[Lesson.pdf]'));
+  await curriculumFixture(f).updateLessonAsSchoolAdmin({ schoolId: f.studentId, lessonId: 'lesson', title: 'Plant systems' });
+  await f.chat.handleMessage(f.studentId, 'Explain roots again', { lessonId: 'lesson' });
+  assert.match(f.prompts[f.prompts.length - 2][0].content, /Plant systems/);
+  assert.equal(f.reads.filter((table) => table === 'lesson_chunks').length, 2);
+});
+
+test('warm teacher material cannot bypass a revoked unit ownership check', async () => {
+  const f = fixture({ teacher: true });
+  const actorId = `teacher-${f.studentId}`;
+  await f.chat.handleMessage(actorId, 'Explain sunlight', { lessonId: 'lesson' });
+  f.tables.lessons[0].teacher_id = 'other-teacher';
+  await assert.rejects(f.chat.handleMessage(actorId, 'Explain again', { lessonId: 'lesson' }), /not available/);
+  assert.equal(f.reads.filter((table) => table === 'lesson_chunks').length, 1);
+  assert.equal(f.prompts.length, 1);
+});
+
+test('failed chunk or document responses retry instead of caching missing curriculum', async () => {
+  for (const table of ['lesson_chunks', 'lesson_documents']) {
+    const options = { teacher: true, failSourceResult: table };
+    const f = fixture(options);
+    const actorId = `teacher-${f.studentId}`;
+    await assert.rejects(f.chat.handleMessage(actorId, 'Explain sunlight', { lessonId: 'lesson' }), /Unable to load/);
+    options.failSourceResult = '';
+    await f.chat.handleMessage(actorId, 'Explain sunlight', { lessonId: 'lesson' });
+    assert.match(f.prompts[0][0].content, /Lesson.pdf/);
+    assert.equal(f.reads.filter((read) => read === table).length, 2);
+  }
+});
+
+test('document deletion refreshes warm material in both Unit and Home Sam', async () => {
+  const f = fixture({ teacher: true });
+  await f.chat.handleMessage(`teacher-${f.studentId}`, 'Explain sunlight', { lessonId: 'lesson' });
+  await f.chat.handleQuickMessage(f.studentId, 'Explain sunlight');
+  await curriculumFixture(f).deleteLessonDocumentAsSchoolAdmin({
+    schoolId: f.studentId, lessonId: 'lesson', documentId: 'textbook',
+  });
+  await f.chat.handleMessage(`teacher-${f.studentId}`, 'Give an example', { lessonId: 'lesson' });
+  await f.chat.handleQuickMessage(f.studentId, 'Give an example');
+  const modelPrompts = f.prompts.filter((turns) => !turns[0].content.includes('HOMEWORK ANSWER-LEAK REVIEW'));
+  for (const prompt of modelPrompts.slice(-2)) {
+    assert.doesNotMatch(prompt[0].content, /Leaves use sunlight to make food\./);
+    assert.match(prompt[0].content, /Important question/);
+  }
+});
+
+test('visibility revocation and unit deletion refresh Home Sam without cached sources', async () => {
+  for (const mutation of ['visibility', 'delete']) {
+    const f = fixture({ teacher: true });
+    await f.chat.handleQuickMessage(f.studentId, 'Explain sunlight');
+    const curriculum = curriculumFixture(f);
+    if (mutation === 'visibility') {
+      await curriculum.setLessonVisibility({ teacherId: f.studentId, lessonId: 'lesson', classNames: ['Class 8'], isVisible: false });
+    } else {
+      await curriculum.deleteLessonAsSchoolAdmin({ schoolId: f.studentId, lessonId: 'lesson' });
+      await assert.rejects(f.chat.handleMessage(`teacher-${f.studentId}`, 'Explain sunlight', { lessonId: 'lesson' }), /not available/);
+    }
+    const calls = f.prompts.length;
+    const next = await f.chat.handleQuickMessage(f.studentId, 'Explain sunlight again');
+    assert.equal(f.prompts.length, calls);
+    assert.doesNotMatch(next.reply, /Leaves use sunlight to make food\.|Important question/);
+    assert.equal((await f.chat['loadQuickClassContext'](f.studentId, 'Class 8')).chunks.length, 0);
+  }
+});
+
+test('upload indexing invalidates warm unit material before the next question', async (t) => {
+  const f = fixture({ teacher: true });
+  const actorId = `teacher-${f.studentId}`;
+  await f.chat.handleMessage(actorId, 'Explain sunlight', { lessonId: 'lesson' });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'academix-curriculum-cache-'));
+  const fullPath = path.join(dir, 'new-unit.txt');
+  fs.writeFileSync(fullPath, 'Flowers contain the reproductive parts of plants.');
+  t.after(() => { fs.unlinkSync(fullPath); fs.rmdirSync(dir); });
+  const curriculum = curriculumFixture(f);
+  Object.defineProperty(curriculum, 'savePdfUpload', { value: () => ({
+    fullPath, fileName: 'Flowers.txt', relativeUrl: '/uploads/curriculum/flowers.txt',
+  }) });
+  const result = await curriculum.uploadLessonDocument({
+    teacherId: f.studentId, lessonId: 'lesson', fileName: 'Flowers.txt',
+    data: Buffer.from('Flowers').toString('base64'), mimeType: 'text/plain',
+  });
+  assert.equal(result.document.extraction_status, 'completed');
+  await f.chat.handleMessage(actorId, 'Explain flowers', { lessonId: 'lesson' });
+  assert.match(f.prompts.at(-1)![0].content, /Flowers.txt.*Flowers contain/);
+  assert.equal(f.materialReads.filter((table) => table === 'lesson_chunks').length, 2);
+});
+
+test('permanent school deletion clears teacher and Home material even when the database reports a failure', async () => {
+  const f = fixture({ teacher: true });
+  const actorId = `teacher-${f.studentId}`;
+  await f.chat.handleMessage(actorId, 'Explain sunlight', { lessonId: 'lesson' });
+  await f.chat.handleQuickMessage(f.studentId, 'Explain sunlight');
+  const school: SchoolManagementService = Object.create(SchoolManagementService.prototype);
+  Object.assign(school, { db: f.db, studentAuth: f.auth, chat: f.chat });
+  Object.defineProperties(school, {
+    assertSchoolExists: { value: async () => {} },
+    querySchoolById: { value: async () => ({ school_name: 'School' }) },
+  });
+  f.auth.listLocalSchools = () => [];
+  f.db.client.rpc = async () => {
+    f.tables.lesson_chunks = [];
+    return { data: null, error: { message: 'simulated deletion failure' } };
+  };
+  await assert.rejects(school.deleteSchool(f.studentId, 'owner', 'delete School permanently'), /School deletion could not be completed/);
+  await f.chat.handleMessage(actorId, 'Explain again', { lessonId: 'lesson' });
+  assert.doesNotMatch(f.prompts.at(-1)![0].content, /Leaves use sunlight to make food\.|Important question/);
+  assert.equal((await f.chat['loadQuickClassContext'](f.studentId, 'Class 8')).chunks.length, 0);
+});
+
+test('tutor diagnostics separate context and safety stages without adding model calls', async () => {
+  const f = fixture();
+  const trace = new RequestPerformance();
+  const response = await trace.run(() => f.chat.handleMessage(f.studentId, 'Explain sunlight', {
+    conversationId: f.conversationId, lessonId: 'lesson', lessonSubject: 'Science',
+  }));
+  const record = trace.finish('ChatController.chat', 'success');
+  assert.match(response.reply, /Leaves/);
+  for (const stage of ['chat_context', 'history_reads', 'lesson_reads', 'homework_context', 'input_embedding', 'profile_read', 'homework_safety'] as const) {
+    assert.equal(record.stages[stage]?.calls, 1, stage);
+  }
+  assert.equal(f.prompts.length, 2);
+  assert(!JSON.stringify(record).includes(f.studentId));
+  assert(!JSON.stringify(record).includes('Explain sunlight'));
+});
 
 test('disconnecting a tutor request cancels generation and prevents a late reply from entering history', async () => {
   const f = fixture();
@@ -852,7 +1467,10 @@ test('a named Mathematics Unit is not crowded out by stronger English excerpts w
     { id: 'lesson', title: 'Rational Numbers', subject: 'Mathematics' },
     { id: 'english', title: 'A Christmas Gift', subject: 'English' },
   ];
-  f.tables.lesson_class_visibility = [{ lesson_id: 'lesson' }, { lesson_id: 'english' }];
+  f.tables.lesson_class_visibility = [
+    { lesson_id: 'lesson', class_name: 'Class 8', is_visible: true },
+    { lesson_id: 'english', class_name: 'Class 8', is_visible: true },
+  ];
   f.tables.lesson_chunks = [
     { id: 'rational', lesson_id: 'lesson', chunk_text: explanation, embedding: [0, 1] },
     ...Array.from({ length: 15 }, (_, index) => ({

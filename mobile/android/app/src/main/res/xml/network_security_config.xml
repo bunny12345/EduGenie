@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Sam's streamed voice is relayed to the media player through an in-app
+     server on 127.0.0.1 (see lib/services/sam_voice_stream_server_io.dart).
+     All other traffic keeps Android's default HTTPS-only policy. -->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+    </domain-config>
+</network-security-config>

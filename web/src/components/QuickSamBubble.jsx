@@ -2,7 +2,10 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import SamAvatar from './SamAvatar';
 import MathMarkdown from './MathMarkdown';
-import { sendQuickSamChat, prepareSamSpeech, generateLocalTtsAudio, transcribeTutorAudio } from '../api';
+import { sendQuickSamChat, prepareSamSpeech, transcribeTutorAudio } from '../api';
+import { prepareSamVoice, samVoiceUrl } from '../samVoiceStream';
+import { splitSamSpeech } from '../samSpeechChunks';
+export { splitSamSpeech } from '../samSpeechChunks';
 
 // Floating "Sam" bubble on the student home page. Opens the full-screen Sam
 // avatar for quick questions across ALL of the class's subjects (no subject or
@@ -22,32 +25,8 @@ function toSpeech(raw) {
     .replace(/([.!?:;,])[ \t]*\n+[ \t]*/g, '$1 ')
     .replace(/\s*\n+\s*/g, '. ')
     .replace(/\s+/g, ' ')
+    .replace(/\s+([.!?,;:])/g, '$1')
     .trim();
-}
-
-function base64ToBlob(base64, mimeType) {
-  const bin = atob(base64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-  return new Blob([bytes], { type: mimeType || 'audio/mpeg' });
-}
-
-export function splitSamSpeech(text) {
-  const chunks = [];
-  let rest = text.trim();
-  while (rest) {
-    const limit = chunks.length ? 600 : 240;
-    const boundary = /[.!?।॥](?=\s)/g;
-    const ends = [...rest.slice(0, limit).matchAll(boundary)];
-    let end = ends.length ? (chunks.length ? ends[ends.length - 1].index : ends[0].index) + 1 : Math.min(limit, rest.length);
-    if (!ends.length && rest.length > limit) {
-      const space = rest.lastIndexOf(' ', limit);
-      if (space > 0) end = space;
-    }
-    chunks.push(rest.slice(0, end).trim());
-    rest = rest.slice(end).trim();
-  }
-  return chunks;
 }
 
 function blobToBase64(blob) {
@@ -67,6 +46,7 @@ export default function QuickSamBubble({ studentId, schoolName = '', greetingNam
   const [followups, setFollowups] = useState([]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
+  const [partialReply, setPartialReply] = useState('');
   const [error, setError] = useState('');
   const [voicePlaying, setVoicePlaying] = useState(false);
   const [speechActive, setSpeechActive] = useState(false);
@@ -95,6 +75,7 @@ export default function QuickSamBubble({ studentId, schoolName = '', greetingNam
   const mutedRef = useRef(false);
   const speechRateRef = useRef(1);
   const speechRevisionRef = useRef(0);
+  const speechAbortRef = useRef(null);
   const finishAudioRef = useRef(null);
   const utteranceRef = useRef(null);
   const messagesRef = useRef([]);
@@ -104,6 +85,8 @@ export default function QuickSamBubble({ studentId, schoolName = '', greetingNam
 
   const stopSpeaking = useCallback(() => {
     speechRevisionRef.current += 1;
+    speechAbortRef.current?.abort();
+    speechAbortRef.current = null;
     finishAudioRef.current?.();
     finishAudioRef.current = null;
     utteranceRef.current = null;
@@ -189,101 +172,107 @@ export default function QuickSamBubble({ studentId, schoolName = '', greetingNam
     return { level, bright: Math.min(1, Math.max(0, (centroid - 0.04) / 0.14)) };
   }, []);
 
-  async function speak(text, language = 'en-US', subject = '') {
+  async function speak(text, language = 'en-US', subject = '', voiceStart) {
     let speech = toSpeech(text);
     if (!speech || mutedRef.current) return;
     const session = sessionRef.current;
     stopSpeaking();
     const revision = speechRevisionRef.current;
-    const valid = () => session === sessionRef.current && revision === speechRevisionRef.current && !mutedRef.current;
-    setSpeechActive(true);
-    const speechPrepared = language !== 'en-US';
-    if (speechPrepared) {
-      try {
-        const result = await prepareSamSpeech(speech, language, studentId, subject);
-        if (!valid()) return;
-        speech = String(result?.speechText || '').trim();
-        if (!speech) throw new Error('Sam returned an empty spoken explanation');
-      } catch (error) {
-        if (valid()) {
-          console.warn('Quick Sam spoken explanation failed', error);
-          setError(error?.message || 'Sam’s voice is unavailable. You can still read the reply.');
-          setSpeechActive(false);
-        }
-        return;
-      }
-    }
-    const chunks = splitSamSpeech(speech);
-    // Prepare one short segment ahead while the current segment is speaking.
-    // Capture failures here so a prefetched rejection can never go unhandled.
-    const prepare = (chunk) => generateLocalTtsAudio(chunk, language, studentId, 'shimmer', 1, subject, speechPrepared)
-      .then((tts) => ({ tts }), (error) => ({ error }));
-    let pending = prepare(chunks[0]);
-    for (let i = 0; i < chunks.length; i += 1) {
-      const result = await pending;
-      if (!valid()) return;
-      pending = i + 1 < chunks.length ? prepare(chunks[i + 1]) : null;
-      try {
-        if (result.error) throw result.error;
-        const b64 = String(result.tts?.audioBase64 || '').trim();
-        if (!b64) throw new Error('Sam returned empty voice audio');
-        const url = URL.createObjectURL(base64ToBlob(b64, result.tts?.mimeType));
-        const audio = new Audio(url);
-        audio.preload = 'auto';
-        audio.playbackRate = speechRateRef.current;
-        audioRef.current = audio;
-        audioUrlRef.current = url;
-        await new Promise((resolve, reject) => {
-          finishAudioRef.current = resolve;
-          audio.onplaying = () => { if (valid()) setVoicePlaying(true); };
-          audio.onended = resolve;
-          audio.onerror = () => reject(new Error('Sam audio playback failed'));
-          // Lip-sync setup must not delay audio playback.
-          attachAnalyser(audio);
-          audio.play().catch(reject);
-        });
-      } catch (error) {
-        if (!valid()) return;
-        console.warn('Quick Sam voice playback failed', error);
-        audioRef.current?.pause();
-        if (!window.speechSynthesis || language !== 'en-US') {
-          setError('Sam’s voice is unavailable. You can still read the reply.');
-          setSpeechActive(false);
+    const abort = new AbortController();
+    speechAbortRef.current = abort;
+    try {
+      const valid = () => session === sessionRef.current && revision === speechRevisionRef.current && !mutedRef.current;
+      setSpeechActive(true);
+      const speechPrepared = language !== 'en-US';
+      if (speechPrepared) {
+        try {
+          const result = await prepareSamSpeech(speech, language, studentId, subject, abort.signal);
+          if (!valid()) return;
+          speech = String(result?.speechText || '').trim();
+          if (!speech) throw new Error('Sam returned an empty spoken explanation');
+        } catch (error) {
+          if (valid()) {
+            console.warn('Quick Sam spoken explanation failed', error);
+            setError(error?.message || 'Sam’s voice is unavailable. You can still read the reply.');
+            setSpeechActive(false);
+          }
           return;
         }
-        await new Promise((resolve) => {
-          const u = new window.SpeechSynthesisUtterance(chunks[i]);
-          utteranceRef.current = u;
-          finishAudioRef.current = resolve;
-          u.lang = 'en-US';
-          u.rate = speechRateRef.current;
-          u.pitch = 1.3;
-          u.onstart = () => { if (valid()) setVoicePlaying(true); };
-          u.onend = resolve;
-          u.onerror = () => {
-            if (valid()) setError('Sam’s voice is unavailable. You can still read the reply.');
-            resolve();
-          };
-          window.speechSynthesis.speak(u);
-        });
-      } finally {
-        if (valid()) {
-          if (audioRef.current) {
-            audioRef.current.onplaying = null;
-            audioRef.current.onended = null;
-            audioRef.current.onerror = null;
+      }
+      const chunks = splitSamSpeech(speech);
+      // Prepare one short segment ahead while the current segment is speaking.
+      // Capture failures here so a prefetched rejection can never go unhandled.
+      const prepare = (chunk) => prepareSamVoice(chunk, language, studentId, 'shimmer', 1, subject, speechPrepared, abort.signal);
+      let pending = language === 'en-US' && voiceStart?.text === chunks[0]
+        ? Promise.resolve(voiceStart.error ? { error: new Error(voiceStart.error) } : { tts: voiceStart })
+        : prepare(chunks[0]);
+      for (let i = 0; i < chunks.length; i += 1) {
+        const result = await pending;
+        if (!valid()) return;
+        pending = i + 1 < chunks.length ? prepare(chunks[i + 1]) : null;
+        try {
+          if (result.error) throw result.error;
+          const url = samVoiceUrl(result);
+          const audio = new Audio(url);
+          audio.preload = 'auto';
+          audio.playbackRate = speechRateRef.current;
+          audioRef.current = audio;
+          audioUrlRef.current = url;
+          await new Promise((resolve, reject) => {
+            finishAudioRef.current = resolve;
+            audio.onplaying = () => { if (valid()) setVoicePlaying(true); };
+            audio.onended = resolve;
+            audio.onerror = () => reject(new Error('Sam audio playback failed'));
+            // Lip-sync setup must not delay audio playback.
+            attachAnalyser(audio);
+            audio.play().catch(reject);
+          });
+        } catch (error) {
+          if (!valid()) return;
+          console.warn('Quick Sam voice playback failed', error);
+          audioRef.current?.pause();
+          if (!window.speechSynthesis || language !== 'en-US') {
+            setError('Sam’s voice is unavailable. You can still read the reply.');
+            setSpeechActive(false);
+            return;
           }
-          if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
-          audioRef.current = null;
-          audioUrlRef.current = '';
-          finishAudioRef.current = null;
-          utteranceRef.current = null;
-          levelLiveRef.current = false;
-          setVoicePlaying(false);
+          await new Promise((resolve) => {
+            const u = new window.SpeechSynthesisUtterance(chunks[i]);
+            utteranceRef.current = u;
+            finishAudioRef.current = resolve;
+            u.lang = 'en-US';
+            u.rate = speechRateRef.current;
+            u.pitch = 1.3;
+            u.onstart = () => { if (valid()) setVoicePlaying(true); };
+            u.onend = resolve;
+            u.onerror = () => {
+              if (valid()) setError('Sam’s voice is unavailable. You can still read the reply.');
+              resolve();
+            };
+            window.speechSynthesis.speak(u);
+          });
+        } finally {
+          if (valid()) {
+            if (audioRef.current) {
+              audioRef.current.onplaying = null;
+              audioRef.current.onended = null;
+              audioRef.current.onerror = null;
+            }
+            if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
+            audioRef.current = null;
+            audioUrlRef.current = '';
+            finishAudioRef.current = null;
+            utteranceRef.current = null;
+            levelLiveRef.current = false;
+            setVoicePlaying(false);
+          }
         }
       }
+      if (valid()) setSpeechActive(false);
+    } finally {
+      abort.abort();
+      if (speechAbortRef.current === abort) speechAbortRef.current = null;
     }
-    if (valid()) setSpeechActive(false);
   }
 
   function changeSpeechRate(event) {
@@ -305,25 +294,46 @@ export default function QuickSamBubble({ studentId, schoolName = '', greetingNam
       .map((m) => ({ role: m.role === 'ai' ? 'assistant' : 'user', content: m.text }));
     setInput('');
     setError('');
+    setPartialReply('');
     setFollowups([]);
     setMessages((prev) => [...prev, { role: 'user', text }]);
     setBusy(true);
+    abortRef.current?.abort();
     stopSpeaking();
+    const revision = speechRevisionRef.current;
     const controller = new AbortController();
     abortRef.current = controller;
+    const valid = () => session === sessionRef.current && abortRef.current === controller && !controller.signal.aborted;
+    let acceptedReply = false;
+    const acceptReply = (res, voicePending) => {
+      if (!valid() || acceptedReply) return;
+      acceptedReply = true;
+      setPartialReply('');
+      setMessages((prev) => [...prev, { role: 'ai', text: res.reply }]);
+      setFollowups(Array.isArray(res.followups) ? res.followups.slice(0, 3) : []);
+      setBusy(false);
+      if (voicePending && !mutedRef.current) setSpeechActive(true);
+    };
     try {
-      const res = await sendQuickSamChat(studentId, text, history, controller.signal, homeworkIdRef.current || undefined);
-      if (session !== sessionRef.current) return;
+      const res = await sendQuickSamChat(studentId, text, history, controller.signal, homeworkIdRef.current || undefined, {
+        onDelta: (chunk) => { if (valid() && !acceptedReply) setPartialReply((prev) => prev + chunk); },
+        onReply: acceptReply,
+        prepareVoice: !mutedRef.current,
+      });
+      if (!valid()) return;
       const reply = String(res?.reply || '').trim() || "Sorry, I couldn't come up with an answer. Try asking in a different way.";
-      setMessages((prev) => [...prev, { role: 'ai', text: reply }]);
-      setFollowups(Array.isArray(res?.followups) ? res.followups.slice(0, 3) : []);
-      speak(reply, res.speechLanguage || 'en-US', res.speechSubject || '');
+      acceptReply({ ...res, reply }, false);
+      if (revision === speechRevisionRef.current) speak(reply, res.speechLanguage || 'en-US', res.speechSubject || '', res.voiceStart);
     } catch (e) {
-      if (session !== sessionRef.current || e?.name === 'AbortError') return;
+      if (!valid() || e?.name === 'AbortError') return;
+      setPartialReply('');
+      stopSpeaking();
       console.warn('Quick Sam chat failed', e);
-      setError(e?.message || 'Sam could not answer right now. Please try again.');
+      setError(acceptedReply
+        ? 'Sam’s voice was interrupted. You can still read the reply.'
+        : e?.message || 'Sam could not answer right now. Please try again.');
     } finally {
-      if (session === sessionRef.current) {
+      if (valid()) {
         setBusy(false);
         abortRef.current = null;
       }
@@ -334,7 +344,11 @@ export default function QuickSamBubble({ studentId, schoolName = '', greetingNam
   speakRef.current = speak;
 
   async function toggleRecording() {
-    if (speechActive) {
+    if (busy || speechActive) {
+      abortRef.current?.abort();
+      abortRef.current = null;
+      setPartialReply('');
+      setBusy(false);
       stopSpeaking();
       return;
     }
@@ -405,6 +419,7 @@ export default function QuickSamBubble({ studentId, schoolName = '', greetingNam
     messagesRef.current = greeting;
     setMessages(greeting);
     setBusy(false);
+    setPartialReply('');
     setTranscribing(false);
     setFollowups([]);
     setError('');
@@ -438,6 +453,7 @@ export default function QuickSamBubble({ studentId, schoolName = '', greetingNam
     setInput('');
     setError('');
     setBusy(false);
+    setPartialReply('');
     setTranscribing(false);
   }, [stopSpeaking, stopRecorder]);
 
@@ -462,7 +478,7 @@ export default function QuickSamBubble({ studentId, schoolName = '', greetingNam
   useEffect(() => {
     const box = listRef.current;
     if (box) box.scrollTop = box.scrollHeight;
-  }, [messages, busy]);
+  }, [messages, busy, partialReply]);
 
   // Leaving the home page (or logging out) unmounts the bubble: end everything.
   useEffect(() => () => {
@@ -481,8 +497,9 @@ export default function QuickSamBubble({ studentId, schoolName = '', greetingNam
   const mode = voicePlaying ? 'speaking' : recording ? 'listening' : thinking ? 'thinking' : 'idle';
   const status = recording ? '🎙️ Listening… tap the mic again when you are done'
     : transcribing ? '💭 Catching what you said…'
-    : busy ? '💭 Sam is thinking…'
+    : busy ? partialReply ? '💭 Sam is replying… tap stop to interrupt' : '💭 Sam is thinking… tap stop to interrupt'
     : voicePlaying ? '🔊 Sam is talking… tap stop to interrupt'
+    : speechActive ? '💭 Preparing Sam’s voice… tap stop to interrupt'
     : '✨ Ask me about any of your subjects';
 
   return (
@@ -533,7 +550,12 @@ export default function QuickSamBubble({ studentId, schoolName = '', greetingNam
                     : m.text}
                 </div>
               ))}
-              {busy && (
+              {partialReply && (
+                <div className="eg-quick-sam-msg ai" aria-label="Sam's reply in progress">
+                  <MathMarkdown text={partialReply} className="eg-sam-live-caption-md" />
+                </div>
+              )}
+              {busy && !partialReply && (
                 <div className="eg-quick-sam-msg ai eg-quick-sam-typing" aria-label="Sam is typing">
                   <span /><span /><span />
                 </div>
@@ -559,12 +581,12 @@ export default function QuickSamBubble({ studentId, schoolName = '', greetingNam
                 type="button"
                 className={`eg-quick-sam-mic ${recording ? 'on' : ''}`}
                 onClick={toggleRecording}
-                disabled={!speechActive && (busy || transcribing)}
-                aria-label={recording ? 'Stop and send' : speechActive ? 'Stop Sam speaking' : 'Ask by voice'}
-                title={recording ? 'Stop and send' : speechActive ? 'Stop Sam speaking' : 'Ask by voice'}
+                disabled={!speechActive && !busy && transcribing}
+                aria-label={recording ? 'Stop and send' : busy ? 'Stop Sam replying' : speechActive ? 'Stop Sam speaking' : 'Ask by voice'}
+                title={recording ? 'Stop and send' : busy ? 'Stop Sam replying' : speechActive ? 'Stop Sam speaking' : 'Ask by voice'}
               >
                 <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true" focusable="false">
-                  {recording || speechActive ? (
+                  {recording || speechActive || busy ? (
                     <rect x="6" y="6" width="12" height="12" rx="2" />
                   ) : (
                     <path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0 1 1 0 0 0-2 0 7 7 0 0 0 6 6.92V20H9a1 1 0 0 0 0 2h6a1 1 0 0 0 0-2h-2v-2.08A7 7 0 0 0 19 11a1 1 0 0 0-2 0Z" />

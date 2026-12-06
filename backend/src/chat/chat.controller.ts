@@ -1,10 +1,58 @@
-import { Controller, Post, Body, Get, Query, Headers, UseGuards, Req } from '@nestjs/common';
+import { Controller, Post, Body, Get, Query, Headers, UseGuards, Req, Res } from '@nestjs/common';
+import { Response } from 'express';
+import { once } from 'events';
 import { ChatService } from './chat.service';
 import { AuthGuard } from '../auth/auth.guard';
 import { LocalFeedService } from '../shared/local-feed.service';
 import { requireStudentIdentity } from '../auth/student-identity';
 import { requireChatIdentity } from '../auth/chat-identity';
 import { spokenLanguage } from './sam-languages';
+
+type ChatPayload = {
+  studentId?: string;
+  message: string;
+  personality?: string;
+  conversationId?: string;
+  recentMessages?: Array<{ role: string; content: string }>;
+  imageDataUrl?: string;
+  imageDataUrls?: string[];
+  imageNames?: string[];
+  lessonId?: string;
+  lessonTitle?: string;
+  lessonSubject?: string;
+  prepareVoice?: boolean;
+};
+
+type QuickChatPayload = {
+  studentId?: string;
+  message: string;
+  recentMessages?: Array<{ role: string; content: string }>;
+  homeworkId?: string;
+  prepareVoice?: boolean;
+};
+
+type StreamHooks = {
+  signal: AbortSignal;
+  onDelta: (text: string, metadata?: { speechLanguage: string; speechSubject: string }) => Promise<void>;
+  onDraft?: (text: string, metadata: { speechLanguage: string; speechSubject: string }) => void;
+};
+
+function plainSamSpeech(text: string) {
+  return text.replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE00}-\u{FE0F}\u{200D}\u{20E3}]/gu, ' ')
+    .replace(/[ \t]+/g, ' ').replace(/[ \t]+([.!?,;:])/g, '$1').trimStart();
+}
+
+function samSpeechOpening(text: string) {
+  const speech = plainSamSpeech(text);
+  const boundary = speech.search(/[.!?](?=\s)/);
+  const end = boundary >= 0 && boundary < 160 ? boundary + 1
+    : speech.length > 160 ? speech.lastIndexOf(' ', 160) : -1;
+  if (end <= 0) return '';
+  const opening = speech.slice(0, end);
+  // Only pre-synthesize a stable, plain opening; formatted speech keeps its existing client preparation.
+  if (/[\\$*`#[\]{}<>\n]/.test(opening) || /^-\s/.test(opening)) return '';
+  return opening.replace(/\s+/g, ' ').trim();
+}
 
 @Controller('chat')
 export class ChatController {
@@ -13,32 +61,82 @@ export class ChatController {
     private readonly localFeed: LocalFeedService
   ) {}
 
+  private logVoiceActivity(studentId: string, language: string, voice: string, speed: number) {
+    this.localFeed.logStudentActivity(studentId, {
+      type: 'chat', action: 'tts-local', title: 'Voice playback', details: language,
+      meta: { targetLanguage: language, voice: voice || null, speed },
+    });
+  }
+
   @Post()
   @UseGuards(AuthGuard)
   async chat(
     @Req() req: any,
-    @Body() payload: {
-      studentId?: string;
-      message: string;
-      personality?: string;
-      conversationId?: string;
-      recentMessages?: Array<{ role: string; content: string }>;
-      imageDataUrl?: string;
-      imageDataUrls?: string[];
-      imageNames?: string[];
-      lessonId?: string;
-      lessonTitle?: string;
-      lessonSubject?: string;
-    }
+    @Body() payload: ChatPayload
   ) {
-    const { message, personality, conversationId, recentMessages, imageDataUrl, imageDataUrls, imageNames, lessonId, lessonTitle, lessonSubject } = payload;
-    const studentId = requireChatIdentity(req, payload.studentId, conversationId);
+    return this.handleChat(req, payload);
+  }
+
+  @Post('stream')
+  @UseGuards(AuthGuard)
+  async stream(@Req() req: any, @Body() payload: ChatPayload, @Res() response: Response) {
+    const actorId = requireChatIdentity(req, payload.studentId, payload.conversationId);
+    if (payload.prepareVoice === true && req.user?.role === 'student') {
+      return this.streamWithVoice(req, response, actorId, { enabled: true, speed: 1.15, singleShortReply: true },
+        (hooks) => this.handleChat(req, payload, (text) => hooks.onDelta(text), hooks));
+    }
+    return this.streamResponse(response, (publish) => this.handleChat(req, payload,
+      (text, signal) => publish({ type: 'delta', text }, signal)));
+  }
+
+  private async streamResponse(
+    response: Response,
+    generate: (publish: (frame: Record<string, unknown>, signal: AbortSignal) => Promise<void>) => Promise<{ success: boolean; error?: string } | undefined>,
+  ) {
+    response.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+    response.setHeader('Cache-Control', 'no-store, no-transform');
+    response.flushHeaders();
+    const heartbeat = setInterval(() => {
+      if (!response.destroyed && !response.writableEnded && !response.writableNeedDrain) response.write('\n');
+    }, 10_000);
+    try {
+      const result = await generate(async (frame, signal) => {
+        signal.throwIfAborted();
+        if (!response.write(JSON.stringify(frame) + '\n')) {
+          await once(response, 'drain', { signal });
+        }
+      });
+      if (!response.destroyed && !response.writableEnded) {
+        response.end(JSON.stringify(result?.success
+          ? { type: 'done', result }
+          : { type: 'error', error: result?.error || 'Sam could not complete the reply. Please retry.' }) + '\n');
+      }
+      return result;
+    } finally {
+      clearInterval(heartbeat);
+    }
+  }
+
+  private requestCancellation(req: any) {
     const abortController = new AbortController();
     const onClose = () => {
       if (!req.res?.writableEnded) abortController.abort();
     };
     req.res?.on('close', onClose);
     if (req.res?.destroyed) abortController.abort();
+    return { abortController, dispose: () => req.res?.off('close', onClose) };
+  }
+
+  private async handleChat(
+    req: any,
+    payload: ChatPayload,
+    onDelta?: (text: string, signal: AbortSignal) => Promise<void>,
+    options?: Pick<StreamHooks, 'signal' | 'onDraft'>,
+  ) {
+    const { message, personality, conversationId, recentMessages, imageDataUrl, imageDataUrls, imageNames, lessonId, lessonTitle, lessonSubject } = payload;
+    const studentId = requireChatIdentity(req, payload.studentId, conversationId);
+    const cancellation = options?.signal ? undefined : this.requestCancellation(req);
+    const signal = options?.signal || cancellation!.abortController.signal;
     try {
       const response = await this.chatService.handleMessage(studentId, message, {
         personality,
@@ -50,7 +148,9 @@ export class ChatController {
         lessonId,
         lessonTitle,
         lessonSubject,
-        signal: abortController.signal,
+        signal,
+        onDraft: options?.onDraft,
+        onDelta: onDelta ? (text) => onDelta(text, signal) : undefined,
       });
       if (req.user?.role === 'student') this.localFeed.logStudentActivity(studentId, {
         type: 'chat',
@@ -61,11 +161,11 @@ export class ChatController {
       });
       return { success: true, ...response, speechLanguage: response.speechLanguage || spokenLanguage(message, recentMessages, lessonSubject) };
     } catch (error) {
-      if (abortController.signal.aborted) return;
+      if (signal.aborted) return;
       console.warn('AI Tutor request failed', error);
       return { success: false, error: error instanceof Error ? error.message : 'Sam could not answer right now. Please try again.' };
     } finally {
-      req.res?.off('close', onClose);
+      cancellation?.dispose();
     }
   }
 
@@ -74,17 +174,112 @@ export class ChatController {
   @UseGuards(AuthGuard)
   async quickChat(
     @Req() req: any,
-    @Body() payload: { studentId?: string; message: string; recentMessages?: Array<{ role: string; content: string }>; homeworkId?: string }
+    @Body() payload: QuickChatPayload
+  ) {
+    return this.handleQuickChat(req, payload);
+  }
+
+  @Post('quick-stream')
+  @UseGuards(AuthGuard)
+  async quickStream(@Req() req: any, @Body() payload: QuickChatPayload, @Res() response: Response) {
+    const studentId = requireStudentIdentity(req, payload?.studentId);
+    return this.streamWithVoice(req, response, studentId, { enabled: payload.prepareVoice === true, speed: 1 },
+      (hooks) => this.handleQuickChat(req, payload, hooks));
+  }
+
+  private async streamWithVoice(
+    req: any,
+    response: Response,
+    actorId: string,
+    voiceOptions: { enabled: boolean; speed: number; singleShortReply?: boolean },
+    generate: (hooks: StreamHooks) => Promise<{ success: boolean; error?: string; reply?: string } | undefined>,
+  ) {
+    const { abortController, dispose } = this.requestCancellation(req);
+    const voiceAbort = new AbortController();
+    const cancelVoice = () => voiceAbort.abort();
+    abortController.signal.addEventListener('abort', cancelVoice, { once: true });
+    if (abortController.signal.aborted) cancelVoice();
+    let firstVoice: {
+      text: string;
+      pending: Promise<{ audio: Awaited<ReturnType<ChatService['generateLocalTtsAudio']>>; error?: string }>;
+    } | undefined;
+    let draft = '';
+    try {
+      return await this.streamResponse(response, async (publish) => {
+        const result = await generate({
+          signal: abortController.signal,
+          onDelta: (text, metadata) => publish({ type: 'delta', text, ...metadata }, abortController.signal),
+          onDraft: voiceOptions.enabled ? (text, metadata) => {
+            if (metadata.speechLanguage !== 'en-US' || firstVoice || voiceAbort.signal.aborted) return;
+            draft += text;
+            if (voiceOptions.singleShortReply && plainSamSpeech(draft).trim().length <= 160) return;
+            const opening = samSpeechOpening(draft);
+            if (!opening) return;
+            firstVoice = {
+              text: opening,
+              pending: this.chatService.generateLocalTtsAudio(opening, 'en-US', 'shimmer', voiceOptions.speed, 'mp3', metadata.speechSubject, true, voiceAbort.signal)
+                .then((audio) => ({ audio }), (error: unknown) => {
+                  if (!voiceAbort.signal.aborted) console.warn('Sam opening audio failed', error);
+                  return { audio: null, error: 'Sam could not prepare the opening audio.' };
+                }),
+            };
+          } : undefined,
+        });
+        if (!result?.success || typeof result.reply !== 'string') return result;
+        const prepared = firstVoice;
+        const reusable = prepared && (!voiceOptions.singleShortReply || plainSamSpeech(result.reply).trim().length > 160)
+          && samSpeechOpening(result.reply) === prepared.text;
+        // Draft audio stays server-side until the complete reply passes homework approval.
+        await publish({ type: 'reply', result, voicePending: !!reusable }, abortController.signal);
+        if (!reusable || !prepared) {
+          voiceAbort.abort();
+          return result;
+        }
+        const voice = await prepared.pending;
+        abortController.signal.throwIfAborted();
+        if (voice.audio?.audioBase64) {
+          this.logVoiceActivity(actorId, 'en-US', voice.audio.voice, voiceOptions.speed);
+        }
+        return {
+          ...result,
+          voiceStart: voice.audio?.audioBase64
+            ? { ...voice.audio, text: prepared.text }
+            : { text: prepared.text, error: voice.error || 'Sam returned empty opening audio.' },
+        };
+      });
+    } catch (error) {
+      if (abortController.signal.aborted) return;
+      throw error;
+    } finally {
+      voiceAbort.abort();
+      abortController.signal.removeEventListener('abort', cancelVoice);
+      dispose();
+    }
+  }
+
+  private async handleQuickChat(
+    req: any,
+    payload: QuickChatPayload,
+    options?: Pick<NonNullable<Parameters<ChatService['handleQuickMessage']>[2]>, 'signal' | 'onDelta' | 'onDraft'>,
   ) {
     const studentId = requireStudentIdentity(req, payload?.studentId);
+    const cancellation = options?.signal ? undefined : this.requestCancellation(req);
+    const signal = options?.signal || cancellation!.abortController.signal;
     try {
       const response = await this.chatService.handleQuickMessage(studentId, payload?.message, {
         recentMessages: payload?.recentMessages,
         homeworkId: payload?.homeworkId,
+        ...options,
+        signal,
       });
+      signal.throwIfAborted();
       return { success: true, ...response, speechLanguage: ('speechLanguage' in response ? response.speechLanguage : '') || spokenLanguage(payload.message, payload.recentMessages) };
-    } catch (e: any) {
-      return { success: false, error: String(e?.message || 'Sam could not answer right now') };
+    } catch (error) {
+      if (signal.aborted) return;
+      console.warn('Quick Sam request failed', error);
+      return { success: false, error: error instanceof Error ? error.message : 'Sam could not answer right now' };
+    } finally {
+      cancellation?.dispose();
     }
   }
 
@@ -122,23 +317,61 @@ export class ChatController {
     @Body() payload: { studentId?: string; text: string; targetLanguage?: string; voice?: string; speed?: number; format?: string; subject?: string; speechPrepared?: boolean }
   ) {
     const id = requireChatIdentity(req, payload.studentId);
-    const tts = await this.chatService.generateLocalTtsAudio(payload?.text, payload?.targetLanguage, payload?.voice, payload?.speed, payload?.format, payload?.subject, payload?.speechPrepared === true);
-    if (!tts?.audioBase64) {
-      return {
-        success: false,
-        error: "Sam's voice explanation is unavailable. Please try again; you can still read the written reply."
-      };
+    const { abortController, dispose } = this.requestCancellation(req);
+    try {
+      const tts = await this.chatService.generateLocalTtsAudio(payload?.text, payload?.targetLanguage, payload?.voice, payload?.speed, payload?.format, payload?.subject, payload?.speechPrepared === true, abortController.signal);
+      abortController.signal.throwIfAborted();
+      if (!tts?.audioBase64) {
+        return {
+          success: false,
+          error: "Sam's voice explanation is unavailable. Please try again; you can still read the written reply."
+        };
+      }
+      if (req.user?.role === 'student') this.logVoiceActivity(id, String(payload?.targetLanguage || 'en-US'), payload?.voice || tts.voice, payload?.speed ?? 1);
+      return { success: true, ...tts };
+    } catch (error) {
+      if (abortController.signal.aborted) return;
+      throw error;
+    } finally {
+      dispose();
     }
+  }
 
-    if (req.user?.role === 'student') this.localFeed.logStudentActivity(id, {
-      type: 'chat',
-      action: 'tts-local',
-      title: 'Voice playback',
-      details: String(payload?.targetLanguage || 'en-US'),
-      meta: { targetLanguage: payload?.targetLanguage || 'en-US', voice: payload?.voice || tts.voice || null, speed: payload?.speed ?? 1 }
-    });
-
-    return { success: true, ...tts };
+  @Post('tts-stream')
+  @UseGuards(AuthGuard)
+  async localTtsStream(
+    @Req() req: any,
+    @Body() payload: { studentId?: string; text: string; targetLanguage?: string; voice?: string; speed?: number; subject?: string; speechPrepared?: boolean },
+    @Res() response: Response,
+  ) {
+    const id = requireChatIdentity(req, payload.studentId);
+    const { abortController, dispose } = this.requestCancellation(req);
+    const { signal } = abortController;
+    try {
+      const audio = await this.chatService.streamLocalTtsAudio(payload?.text, payload?.targetLanguage, payload?.voice, payload?.speed, payload?.subject, payload?.speechPrepared === true, signal);
+      signal.throwIfAborted();
+      if (!audio) {
+        response.status(502).json({ success: false, error: "Sam's voice explanation is unavailable. Please try again; you can still read the written reply." });
+        return;
+      }
+      response.setHeader('Content-Type', audio.mimeType);
+      response.setHeader('Cache-Control', 'no-store, no-transform');
+      response.setHeader('X-Accel-Buffering', 'no');
+      response.flushHeaders();
+      if (req.user?.role === 'student') this.logVoiceActivity(id, String(payload?.targetLanguage || 'en-US'), payload?.voice || audio.voice, payload?.speed ?? 1);
+      for await (const chunk of audio.body) {
+        signal.throwIfAborted();
+        if (!response.write(chunk)) await once(response, 'drain', { signal });
+      }
+      response.end();
+    } catch (error) {
+      if (signal.aborted) return;
+      if (!response.headersSent) throw error;
+      console.warn('Sam voice stream failed', error);
+      response.destroy(error instanceof Error ? error : undefined);
+    } finally {
+      dispose();
+    }
   }
 
   @Post('speech-script')
@@ -148,12 +381,17 @@ export class ChatController {
     @Body() payload: { studentId?: string; text: string; targetLanguage?: string; subject?: string },
   ) {
     requireChatIdentity(req, payload?.studentId);
+    const { abortController, dispose } = this.requestCancellation(req);
     try {
-      const speechText = await this.chatService.prepareSpokenExplanation(payload?.text, payload?.targetLanguage, payload?.subject);
+      const speechText = await this.chatService.prepareSpokenExplanation(payload?.text, payload?.targetLanguage, payload?.subject, abortController.signal);
+      abortController.signal.throwIfAborted();
       return { success: true, speechText };
     } catch (error) {
+      if (abortController.signal.aborted) return;
       console.warn('Sam spoken explanation preparation failed', error);
       return { success: false, error: error instanceof Error ? error.message : 'Sam could not prepare the spoken explanation. Please try again.' };
+    } finally {
+      dispose();
     }
   }
 

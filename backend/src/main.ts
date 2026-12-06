@@ -18,7 +18,11 @@ async function bootstrap() {
     .split(',')
     .map((o) => o.trim())
     .filter(Boolean);
-  app.enableCors({ origin: allowedOrigins.length ? allowedOrigins : true, credentials: true });
+  app.enableCors({
+    origin: allowedOrigins.length ? allowedOrigins : true,
+    credentials: true,
+    exposedHeaders: ['Server-Timing', 'X-Performance-Id'],
+  });
   app.use('/uploads', express.static(path.join(process.cwd(), 'local-data', 'uploads')));
   const port = process.env.PORT || 3000;
   await app.listen(port);

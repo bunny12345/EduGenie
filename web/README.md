@@ -131,6 +131,26 @@ lesson has a physically separate PDF and isolated tutor chunks, not a copy of th
 whole textbook. Deploy the updated backend and website together.
 Run `CI=true npm test -- --watch=false --runInBand --runTestsByPath src/components/SchoolDashboard.test.jsx`.
 
+## Student Unit Tutor streaming
+
+The student AI Tutor shows Sam's text while it is being generated instead of
+waiting for the whole answer. Unit Sam captions also update progressively.
+Partial text is separate from chat history, has no voice action, and disappears
+on Stop, a failed stream, or a change of subject/unit. The final approved reply
+replaces it and supplies the existing followups and voice playback.
+
+If any homework is locked, replies stay hidden until the existing safety review
+approves them, including questions that appear unrelated. AI models, prompts and
+token limits are unchanged. Teacher chat is unchanged; Home Sam uses its own stream below.
+This streams text, not audio, and does not guarantee a shorter full-answer time.
+
+Deploy the backend's `/chat/stream` endpoint first, then rebuild/deploy this
+website with the production API setting from `infra/aws/deploy.sh`. Missing
+stream support, interrupted responses and authorization errors remain visible;
+they are not retried as duplicate chat requests.
+Run `CI=true npm test -- --watchAll=false --runInBand src/chatStreaming.test.js src/components/StudentDashboard.performance.test.jsx`.
+See [the backend protocol](../backend/README.md#student-unit-tutor-streaming).
+
 ## Home Sam voice
 
 Sam shows two small bubbles leading to a cloud while thinking. Home Sam loads
@@ -143,12 +163,65 @@ Home component remains mounted. Browser speech fallback applies a changed
 speed from the next segment if the browser cannot change a spoken utterance.
 The speed setting does not affect lesson AI Tutor playback.
 
-After the text reply arrives, speech starts with a short segment (at most 240
+After the text reply arrives, speech starts with a short segment (at most 160
 characters), with the next segment prepared during playback. Segments play
 sequentially; mute, closing, a new question, recording or unmounting invalidates
 pending audio so old replies cannot restart. Actual startup time still depends
-on the voice service and network; this is not token-streaming chat/audio.
+on the voice service and network. See "Streamed Sam audio" below for byte-level playback.
 Run `CI=true npm test -- --watch=false --runInBand --runTestsByPath src/components/QuickSamBubble.test.jsx`.
+
+Home Sam now uses `/chat/quick-stream` for progressive text and shows an enabled
+Stop button while generating. Partial text is kept out of conversation history
+and removed on Stop/error/close. Fully approved text replaces it before voice
+preparation finishes. If any assignment is locked, draft text still stays hidden
+until the existing homework check completes.
+
+When voice is enabled, the backend can prepare one plain English opening (at most
+160 characters) while generating/reviewing the answer. Audio stays server-side
+until that opening matches the approved reply. The browser reuses it without a
+duplicate TTS request, and prepares the remainder during sequential playback.
+Stop also cancels pending opening audio. Regional speech retains its existing
+complete script/safety verification; prompts, models, voices and speed controls
+are unchanged. Cancelled/rewritten replies can incur a small unused-prefetch cost.
+Deploy the backend and website together; `/chat/quick` mobile callers are unchanged.
+Run the Home tests above together with `src/chatStreaming.test.js`.
+
+## Sam voice startup
+
+Unit Sam also synthesizes a short first segment, prefetching the remainder while
+it plays. Short replies need one TTS request; longer replies use at most two.
+Website Unit Sam now opts into server-side opening preparation during answer
+generation once an English draft exceeds 160 plain characters. The approved
+reply appears in chat and full-screen captions before pending audio finishes.
+Matching opening audio is reused, never played before approval or synthesized
+twice. Stop while awaiting audio keeps the approved text but prevents late speech.
+Short replies retain one whole TTS request. Ordinary text and mobile streams keep
+their original protocol; regional speech keeps complete generation/verification.
+Audio plays sequentially, and lip-sync initialization does not delay playback.
+Both Sam experiences cancel speech preparation and unused synthesis on Stop/close.
+Regional speech is generated and independently verified in full before splitting;
+homework safeguards, prompts, models, voices and speed controls are unchanged.
+There are no additional chat-model calls, but splitting a longer Unit reply can
+add a small TTS request overhead. English retains its 2,200-character voice limit;
+overlong regional Unit scripts are rejected, not silently truncated.
+
+This improves the startup pipeline, not full-answer generation time. Deploy the
+backend voice cancellation changes and this web build together. Actual latency
+and segment-boundary audio quality still need checks after deployment.
+Run the Home Sam tests above together with `src/components/StudentDashboard.performance.test.jsx`.
+
+## Streamed Sam audio
+
+Home Quick Sam and Unit Sam request each voice segment from `POST /chat/tts-stream`
+(same body and auth as `/chat/tts-audio`) and play MP3 bytes through MediaSource
+as they arrive, instead of waiting for the whole segment. A segment prefetched
+during playback keeps downloading in the background, so the next part starts
+from whatever has arrived. `src/samVoiceStream.js` holds this logic. Browsers
+without MP3 MediaSource support (for example iPhone Safari), or a stream that
+fails before any audio arrives, fall back to the existing whole-file
+`/chat/tts-audio` request; Stop never triggers that retry. Server-prepared
+opening audio (`voiceStart`) and the approval/regional-verification rules are
+unchanged. Run `src/samVoiceStream.test.js` with the Sam tests above.
 
 ## Homework help with Home Sam
 

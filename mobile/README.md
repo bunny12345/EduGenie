@@ -8,6 +8,50 @@ contracts remain unchanged.
 
 ## Navigation performance
 
+### Student Unit Tutor streaming
+
+The student AI Tutor shows incoming reply text progressively, including in the
+Unit Sam caption. Partial text has no Play Voice action and is not added to chat
+history. Stop, changing unit/subject, or a failed/incomplete stream removes the
+partial reply. Final followups and existing voice playback use only the completed
+approved answer.
+
+Flutter browser builds use Fetch for `/chat/stream`, since Dio's default XHR
+adapter buffers the whole response. All other browser requests and the native
+Android/iOS Dio adapter are unchanged. Bearer headers still come from `ApiClient`;
+Stop also aborts Fetch while waiting for more bytes. Rebuild/restart a Flutter
+browser session to load this transport change.
+
+Deploy the backend's `/chat/stream` endpoint before rebuilding the app. Requests,
+bearer-token injection and conversation IDs are unchanged. Any locked homework
+keeps the entire reply buffered until the existing safety review approves it;
+Home Quick Sam and teacher chat are unchanged. No AI model or prompt changes are
+included. This improves when text first appears, not necessarily full-answer or
+voice completion time.
+
+Unit Sam voice requests now opt into `prepareVoice: true` on `/chat/stream`.
+The approved `reply` frame updates chat and full-screen captions before pending
+opening audio finishes; only `done` completes the request. Matching plain English
+opening audio is reused while the remainder is prepared, without a duplicate
+opening TTS request. Short replies retain one whole TTS request. Stop preserves
+approved text but cancels pending transport/playback; partial text stays transient.
+Audio-bearing streams allow 512 KiB frames only for this opt-in. Ordinary text,
+teacher and Home Quick Sam contracts are unchanged, as are models and homework
+review. Regional speech still requires complete script generation/verification.
+The opening uses the backend's MP3 clip through the existing MIME-aware player;
+its avatar uses the existing procedural lip-sync fallback, while remainder WAV
+analysis remains unchanged. Deploy backend voice-stream support before updated
+clients and rebuild the app to load this feature. Source/browser changes do not
+update an already-installed Google Play release.
+
+Run `flutter test test/chat_api_service_test.dart test/tutor_stop_test.dart test/tutor_chat_formatting_test.dart test/talk_to_sam_audio_test.dart`.
+Fetch adapter regressions run with `flutter test test/tutor_stream_adapter_test.dart`.
+Its optional real-browser check uses `flutter test --platform chrome
+--dart-define=TUTOR_STREAM_FIXTURE_URL=http://127.0.0.1:<port>
+test/tutor_stream_adapter_test.dart`. The local fixture must accept the
+`fixture-token` bearer token, allow CORS, send one NDJSON delta immediately,
+then delay a successful `done` frame for more than one second.
+
 Student shortcut animations decode at their displayed device-pixel width and
 pause on hidden bottom-navigation tabs; tab state and animations resume when
 reopened. Simultaneous identical teacher roster requests share the in-flight
@@ -44,6 +88,27 @@ Google Play must distribute this feature before it can check later releases;
 verify on a Play-installed, opted-in test account with a newer eligible build.
 
 ## Optional strict mock exams
+
+### Opt-in response timing
+
+Run a diagnostic build with `flutter run --dart-define=PERFORMANCE_LOGGING=true`.
+The default is off; an already-installed build needs rebuilding to enable it.
+`client_performance` JSON entries in the Flutter/device console measure API
+requests through response decoding, and unit Sam voice startup from a playback
+request through the audio player's resume acknowledgement. Voice startup excludes
+the preceding chat generation and is not an acoustic measurement of the first
+sound from the speaker. It does not wait for the full recording to finish playing.
+Errors/cancellations are recorded separately. No request bodies, questions,
+recordings, identities, URLs or authorization headers are added to timing logs.
+Existing application logging is unchanged; no external analytics is added.
+
+When backend diagnostics are enabled, API logs include the generated server
+trace ID and handler time. Client time minus handler time is **not** pure network
+latency: it also includes authentication, upload, decoding and other overhead.
+Use these measurements alongside backend stage timings before selecting a
+faster/cost-efficient model; prompts, model selection, Send and Stop are unchanged.
+
+### Teacher mock tests
 
 The teacher Mock Tests tab separates draft creation, question editing, and
 scheduling. Creating or selecting a test opens its question editor; **View
@@ -293,10 +358,11 @@ stay in English. Requested-language playback creates a complete native spoken
 explanation of the approved teaching, followed by an independent meaning and
 hint/refusal safety check. Home Sam prepares it via `/chat/speech-script` before
 splitting the native script into audio segments; `speechPrepared: true` prevents
-each TTS segment from being regenerated. Talk to Sam prepares inside whole-message TTS.
+each TTS segment from being regenerated. Talk to Sam also prepares the complete
+script once before segmenting it.
 Stale preparation is discarded after mute/close/new questions. Preparation and
 verification incur two model calls and extra startup delay at regional playback
-time; English playback is unchanged. Indian-language quality
+time; English needs no script generation or verification. Indian-language quality
 depends on the configured speech provider and needs real-device checks.
 
 Sam protects only each subject's latest released, active, unsubmitted homework.
@@ -313,7 +379,7 @@ used by both Home Sam and the unit tutor.
 The top-right Home Sam speed menu offers 1x and 2x. It updates current
 and subsequent playback without regenerating the voice, and is retained when
 Sam is closed/reopened within the app session. Lesson AI Tutor speed is unchanged.
-After a chat reply arrives, a short opening segment (at most 240 characters)
+After a chat reply arrives, a short opening segment (at most 160 characters)
 is synthesized first; subsequent segments are prefetched one at a time and
 played sequentially. Mute, close, new questions, microphone use and exam
 restrictions invalidate pending speech to prevent stale or overlapping audio.
@@ -323,6 +389,20 @@ Run `flutter test --no-pub test/quick_sam_audio_test.dart test/quick_sam_bubble_
 for speed controls, short-segment startup, ordered playback and cancellation.
 Native playback/audio quality still needs a device check.
 
+Unit Sam now starts with the same short opening segment, then prefetches one
+combined remainder. Short replies use one TTS request; longer replies use at most
+two, with sequential playback and caption progress across both. Stop cancels
+regional preparation and unused synthesis in both Sam experiences. Regional
+scripts still undergo complete meaning/hint-safety verification before any audio.
+English keeps its 2,200-character voice limit; overlong regional Unit scripts
+are rejected without truncation. Models, prompts, voices, speed controls and
+manual Record/Finish/review/Send remain unchanged. No extra chat-model calls are
+added, though a longer Unit reply can incur a small additional TTS request overhead.
+Deploy the backend voice changes before rebuilding the app. Controlled tests prove
+early playback and cancellation, not a production latency improvement; verify
+startup and segment-boundary audio quality on devices after rollout.
+Run `flutter test --no-pub test/talk_to_sam_audio_test.dart test/quick_sam_audio_test.dart`.
+
 Home Sam and lesson AI Tutor finalize streamed WAV container lengths before
 playback and supply the audio MIME type to the native player. This avoids
 phone decoder failures from unknown RIFF/data sizes and format detection;
@@ -331,6 +411,33 @@ and completion/cancellation releases voice listeners without a fixed 30-second
 cutoff.
 Run `flutter test --no-pub test/sam_audio_source_test.dart test/talk_to_sam_audio_test.dart test/quick_sam_audio_test.dart`
 for WAV compatibility, both playback paths, errors and cancellation.
+
+### Streamed Sam voice (Android)
+
+On Android, Home Quick Sam and AI Tutor Sam play each spoken part while it is
+still downloading from the authenticated `/chat/tts-stream` MP3 endpoint
+(same model, voice, style and speed as `/chat/tts-audio`). `audioplayers`
+cannot send the bearer token or a POST body, so
+`lib/services/sam_voice_stream_server_io.dart` relays the bytes to the player
+from `127.0.0.1` on a random 256-bit path that stops working when the part is
+stopped or finished. `res/xml/network_security_config.xml` permits cleartext
+only for `127.0.0.1`; all other traffic keeps Android's HTTPS-only default.
+The next part keeps downloading while the current one plays. Speech still
+starts only after the full reply is approved, and regional speech is still
+verified first.
+
+Android's `MediaPlayer` reads HTTP sources in 64 KB blocks, so playback starts
+after roughly 64–140 KB (3–7 s of speech) has arrived. Longer parts gain the
+most; very short parts finish downloading at about the same time. If streaming
+fails before any audio arrives, Sam falls back to the previous whole-clip WAV
+request; if the player rejects the stream, it plays the downloaded MP3 bytes.
+Stop never triggers either retry. A stream that breaks mid-playback shows the
+usual voice error.
+
+Streamed MP3 cannot be analysed for loudness, so those parts use the avatar's
+procedural lip-sync, as the server-prepared opening clip already did. iOS
+(AVPlayer needs the total length before starting) and Flutter web keep the
+whole-clip path. Run `flutter test --no-pub test/sam_voice_stream_test.dart test/talk_to_sam_audio_test.dart`.
 
 ## Student Home design
 

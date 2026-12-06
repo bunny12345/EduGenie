@@ -85,7 +85,8 @@ test('homework help opens automatically, retains its id on follow-ups, and clear
   const started = jest.fn();
   const view = render(<QuickSamBubble studentId="student" homeworkHelpRequest={{ homeworkId: 'homework-a' }} onHomeworkHelpStarted={started} />);
   await waitFor(() => expect(sendQuickSamChat).toHaveBeenCalledTimes(1));
-  expect(sendQuickSamChat).toHaveBeenLastCalledWith('student', HOMEWORK_HELP_PROMPT, [], expect.any(AbortSignal), 'homework-a');
+  expect(sendQuickSamChat).toHaveBeenLastCalledWith('student', HOMEWORK_HELP_PROMPT, [], expect.any(AbortSignal), 'homework-a',
+    expect.objectContaining({ onDelta: expect.any(Function), onReply: expect.any(Function), prepareVoice: true }));
   expect(started).toHaveBeenCalledTimes(1);
   view.rerender(<QuickSamBubble studentId="student" onHomeworkHelpStarted={started} />);
   expect(await screen.findByText('First short sentence. Then the rest of the answer.')).toBeInTheDocument();
@@ -119,9 +120,61 @@ test('splits a short first segment and bounded remaining segments without losing
   const text = `A quick introduction. ${'More explanation without sentence breaks '.repeat(60)}`;
   const parts = splitSamSpeech(text);
   expect(parts[0]).toBe('A quick introduction.');
-  expect(parts[0].length).toBeLessThanOrEqual(240);
+  expect(parts[0].length).toBeLessThanOrEqual(160);
   expect(parts.slice(1).every((part) => part.length <= 600)).toBe(true);
   expect(parts.join(' ')).toBe(text.trim());
+  const longOpening = `${'A long opening without punctuation '.repeat(12)}. Next step.`;
+  expect(splitSamSpeech(longOpening)[0].length).toBeLessThanOrEqual(160);
+  expect(splitSamSpeech(longOpening).join(' ')).toBe(longOpening);
+});
+
+test('Home shows partial text promptly and reuses opening audio only after full approval', async () => {
+  const model = deferred();
+  const voice = deferred();
+  const reply = 'First safe sentence \u{1f355}. More explanation.';
+  sendQuickSamChat.mockImplementationOnce(async (...args) => {
+    args[5].onDelta(reply);
+    await model.promise;
+    args[5].onReply({ reply, success: true, followups: ['Explain again'] }, true);
+    await voice.promise;
+    return { reply, speechLanguage: 'en-US', voiceStart: { ...tts, text: 'First safe sentence.' } };
+  });
+  open();
+  await ask();
+  expect(await screen.findByLabelText("Sam's reply in progress")).toHaveTextContent(reply);
+  expect(players).toHaveLength(0);
+  expect(generateLocalTtsAudio).not.toHaveBeenCalled();
+  await act(async () => model.resolve());
+  expect(screen.queryByLabelText("Sam's reply in progress")).not.toBeInTheDocument();
+  expect(screen.getByText(reply)).toBeInTheDocument();
+  expect(players).toHaveLength(0);
+  await act(async () => voice.resolve());
+  await waitFor(() => expect(players).toHaveLength(1));
+  expect(generateLocalTtsAudio).toHaveBeenCalledTimes(1);
+  expect(generateLocalTtsAudio.mock.calls[0][0]).toBe('More explanation.');
+});
+
+test('Stop cancels a pending Home reply and discards partial text and late audio', async () => {
+  const held = deferred();
+  let options;
+  sendQuickSamChat.mockImplementationOnce(async (...args) => {
+    options = args[5];
+    options.onDelta('Unfinished old answer');
+    await held.promise;
+    options.onReply({ success: true, reply: 'Late old answer' }, true);
+    return { reply: 'Late old answer', voiceStart: { ...tts, text: 'Late old answer' } };
+  });
+  open();
+  await ask();
+  expect(await screen.findByLabelText("Sam's reply in progress")).toHaveTextContent('Unfinished old answer');
+  fireEvent.click(screen.getByRole('button', { name: 'Stop Sam replying' }));
+  expect(sendQuickSamChat.mock.calls[0][3].aborted).toBe(true);
+  expect(screen.queryByLabelText("Sam's reply in progress")).not.toBeInTheDocument();
+  await act(async () => held.resolve());
+  expect(screen.queryByText('Late old answer')).not.toBeInTheDocument();
+  expect(players).toHaveLength(0);
+  await ask('New question');
+  expect(sendQuickSamChat.mock.calls[1][2].every((turn) => turn.role !== 'assistant')).toBe(true);
 });
 
 test('plays the short first segment before remaining speech is ready, with no overlapping segments', async () => {
@@ -134,7 +187,7 @@ test('plays the short first segment before remaining speech is ready, with no ov
   await ask();
   await waitFor(() => expect(players).toHaveLength(1));
   expect(prepareSamSpeech).toHaveBeenCalledTimes(1);
-  expect(prepareSamSpeech).toHaveBeenCalledWith('First short sentence. Then the rest of the answer.', 'te-IN', 'student', 'Science');
+  expect(prepareSamSpeech).toHaveBeenCalledWith('First short sentence. Then the rest of the answer.', 'te-IN', 'student', 'Science', expect.any(AbortSignal));
   expect(generateLocalTtsAudio.mock.calls[0][0]).toBe('ఇది మొదటి concept.');
   expect(generateLocalTtsAudio.mock.calls.map((call) => call[0]).join(' ')).toBe(speechText);
   expect(generateLocalTtsAudio.mock.calls[0][1]).toBe('te-IN');

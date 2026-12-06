@@ -1,5 +1,126 @@
 # AcademiX Backend Prototype
 
+## Opt-in latency diagnostics
+
+Set `PERFORMANCE_LOGGING=true` on the backend and restart it to enable one
+`request_performance` JSON log per HTTP controller request. It is off by default.
+Logs contain a generated trace ID, controller/action, outcome, handler duration,
+stage durations/call counts, and returned OpenAI chat token usage (including
+cached input tokens where supplied). No questions, replies, recordings, images,
+user IDs, URLs, query parameters or credentials are added to these logs.
+Existing application/activity logging is unchanged.
+
+Tutor stages cover history/curriculum/homework reads, input embedding, chat
+preparation, model calls, homework-safety checks, regional speech preparation
+and verification, audio generation/download, and transcription. Stage durations
+are inclusive and may overlap: do not sum them as total request time.
+Failed/cancelled requests include unfinished stage time up to completion.
+Background work after the handler returns is excluded.
+
+`Server-Timing` and `X-Performance-Id` response headers are emitted only when
+enabled. Browser DevTools can inspect them; mobile diagnostics can correlate
+them with the client request. Handler timing starts after authentication guards;
+it excludes network, body upload/parsing and most response serialization/transfer.
+Token usage is not a billing estimate and does not account for audio, embeddings,
+missing usage or provider retries without returned usage.
+
+Use a short observation window with normal, authorized school interactions.
+Compare median/p95 timings, error/cancellation counts and token use across text,
+photo, English voice and regional voice scenarios before changing models or
+compute. Disable diagnostics afterward to avoid unnecessary log volume.
+This instrumentation adds no AI calls and changes no models or service tiers.
+Run `TS_NODE_TRANSPILE_ONLY=1 node --test -r ts-node/register src/shared/request-performance.test.ts src/chat/chat.performance.test.ts`.
+
+## Student Unit Tutor streaming
+
+`POST /chat/stream` accepts the same authenticated payload as `POST /chat`,
+which keeps its existing JSON response for older clients and teacher flows.
+The streaming response is `application/x-ndjson`: each line is a JSON object
+with `type: "delta"` and `text`, `type: "done"` and the original successful
+`result` envelope, or `type: "error"` and `error`. Blank heartbeat lines every
+ten seconds keep idle connections alive. A closed connection aborts model
+generation; backpressure is respected. EOF without `done` is an error, never a
+completed answer.
+
+Only student Unit replies with no locked homework stream live. If any assignment
+requires the existing homework review, the draft and any rewrites remain hidden;
+only the approved final result is sent. This conservative gate also applies to
+apparently unrelated questions while locked homework exists. There are no new
+classification/model calls, and prompts, models, token limits and safety rules
+are unchanged. OpenAI streams tokens; existing Ollama/mock fallback paths remain
+buffered. Teacher UI calls are unchanged; web Home Sam uses its separate stream below.
+
+Web/mobile keep partial text separate from conversation history, remove it on
+Stop/error/context changes, and use the final result for followups and voice.
+Voice still starts only after completion/approval; this is not audio streaming.
+Website Unit Sam additionally opts into `prepareVoice: true` for student voice
+requests. These requests receive an approved `reply` frame before the audio-bearing
+`done`, using the same approval-gated opening prefetch described below at the
+existing Unit speed (1.15). Only drafts longer than 160 plain characters prefetch
+an opening, preserving one whole TTS request for short replies. The website reuses
+matching audio and allows 512 KiB frames for this opt-in only. Ordinary Unit/mobile
+streams and teacher callers retain the original delta/done/error protocol.
+Deploy the backend before updated clients. The existing CloudFront `chat*`
+behavior and tutor/exam guard already cover this subpath; no new prefix is needed.
+Streaming headers are sent before generation, so final `Server-Timing` headers
+are unavailable; opt-in backend timing logs still cover the complete handler,
+and mobile request timing ends after stream decoding.
+
+Run `TS_NODE_TRANSPILE_ONLY=1 node --test -r ts-node/register src/llm/openai-stream.test.ts src/chat/chat.performance.test.ts`.
+
+### Home Quick Sam streaming and English audio startup
+
+Web Home Sam opts into authenticated `POST /chat/quick-stream`; `/chat/quick`
+remains compatible with mobile and non-streaming callers. It accepts the same
+message/history/homework fields plus `prepareVoice: true` when voice is enabled.
+Its NDJSON deltas follow the same conservative homework gate as Unit Sam; any
+locked assignment keeps draft text hidden. The out-of-scope sentinel is withheld.
+An additional `reply` frame carries the fully approved result and `voicePending`
+flag, so final text does not wait for audio. The `done` result can include
+`voiceStart: { text, audioBase64, mimeType, ... }` or an explicit voice error.
+Web limits audio-bearing frames to 512 KiB; ordinary Unit text frames retain 64 KiB.
+
+For eligible plain English openings, one short TTS segment is prepared during
+model generation and homework review. This draft audio never leaves the server
+until its text matches the complete approved reply's opening; rewritten/failed
+answers discard it. Stop/disconnect cancels generation, review and prefetched
+audio. Clients reuse the opening and synthesize only the remaining segments.
+Muted requests do not prefetch audio. Regional/complex-formatted speech retains
+its existing preparation and full verification. Models, prompts, voice and speed
+are unchanged; no extra chat-model calls are added. An unused prefetch can still
+incur bounded TTS cost before cancellation. Early text remains intentionally
+unavailable while homework approval is required.
+
+## Tutor curriculum retrieval
+
+Student Unit Tutor and the teacher AI Assistant reuse indexed chunks and
+document names for repeated questions from the same account and unit. The
+process-local cache expires after 60 seconds, coalesces concurrent reads, and
+uses least-recently-used eviction with a 32-entry / 16 MiB serialized-data
+budget. Oversized and empty materials are returned normally but not retained;
+failed reads are retried on the next request. No questions or AI answers are
+stored in this curriculum cache.
+
+Existing lesson/account checks, question embeddings, ranking, homework checks,
+prompts and AI models remain unchanged. Curriculum creation, edits, visibility
+changes, document uploads/indexing, deletions and bulk PDF publication invalidate
+affected material and the existing Home Quick Sam class-context cache. Reads
+that overlap an invalidation cannot restore an old cache entry.
+Permanent school deletion clears curriculum caches before and after its database
+operation, including on failure.
+
+Invalidation is local to one backend process. Direct database edits or writes
+from another process use the expiry fallback (60 seconds for Unit material;
+the existing five-minute Home context expiry). A multi-instance deployment
+would need shared invalidation before promising immediate cross-instance
+refresh. Subject-wide Unit fallback and other learning/game retrieval paths
+are unchanged. This backend-only change serves both web and mobile; it requires
+backend deployment, not an app release.
+
+Run `TS_NODE_TRANSPILE_ONLY=1 node --test -r ts-node/register src/shared/curriculum-material-cache.test.ts src/chat/chat.performance.test.ts`.
+The latency regression compares cold and warm reads with a stubbed model and
+simulated database delay; it is not a production speed guarantee.
+
 ## Class timetables
 
 Before deploying the timetable interfaces, apply
@@ -43,20 +164,34 @@ other subjects' stronger embedding matches cannot crowd out that Unit.
 Non-English playback generates one complete, originally phrased spoken explanation
 from the approved teaching, then independently verifies meaning, facts and hint/refusal
 boundaries using the existing LLM. Unsafe or malformed results are withheld with an error.
-Home Quick Sam calls authenticated `POST /chat/speech-script` with
+Home Quick Sam and Unit Sam call authenticated `POST /chat/speech-script` with
 `text`, `targetLanguage`, `studentId` and `subject`, receiving `{ success: true, speechText }`.
-It splits that verified native script, not the English reply, and sends its audio
+They split the verified native script, not the English reply, and send its audio
 segments to `/chat/tts-audio` with `speechPrepared: true` to avoid per-segment regeneration.
-Tutor whole-message TTS prepares and verifies inside `/chat/tts-audio` instead.
+Whole-message callers can still prepare and verify inside `/chat/tts-audio`.
 Preparation accepts at most 12,000 characters; a TTS segment accepts at most 2,200
 characters. Regional explanations are never silently truncated; ask for a shorter
 explanation if whole-message playback exceeds the segment limit.
 This adds two model calls (generation plus verification), usage cost and startup
-delay at regional playback time, not to the initial written reply. English retains
-its existing playback path. No new provider or paid subscription is
-added. Non-Indian voice languages are excluded. Support and pronunciation vary
+delay at regional playback time, not to the initial written reply. English needs
+no speech-script generation or verification. No new provider or paid subscription
+is added. Non-Indian voice languages are excluded. Support and pronunciation vary
 by the configured provider; verify with native speakers before rollout.
 Unit/source boundaries and exam access checks remain unchanged.
+
+Home and Unit Sam now synthesize an opening segment of at most 160 characters
+and prepare the next audio segment during sequential playback. Unit Sam uses
+one request for short scripts and at most two for longer scripts. There are no
+additional chat-model calls or model changes; splitting longer Unit audio can
+add a small TTS request overhead. Both `/chat/speech-script` and `/chat/tts-audio`
+abort model/provider work on disconnect, including unused prefetched audio.
+Full reply approval and regional verification still precede playback.
+`POST /chat/tts-stream` accepts the `/chat/tts-audio` body and identity checks but
+returns raw `audio/mpeg` bytes as the provider produces them (JSON `502` if the
+voice fails before audio starts). It uses the same model, voice, instructions and
+speed, adds no model calls, and aborts the provider request on disconnect.
+Deploy the backend changes with updated web/mobile clients; controlled startup
+tests do not establish actual production latency or audio quality.
 
 Web and mobile Home Sam speak a local greeting on ordinary opening, asking what
 the student wants to learn. This greeting is excluded from model history and does

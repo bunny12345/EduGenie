@@ -54,6 +54,19 @@ class _SendingTutor extends TutorNotifier {
   }
 }
 
+class _StreamingTutor extends _SendingTutor {
+  @override
+  TutorState build() => super.build().copyWith(streamingReply: 'A partial answer');
+}
+
+class _ApprovedTutor extends _SendingTutor {
+  @override
+  TutorState build() => super.build().copyWith(
+    approvedReply: 'An approved explanation.',
+    messages: [ChatMessage.ai('An approved explanation.')],
+  );
+}
+
 class _VoiceTutor extends TalkToSamNotifier {
   String? sent;
 
@@ -87,6 +100,46 @@ class _IdleVoiceTutor extends TalkToSamNotifier {
 }
 
 void main() {
+  testWidgets('Sam captions show approved text while audio is still pending', (tester) async {
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        examAccessProvider.overrideWith((ref) => Stream.value(const ExamAccess())),
+        studentSubjectsProvider.overrideWith((ref) => ['Mathematics']),
+        dashboardProvider.overrideWith((ref) async => const DashboardData()),
+        curriculumLessonsProvider('Mathematics').overrideWith((ref) async => []),
+        tutorProvider.overrideWith(_ApprovedTutor.new),
+        talkToSamProvider.overrideWith(_VoiceTutor.new),
+      ],
+      child: const MaterialApp(home: StudentAiTutorScreen()),
+    ));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('An approved explanation.'), findsNWidgets(2));
+    expect(find.text('Stop'), findsWidgets);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('an in-progress reply is visible without a voice action', (tester) async {
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        examAccessProvider.overrideWith((ref) => Stream.value(const ExamAccess())),
+        studentSubjectsProvider.overrideWith((ref) => ['Mathematics']),
+        curriculumLessonsProvider('Mathematics').overrideWith((ref) async => []),
+        tutorProvider.overrideWith(_StreamingTutor.new),
+        talkToSamProvider.overrideWith(_IdleVoiceTutor.new),
+      ],
+      child: const MaterialApp(home: StudentAiTutorScreen()),
+    ));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('A partial answer'), findsOneWidget);
+    expect(find.text('Play Voice'), findsNothing);
+    expect(find.text('Stop'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('a camera photo is added to the existing tutor image preview', (
     tester,
   ) async {

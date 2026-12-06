@@ -306,27 +306,87 @@ async function getJsonChecked(url, label) {
   return checkSuccess(data, label);
 }
 
-export async function sendChat(studentId, message, personality, conversationId, recentMessages, imageDataUrl, imageDataUrls, imageNames, lessonId, lessonTitle, lessonSubject, signal) {
+async function readChatStream(res, onDelta, signal, onReply, maxFrameSize = 64 * 1024) {
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/x-ndjson')) {
+    if (!contentType.includes('application/json')) throw new Error('AI streaming is unavailable. Please check the backend deployment.');
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || data.message || 'Chat request failed');
+    return checkSuccess(data, 'sendChat');
+  }
+  if (!res.ok || !res.body?.getReader) throw new Error('Unable to start the AI response stream. Please try again.');
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let buffer = '';
+  let ended = false;
+  const event = (line) => {
+    let data;
+    try { data = JSON.parse(line); }
+    catch { throw new Error('The AI service returned an invalid response stream. Please retry.'); }
+    if (data?.type === 'error') throw new Error(data.error || 'Sam could not finish the reply. Please retry.');
+    if (data?.type === 'delta' && typeof data.text === 'string') {
+      onDelta(data.text);
+      return null;
+    }
+    if (data?.type === 'reply' && onReply && data.result?.success === true && typeof data.result.reply === 'string' && data.result.reply.trim()) {
+      onReply(data.result, data.voicePending === true);
+      return null;
+    }
+    if (data?.type === 'done' && data.result?.success === true && typeof data.result.reply === 'string' && data.result.reply.trim()) {
+      return data.result;
+    }
+    throw new Error('The AI service returned an invalid response stream. Please retry.');
+  };
+  try {
+    while (true) {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      const { value, done } = await reader.read();
+      ended = done;
+      buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
+      let boundary;
+      while ((boundary = buffer.indexOf('\n')) >= 0 || (done && buffer.length)) {
+        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        if (boundary < 0) boundary = buffer.length;
+        const line = buffer.slice(0, boundary).trim();
+        buffer = buffer.slice(boundary + 1);
+        if (line.length > maxFrameSize) throw new Error('The AI response stream is too large. Please retry.');
+        if (!line) continue;
+        const result = event(line);
+        if (result) return result;
+      }
+      if (buffer.length > maxFrameSize) throw new Error('The AI response stream is too large. Please retry.');
+      if (done) throw new Error("Sam's reply was interrupted. Please retry.");
+    }
+  } finally {
+    if (!ended) await reader.cancel().catch(() => console.warn('Tutor response stream could not be cancelled.'));
+    reader.releaseLock();
+  }
+}
+
+export async function sendChat(studentId, message, personality, conversationId, recentMessages, imageDataUrl, imageDataUrls, imageNames, lessonId, lessonTitle, lessonSubject, signal, onDelta, options) {
   const headers = await authHeaders();
-  const res = await fetch(`${API_BASE}/chat`, {
+  const res = await fetch(`${API_BASE}/chat${onDelta ? '/stream' : ''}`, {
     method: 'POST',
-    headers,
+    headers: onDelta ? { ...headers, Accept: 'application/x-ndjson' } : headers,
     signal,
-    body: JSON.stringify({ studentId, message, personality, conversationId, recentMessages, imageDataUrl, imageDataUrls, imageNames, lessonId, lessonTitle, lessonSubject })
+    body: JSON.stringify({ studentId, message, personality, conversationId, recentMessages, imageDataUrl, imageDataUrls, imageNames, lessonId, lessonTitle, lessonSubject,
+      ...(onDelta && options?.prepareVoice ? { prepareVoice: true } : {}) })
   });
-  return res.json();
+  return onDelta ? readChatStream(res, onDelta, signal, options?.onReply, options?.prepareVoice ? 512 * 1024 : undefined) : res.json();
 }
 
 // Home-page "Quick Sam" bubble: answers from all of the class's subjects,
 // with no subject/lesson filter. The backend stores nothing.
-export async function sendQuickSamChat(studentId, message, recentMessages, signal, homeworkId) {
+export async function sendQuickSamChat(studentId, message, recentMessages, signal, homeworkId, options) {
   const headers = await authHeaders();
-  const res = await fetch(`${API_BASE}/chat/quick`, {
+  const res = await fetch(`${API_BASE}/chat/${options?.onDelta ? 'quick-stream' : 'quick'}`, {
     method: 'POST',
-    headers,
+    headers: options?.onDelta ? { ...headers, Accept: 'application/x-ndjson' } : headers,
     signal,
-    body: JSON.stringify({ studentId, message, recentMessages, ...(homeworkId ? { homeworkId } : {}) })
+    body: JSON.stringify({ studentId, message, recentMessages, ...(homeworkId ? { homeworkId } : {}),
+      ...(options?.prepareVoice ? { prepareVoice: true } : {}) })
   });
+  if (options?.onDelta) return readChatStream(res, options.onDelta, signal, options.onReply, 512 * 1024);
   const data = await res.json();
   return checkSuccess(data, 'sendQuickSamChat');
 }
@@ -343,24 +403,42 @@ export async function getLearningTimeline(studentId, limit = 20) {
   return getJsonChecked(url, 'getLearningTimeline');
 }
 
-export async function prepareSamSpeech(text, targetLanguage, studentId, subject = '') {
+export async function prepareSamSpeech(text, targetLanguage, studentId, subject = '', signal) {
   const res = await fetch(`${API_BASE}/chat/speech-script`, {
     method: 'POST',
     headers: await authHeaders(),
+    signal,
     body: JSON.stringify({ text, targetLanguage, studentId, subject }),
   });
   return checkSuccess(await res.json(), 'prepareSamSpeech');
 }
 
-export async function generateLocalTtsAudio(text, targetLanguage = 'en-US', studentId, voice, speed = 1, subject = '', speechPrepared = false) {
+export async function generateLocalTtsAudio(text, targetLanguage = 'en-US', studentId, voice, speed = 1, subject = '', speechPrepared = false, signal) {
   const headers = await authHeaders();
   const res = await fetch(`${API_BASE}/chat/tts-audio`, {
     method: 'POST',
     headers,
+    signal,
     body: JSON.stringify({ text, targetLanguage, studentId, voice, speed, subject, speechPrepared })
   });
   const data = await res.json();
   return checkSuccess(data, 'generateLocalTtsAudio');
+}
+
+// Same request as generateLocalTtsAudio, but resolves with the raw MP3 response
+// as soon as the backend starts sending audio bytes.
+export async function streamLocalTtsAudio(text, targetLanguage = 'en-US', studentId, voice, speed = 1, subject = '', speechPrepared = false, signal) {
+  const res = await fetch(`${API_BASE}/chat/tts-stream`, {
+    method: 'POST',
+    headers: await authHeaders(),
+    signal,
+    body: JSON.stringify({ text, targetLanguage, studentId, voice, speed, subject, speechPrepared })
+  });
+  if (!res.ok || !res.body || !/^audio\//.test(res.headers.get('content-type') || '')) {
+    const data = await res.json().catch(() => null);
+    throw new Error(data?.error || 'Sam’s streamed voice is unavailable');
+  }
+  return res;
 }
 
 export async function transcribeTutorAudio(studentId, payload) {

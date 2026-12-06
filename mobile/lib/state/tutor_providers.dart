@@ -57,6 +57,8 @@ class TutorState {
   final List<ChatMessage> messages;
   final bool loadingHistory;
   final bool sending;
+  final String streamingReply;
+  final String approvedReply;
   final String? error;
   final List<String> followups;
 
@@ -86,6 +88,8 @@ class TutorState {
     this.messages = const [],
     this.loadingHistory = false,
     this.sending = false,
+    this.streamingReply = '',
+    this.approvedReply = '',
     this.error,
     this.followups = const [],
     this.dueReviewNudge,
@@ -112,6 +116,8 @@ class TutorState {
     List<ChatMessage>? messages,
     bool? loadingHistory,
     bool? sending,
+    String? streamingReply,
+    String? approvedReply,
     String? error,
     List<String>? followups,
     DueReviewNudge? dueReviewNudge,
@@ -144,6 +150,8 @@ class TutorState {
         messages: messages ?? this.messages,
         loadingHistory: loadingHistory ?? this.loadingHistory,
         sending: sending ?? this.sending,
+        streamingReply: streamingReply ?? this.streamingReply,
+        approvedReply: approvedReply ?? this.approvedReply,
         error: error,
         followups: followups ?? this.followups,
         dueReviewNudge: dueReviewNudge ?? this.dueReviewNudge,
@@ -294,10 +302,13 @@ class TutorNotifier extends Notifier<TutorState> {
     _sendToken = null;
     _sendEpoch++;
     token.cancel();
-    state = state.copyWith(sending: false);
+    state = state.copyWith(sending: false, streamingReply: '', approvedReply: '');
   }
 
-  Future<ChatMessage?> sendMessage(String text) async {
+  Future<ChatMessage?> sendMessage(String text, {
+    bool prepareVoice = false,
+    void Function(Map<String, dynamic>)? onVoiceStart,
+  }) async {
     final trimmed = text.trim();
     final lesson = state.lesson;
     final images = state.chatImages;
@@ -312,7 +323,17 @@ class TutorNotifier extends Notifier<TutorState> {
     final token = CancelToken();
     _sendToken = token;
     _sendEpoch++;
-    state = state.copyWith(messages: [...historyBeforeSend, userMsg], sending: true, error: null, followups: const [], chatImages: const []);
+    state = state.copyWith(messages: [...historyBeforeSend, userMsg], sending: true, streamingReply: '', approvedReply: '', error: null, followups: const [], chatImages: const []);
+    ChatMessage? acceptedReply;
+    void acceptReply(Map<String, dynamic> result) {
+      if (!ref.mounted || !identical(_sendToken, token) || token.isCancelled || acceptedReply != null) return;
+      final aiMsg = ChatMessage.ai(result['reply'].toString(),
+        speechLanguage: result['speechLanguage'] as String? ?? 'en-US',
+        speechSubject: result['speechSubject'] as String? ?? '');
+      acceptedReply = aiMsg;
+      final followups = (result['followups'] as List? ?? []).map((f) => f.toString()).toList();
+      state = state.copyWith(messages: [...state.messages, aiMsg], streamingReply: '', approvedReply: aiMsg.text, followups: followups);
+    }
 
     try {
       final recent = historyBeforeSend
@@ -330,21 +351,37 @@ class TutorNotifier extends Notifier<TutorState> {
             imageDataUrls: images.map((i) => i.dataUrl).toList(),
             imageNames: images.map((i) => i.name).toList(),
             cancelToken: token,
+            onDelta: (text) {
+              if (identical(_sendToken, token) && !token.isCancelled && acceptedReply == null) {
+                state = state.copyWith(streamingReply: state.streamingReply + text);
+              }
+            },
+            prepareVoice: prepareVoice,
+            onReply: prepareVoice ? acceptReply : null,
           );
       if (!identical(_sendToken, token)) return null;
-      final aiMsg = ChatMessage.ai(res['reply'].toString(), speechLanguage: res['speechLanguage'] as String? ?? 'en-US', speechSubject: res['speechSubject'] as String? ?? '');
-      final followups = (res['followups'] as List? ?? []).map((f) => f.toString()).toList();
+      acceptReply(res);
+      final voiceStart = res['voiceStart'];
+      if (voiceStart != null) {
+        if (voiceStart is! Map) throw const FormatException('Sam returned invalid opening audio.');
+        onVoiceStart?.call(Map<String, dynamic>.from(voiceStart));
+      }
       _sendToken = null;
       _sendEpoch++;
-      state = state.copyWith(messages: [...state.messages, aiMsg], sending: false, followups: followups);
-      return aiMsg;
+      state = state.copyWith(sending: false, streamingReply: '', approvedReply: '');
+      return acceptedReply;
     } catch (e) {
       if (!identical(_sendToken, token)) return null;
       _sendToken = null;
       final message = e.toString().replaceFirst('Exception: ', '');
-      final errMsg = ChatMessage.ai('⚠️ $message');
       _sendEpoch++;
-      state = state.copyWith(messages: [...state.messages, errMsg], sending: false, error: message);
+      if (acceptedReply != null) {
+        state = state.copyWith(sending: false, streamingReply: '', approvedReply: '',
+          error: 'Sam’s voice was interrupted. You can still read the written reply.');
+        return null;
+      }
+      final errMsg = ChatMessage.ai('⚠️ $message');
+      state = state.copyWith(messages: [...state.messages, errMsg], sending: false, streamingReply: '', approvedReply: '', error: message);
       return errMsg;
     }
   }

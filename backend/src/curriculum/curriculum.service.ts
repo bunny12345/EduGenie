@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
 import { SupabaseService } from '../supabase.service';
+import { CurriculumMaterialCache } from '../shared/curriculum-material-cache';
 import { EmbeddingsService } from '../embeddings/embeddings.service';
 import { FlashcardsService } from '../games/flashcards.service';
 import { QuizRushService } from '../games/quiz-rush.service';
@@ -71,7 +72,8 @@ export class CurriculumService {
     private readonly embeddings: EmbeddingsService,
     private readonly flashcards: FlashcardsService,
     private readonly quizRush: QuizRushService,
-    private readonly llm: LlmService
+    private readonly llm: LlmService,
+    private readonly materials: CurriculumMaterialCache = new CurriculumMaterialCache()
   ) {}
 
   private normalizeClassNames(value: any): string[] {
@@ -279,6 +281,7 @@ export class CurriculumService {
     const created = await this.db.client.from('lessons').insert(row).select('*');
     const lesson = Array.isArray((created as any)?.data) ? (created as any).data[0] : null;
     if (!lesson) throw new Error((created as any)?.error?.message || 'Failed to create lesson');
+    this.materials.invalidate(String(lesson.id));
 
     const visibleClassNames = this.normalizeClassNames([
       ...(Array.isArray(input.visibleClassNames) ? input.visibleClassNames : []),
@@ -481,6 +484,7 @@ export class CurriculumService {
       }
       throw error;
     } finally {
+      for (const lessonId of lessonIds) this.materials.invalidate(lessonId);
       preview.publishing = false;
       this.pdfImportScopes.delete(scope);
     }
@@ -516,7 +520,12 @@ export class CurriculumService {
       changes.order_index = Number(input.orderIndex);
     }
 
-    await this.db.client.from('lessons').update(changes).eq('id', lessonId);
+    this.materials.invalidate(lessonId);
+    try {
+      await this.db.client.from('lessons').update(changes).eq('id', lessonId);
+    } finally {
+      this.materials.invalidate(lessonId);
+    }
 
     // The orchard names chapters after the lesson, so a rename must follow
     // through immediately rather than waiting for the next student visit.
@@ -552,10 +561,15 @@ export class CurriculumService {
 
     // Explicit deletes keep this correct even where the cascade is not in place
     // (e.g. the file-backed mock client used by the offline smoke tests).
-    await this.db.client.from('lesson_chunks').delete().eq('lesson_id', lessonId);
-    await this.db.client.from('lesson_documents').delete().eq('lesson_id', lessonId);
-    await this.db.client.from('lesson_class_visibility').delete().eq('lesson_id', lessonId);
-    await this.db.client.from('lessons').delete().eq('id', lessonId);
+    this.materials.invalidate(lessonId);
+    try {
+      await this.db.client.from('lesson_chunks').delete().eq('lesson_id', lessonId);
+      await this.db.client.from('lesson_documents').delete().eq('lesson_id', lessonId);
+      await this.db.client.from('lesson_class_visibility').delete().eq('lesson_id', lessonId);
+      await this.db.client.from('lessons').delete().eq('id', lessonId);
+    } finally {
+      this.materials.invalidate(lessonId);
+    }
 
     await this.resequenceSubjectClass(schoolId, String(lesson.subject || ''), String(lesson.class_name || ''));
     return { lessonId, deleted: true };
@@ -613,8 +627,13 @@ export class CurriculumService {
     if (!doc) throw new Error('Document not found');
     if (String(doc.lesson_id || '') !== lessonId) throw new Error('Document does not belong to this lesson');
 
-    await this.db.client.from('lesson_chunks').delete().eq('document_id', documentId);
-    await this.db.client.from('lesson_documents').delete().eq('id', documentId);
+    this.materials.invalidate(lessonId);
+    try {
+      await this.db.client.from('lesson_chunks').delete().eq('document_id', documentId);
+      await this.db.client.from('lesson_documents').delete().eq('id', documentId);
+    } finally {
+      this.materials.invalidate(lessonId);
+    }
     this.removeStoredFile(doc.file_url);
 
     // Rebuild the derived content from the remaining chunks (or clear it if the
@@ -724,15 +743,20 @@ export class CurriculumService {
     const toInsert = payloads.filter((row) => !existingByClass.has(row.class_name));
     const toUpdate = payloads.filter((row) => existingByClass.has(row.class_name));
 
-    if (toUpdate.length) {
-      await this.db.client.from('lesson_class_visibility')
-        .update({ teacher_id: teacherId, is_visible: isVisible })
-        .eq('lesson_id', lessonId)
-        .in('class_name', toUpdate.map((row) => row.class_name));
-    }
+    this.materials.invalidate(lessonId);
+    try {
+      if (toUpdate.length) {
+        await this.db.client.from('lesson_class_visibility')
+          .update({ teacher_id: teacherId, is_visible: isVisible })
+          .eq('lesson_id', lessonId)
+          .in('class_name', toUpdate.map((row) => row.class_name));
+      }
 
-    if (toInsert.length) {
-      await this.db.client.from('lesson_class_visibility').insert(toInsert);
+      if (toInsert.length) {
+        await this.db.client.from('lesson_class_visibility').insert(toInsert);
+      }
+    } finally {
+      this.materials.invalidate(lessonId);
     }
 
     return { lessonId, teacherId, classNames, isVisible };
@@ -755,6 +779,7 @@ export class CurriculumService {
     const saved = this.savePdfUpload({ ...input, fileName: fileNameRaw, mimeType });
     const fileBuffer = fs.readFileSync(saved.fullPath);
 
+    this.materials.invalidate(lessonId);
     const insertedDoc = await this.db.client.from('lesson_documents').insert({
       lesson_id: lessonId,
       teacher_id: teacherId,
@@ -851,6 +876,8 @@ export class CurriculumService {
         error: message,
         fileUrl: saved.relativeUrl
       };
+    } finally {
+      this.materials.invalidate(lessonId);
     }
   }
 

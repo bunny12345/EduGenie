@@ -3,14 +3,17 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:audioplayers/audioplayers.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:record/record.dart';
+import '../services/sam_voice_stream.dart';
 
 import '../utils/tutor_text.dart';
 import '../utils/voice_envelope.dart';
 import '../utils/wav_encoder.dart';
-import '../utils/sam_audio_source.dart';
+import '../utils/performance_diagnostics.dart';
+import '../utils/sam_speech_chunks.dart';
 import 'session_provider.dart';
 import 'exam_access_provider.dart';
 import 'tutor_providers.dart';
@@ -92,6 +95,7 @@ class TalkToSamNotifier extends Notifier<TalkToSamState> {
   }
   late final AudioPlayer _player;
   int _speechRevision = 0;
+  CancelToken? _speechCancel;
   int _inputRevision = 0;
   Completer<void>? _audioDone;
   StreamSubscription<Uint8List>? _recordingSub;
@@ -106,6 +110,9 @@ class TalkToSamNotifier extends Notifier<TalkToSamState> {
   // 0..1 position of the current reply's audio — the caption scrolls with it.
   final ValueNotifier<double> voiceProgress = ValueNotifier<double>(0);
   Duration _voiceDuration = Duration.zero;
+  int _spokenCharacters = 0;
+  int _segmentCharacters = 0;
+  int _totalCharacters = 0;
 
   // Loudness timeline of the reply being played + a playback clock anchored to
   // the player's last reported position, so the avatar's mouth can follow the
@@ -136,7 +143,10 @@ class TalkToSamNotifier extends Notifier<TalkToSamState> {
         ..reset()
         ..start();
       if (_voiceDuration.inMilliseconds > 0) {
-        voiceProgress.value = (p.inMilliseconds / _voiceDuration.inMilliseconds).clamp(0.0, 1.0);
+        final fraction = (p.inMilliseconds / _voiceDuration.inMilliseconds).clamp(0.0, 1.0);
+        voiceProgress.value = _totalCharacters > 0
+            ? ((_spokenCharacters + fraction * _segmentCharacters) / _totalCharacters).clamp(0.0, 1.0)
+            : fraction;
       }
       if (!state.voicePlaying && p > Duration.zero && _player.state == PlayerState.playing) {
         state = state.copyWith(voicePlaying: true, error: state.error);
@@ -144,6 +154,7 @@ class TalkToSamNotifier extends Notifier<TalkToSamState> {
     });
     ref.onDispose(() {
       _speechRevision++;
+      _speechCancel?.cancel();
       _inputRevision++;
       if (!(_audioDone?.isCompleted ?? true)) _audioDone!.complete();
       stateSub.cancel();
@@ -199,20 +210,24 @@ class TalkToSamNotifier extends Notifier<TalkToSamState> {
   /// that specific button can show "Generating Voice..."/"Stop Voice" while
   /// every other message's button is disabled, mirroring web's
   /// `chatVoiceLoadingId`/`chatVoicePlayId`.
-  Future<void> speak(String text, {bool requireSession = false, String? messageId, String language = 'en-US', String subject = ''}) async {
+  Future<void> speak(String text, {bool requireSession = false, String? messageId, String language = 'en-US', String subject = '', Map<String, dynamic>? voiceStart}) async {
     final cleanText = text.trim();
     if (cleanText.isEmpty) return;
     if (state.speaking) {
-      _speakQueue.add(_QueuedSpeech(cleanText, requireSession, messageId, language, subject));
+      _speakQueue.add(_QueuedSpeech(cleanText, requireSession, messageId, language, subject, voiceStart));
       return;
     }
-    await _playSpeech(cleanText, requireSession, messageId, language, subject);
+    await _playSpeech(cleanText, requireSession, messageId, language, subject, voiceStart);
   }
 
-  Future<void> _playSpeech(String text, bool requireSession, String? messageId, String language, String subject) async {
+  Future<void> _playSpeech(String text, bool requireSession, String? messageId, String language, String subject, Map<String, dynamic>? voiceStart) async {
     final studentId = ref.read(sessionProvider).value?.userId ?? '';
     if (studentId.isEmpty) return;
+    final diagnostics = ref.read(apiClientProvider).diagnostics;
+    final startupTimer = diagnostics.start();
     final revision = _speechRevision;
+    final cancel = CancelToken();
+    _speechCancel = cancel;
     bool valid() => ref.mounted && revision == _speechRevision;
     StreamSubscription<void>? completeSub;
     var failed = false;
@@ -225,28 +240,58 @@ class TalkToSamNotifier extends Notifier<TalkToSamState> {
       caption: requireSession ? text : null,
     );
     try {
-      final tts = await ref.read(chatApiServiceProvider).generateLocalTtsAudio(tutorSpeechText(text), studentId, targetLanguage: language, voice: 'shimmer', speed: 1.15, format: 'wav', subject: subject);
-      if (!valid()) return;
-      // Sam may have been closed while this request was in flight — skip
-      // playback so a closed popup can't suddenly start talking. Mirrors
-      // web's `samSessionActiveRef.current` check right after the TTS await
-      // in `speakSamResponse()`.
-      final access = ref.read(examAccessProvider);
-      final aborted = !access.hasValue || access.value!.blocked ||
-          (requireSession && !state.sessionActive);
-      if (!aborted) {
+      final service = ref.read(chatApiServiceProvider);
+      final speechPrepared = language != 'en-US';
+      var speech = tutorSpeechText(text);
+      if (language == 'en-US') {
+        speech = speech.replaceAllMapped(RegExp(r'\s+([.!?,;:])'), (match) => match.group(1)!);
+      }
+      if (speechPrepared) {
+        final result = await service.prepareSamSpeech(speech, studentId, targetLanguage: language, subject: subject, cancelToken: cancel);
+        if (!valid()) return;
+        speech = (result['speechText'] as String? ?? '').trim();
+        if (speech.isEmpty || speech.length > 2200) throw StateError('Sam returned an incomplete or overlong spoken explanation');
+      } else if (speech.length > 2200) {
+        speech = speech.substring(0, 2200);
+      }
+      final parts = speech.length <= 160 ? [speech] : splitSamSpeech(speech);
+      if (parts.isEmpty) throw StateError('Sam returned an empty spoken explanation');
+      final chunks = parts.length > 1 ? [parts.first, parts.skip(1).join(' ')] : parts;
+      _spokenCharacters = 0;
+      _totalCharacters = chunks.fold(0, (sum, chunk) => sum + chunk.length);
+      final streaming = ref.read(samVoiceStreamServerProvider);
+      Future<SamVoice> prepare(String chunk) => prepareSamVoice(service, streaming, chunk, studentId,
+        targetLanguage: language, speed: 1.15, subject: subject, speechPrepared: speechPrepared, cancel: cancel);
+      var pending = language == 'en-US' && voiceStart?['text'] == chunks.first
+          ? Future<SamVoice>.value((
+              tts: voiceStart,
+              clip: null,
+              error: voiceStart?['error'] != null ? StateError(voiceStart!['error'].toString()) : null,
+            ))
+          : prepare(chunks.first);
+      for (var i = 0; i < chunks.length; i++) {
+        final result = await pending;
+        if (!valid()) return;
+        if (result.error != null) throw result.error!;
+        final access = ref.read(examAccessProvider);
+        final aborted = !access.hasValue || access.value!.blocked ||
+            (requireSession && !state.sessionActive);
+        if (aborted) return;
+        if (i + 1 < chunks.length) pending = prepare(chunks[i + 1]);
+        _segmentCharacters = chunks[i].length;
+        _voiceDuration = Duration.zero;
         state = state.copyWith(
           clearLoadingMessageId: true,
           playingMessageId: messageId,
           clearPlayingMessageId: messageId == null,
         );
-        final source = samAudioSource(tts);
-        _envelope = source.mimeType == 'audio/wav' ? VoiceEnvelope.fromWav(source.bytes) : null;
+        _envelope = null;
         _anchorPosition = Duration.zero;
         _anchorClock.reset();
         final completer = Completer<void>();
         _audioDone = completer;
         Object? playbackError;
+        await completeSub?.cancel();
         completeSub = _player.onPlayerComplete.listen(
           (_) {
             if (!completer.isCompleted) completer.complete();
@@ -257,17 +302,26 @@ class TalkToSamNotifier extends Notifier<TalkToSamState> {
             if (!completer.isCompleted) completer.complete();
           },
         );
-        await _player.setSource(source);
+        final source = await setSamVoiceSource(_player, streaming, result);
         if (!valid()) return;
         if (playbackError != null) throw playbackError!;
+        // Streamed MP3 has no waveform to analyse; the avatar uses procedural lip-sync.
+        _envelope = source is BytesSource && source.mimeType == 'audio/wav' ? VoiceEnvelope.fromWav(source.bytes) : null;
         await _player.resume();
+        if (i == 0) diagnostics.finish(startupTimer, stage: PerformanceStage.samVoiceStartup, outcome: PerformanceOutcome.success);
         await completer.future;
         if (!valid()) return;
         if (playbackError != null) throw playbackError!;
-      } else {
-        state = state.copyWith(clearLoadingMessageId: true);
+        final streamFailure = result.clip?.failure;
+        if (streamFailure != null) throw streamFailure;
+        _spokenCharacters += chunks[i].length;
+        voiceProgress.value = _spokenCharacters / _totalCharacters;
+        _envelope = null;
+        _anchorClock.stop();
+        state = state.copyWith(voicePlaying: false, error: state.error);
       }
     } catch (error, stack) {
+      if (!valid()) return;
       debugPrint('Sam voice failed: $error\n$stack');
       failed = true;
       if (valid()) {
@@ -280,6 +334,10 @@ class TalkToSamNotifier extends Notifier<TalkToSamState> {
         }
       }
     } finally {
+      cancel.cancel();
+      if (identical(_speechCancel, cancel)) _speechCancel = null;
+      diagnostics.finish(startupTimer, stage: PerformanceStage.samVoiceStartup,
+        outcome: !valid() ? PerformanceOutcome.cancelled : failed ? PerformanceOutcome.error : PerformanceOutcome.cancelled);
       await completeSub?.cancel();
       if (valid()) {
         _audioDone = null;
@@ -291,12 +349,14 @@ class TalkToSamNotifier extends Notifier<TalkToSamState> {
     if (!valid() || failed) return;
     if (_speakQueue.isNotEmpty) {
       final next = _speakQueue.removeAt(0);
-      unawaited(_playSpeech(next.text, next.requireSession, next.messageId, next.language, next.subject));
+      unawaited(_playSpeech(next.text, next.requireSession, next.messageId, next.language, next.subject, next.voiceStart));
     }
   }
 
   void stopSpeaking() {
     _speechRevision++;
+    _speechCancel?.cancel();
+    _speechCancel = null;
     if (!(_audioDone?.isCompleted ?? true)) _audioDone!.complete();
     _audioDone = null;
     _envelope = null;
@@ -404,15 +464,22 @@ class TalkToSamNotifier extends Notifier<TalkToSamState> {
     if (text.isEmpty || state.busy || state.recording || ref.read(tutorProvider).sending) return;
     final revision = ++_inputRevision;
     stopSpeaking();
-    state = state.copyWith(transcript: '');
+    state = state.copyWith(transcript: '', caption: '');
     if (ref.read(tutorProvider).explainBackActive) {
       state = state.copyWith(open: false, sessionActive: false);
       await ref.read(tutorProvider.notifier).submitExplainBack(text);
       return;
     }
-    final reply = await ref.read(tutorProvider.notifier).sendMessage(text);
-    if (ref.mounted && revision == _inputRevision && reply != null && state.sessionActive) {
-      await speak(reply.text, requireSession: true, language: reply.speechLanguage, subject: reply.speechSubject);
+    Map<String, dynamic>? voiceStart;
+    final reply = await ref.read(tutorProvider.notifier).sendMessage(text,
+      prepareVoice: true, onVoiceStart: (value) => voiceStart = value);
+    if (ref.mounted && revision == _inputRevision && state.sessionActive) {
+      if (reply != null) {
+        await speak(reply.text, requireSession: true, language: reply.speechLanguage, subject: reply.speechSubject, voiceStart: voiceStart);
+      } else {
+        final error = ref.read(tutorProvider).error;
+        if (error != null) state = state.copyWith(error: error);
+      }
     }
   }
 
@@ -441,8 +508,9 @@ class _QueuedSpeech {
   final String? messageId;
   final String language;
   final String subject;
+  final Map<String, dynamic>? voiceStart;
 
-  const _QueuedSpeech(this.text, this.requireSession, this.messageId, this.language, this.subject);
+  const _QueuedSpeech(this.text, this.requireSession, this.messageId, this.language, this.subject, this.voiceStart);
 }
 
 final talkToSamProvider = NotifierProvider<TalkToSamNotifier, TalkToSamState>(TalkToSamNotifier.new);
