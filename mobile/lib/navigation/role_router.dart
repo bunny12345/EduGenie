@@ -15,17 +15,19 @@ class RoleRouter extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final sessionAsync = ref.watch(
-      sessionProvider.select((session) => session.whenData((value) => value?.role)),
+      sessionProvider.select((session) => session.whenData((value) =>
+        value == null ? null : (value.role, value.userId, value.schoolId))),
     );
 
     return sessionAsync.when(
       loading: () =>
           const Scaffold(body: Center(child: CircularProgressIndicator())),
       error: (err, stack) => const RoleGatewayScreen(),
-      data: (role) {
+      data: (identity) {
+        final role = identity?.$1;
         if (role == null) return const RoleGatewayScreen();
         if (role == 'teacher') return const TeacherShell();
-        if (role == 'student') return const StudentShell();
+        if (role == 'student') return StudentShell(key: ValueKey(identity));
         return Scaffold(
           appBar: AppBar(title: const Text('AcademiX')),
           body: SafeArea(

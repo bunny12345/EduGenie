@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show SynchronousFuture;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -13,6 +14,8 @@ import 'package:mobile/services/api_client.dart';
 import 'package:mobile/services/student_api_service.dart';
 import 'package:mobile/services/teacher_api_service.dart';
 import 'package:mobile/state/student_providers.dart';
+import 'package:mobile/models/session.dart';
+import 'package:mobile/state/session_provider.dart';
 import 'package:mobile/state/teacher_providers.dart';
 import 'package:mobile/widgets/guided_highlight.dart';
 import 'package:mobile/widgets/leave_signature.dart';
@@ -22,6 +25,11 @@ import 'package:mobile/widgets/image_source_sheet.dart';
 const _period = {'startDate': '2026-04-01', 'endDate': '2026-12-01'};
 const _photoDataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==';
 const _pickerChannel = MethodChannel('plugins.flutter.io/image_picker');
+
+class _StudentSession extends SessionNotifier {
+  @override
+  Future<Session?> build() => SynchronousFuture(const Session(role: 'student', userId: 'fixture', token: 'fixture'));
+}
 
 class _AttendanceApi extends TeacherApiService {
   _AttendanceApi() : super(ApiClient());
@@ -251,7 +259,7 @@ void main() {
     messenger.setMockMethodCallHandler(_pickerChannel, (call) async => file.path);
     addTearDown(() => messenger.setMockMethodCallHandler(_pickerChannel, null));
     await tester.pumpWidget(ProviderScope(
-      overrides: [studentApiServiceProvider.overrideWithValue(api)],
+      overrides: [sessionProvider.overrideWith(_StudentSession.new), studentApiServiceProvider.overrideWithValue(api)],
       child: const MaterialApp(home: StudentLeaveScreen()),
     ));
     await tester.pumpAndSettle();
@@ -348,7 +356,7 @@ void main() {
 
   testWidgets('student request details are collapsed until the date is opened', (tester) async {
     await tester.pumpWidget(ProviderScope(
-      overrides: [studentApiServiceProvider.overrideWithValue(_LeaveHistoryApi())],
+      overrides: [sessionProvider.overrideWith(_StudentSession.new), studentApiServiceProvider.overrideWithValue(_LeaveHistoryApi())],
       child: const MaterialApp(home: StudentLeaveScreen()),
     ));
     await tester.pumpAndSettle();
@@ -371,7 +379,7 @@ void main() {
   testWidgets('student selects a date, draws a signature and sends a leave request', (tester) async {
     final api = _LeaveApi();
     await tester.pumpWidget(ProviderScope(
-      overrides: [studentApiServiceProvider.overrideWithValue(api)],
+      overrides: [sessionProvider.overrideWith(_StudentSession.new), studentApiServiceProvider.overrideWithValue(api)],
       child: const MaterialApp(home: StudentLeaveScreen()),
     ));
     await tester.pumpAndSettle();
@@ -404,7 +412,7 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(ProviderScope(
-      overrides: [studentApiServiceProvider.overrideWithValue(_LeaveNoticeApi())],
+      overrides: [sessionProvider.overrideWith(_StudentSession.new), studentApiServiceProvider.overrideWithValue(_LeaveNoticeApi())],
       child: MaterialApp(
         theme: ThemeData.dark(),
         builder: (context, child) => MediaQuery(
@@ -443,7 +451,7 @@ void main() {
 
   testWidgets('missing email and unavailable messaging details stay hidden without blocking leave requests', (tester) async {
     await tester.pumpWidget(ProviderScope(
-      overrides: [studentApiServiceProvider.overrideWithValue(_LeaveNoticeApi(enabled: false))],
+      overrides: [sessionProvider.overrideWith(_StudentSession.new), studentApiServiceProvider.overrideWithValue(_LeaveNoticeApi(enabled: false))],
       child: const MaterialApp(home: StudentLeaveScreen()),
     ));
     await tester.pumpAndSettle();
@@ -456,7 +464,7 @@ void main() {
   testWidgets('student cannot submit a second request for the same date', (tester) async {
     final api = _LeaveHistoryApi();
     await tester.pumpWidget(ProviderScope(
-      overrides: [studentApiServiceProvider.overrideWithValue(api)],
+      overrides: [sessionProvider.overrideWith(_StudentSession.new), studentApiServiceProvider.overrideWithValue(api)],
       child: const MaterialApp(home: StudentLeaveScreen()),
     ));
     await tester.pumpAndSettle();
@@ -554,7 +562,7 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(ProviderScope(
-      overrides: [studentApiServiceProvider.overrideWithValue(_LeaveApi())],
+      overrides: [sessionProvider.overrideWith(_StudentSession.new), studentApiServiceProvider.overrideWithValue(_LeaveApi())],
       child: MaterialApp(
         theme: ThemeData.dark(),
         builder: (context, child) => MediaQuery(

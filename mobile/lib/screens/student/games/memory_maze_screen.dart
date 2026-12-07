@@ -79,6 +79,7 @@ class _MemoryMazeScreenState extends ConsumerState<MemoryMazeScreen> {
   bool _saving = false;
 
   Timer? _mismatchTimer;
+  int _overviewRequest = 0;
 
   @override
   void initState() {
@@ -95,19 +96,29 @@ class _MemoryMazeScreenState extends ConsumerState<MemoryMazeScreen> {
   String get _studentId => ref.read(sessionProvider).value?.userId ?? '';
 
   Future<void> _loadOverview() async {
+    final request = ++_overviewRequest;
+    final previous = ref.read(flashcardOverviewProvider);
+    final cached = previous.value;
     _mismatchTimer?.cancel();
     setState(() {
-      _phase = _MmPhase.loading;
+      if (cached != null) {
+        _subjects = cached;
+        _activeSubjectKey = cached.isNotEmpty ? cached.first.subjectKey : null;
+      }
+      _phase = cached == null ? _MmPhase.loading : cached.isEmpty ? _MmPhase.empty : _MmPhase.picker;
       _error = null;
     });
     try {
-      final subs = await ref.read(studentApiServiceProvider).getFlashcardOverview(_studentId);
+      if (!previous.isLoading && (previous.hasValue || previous.hasError)) ref.invalidate(flashcardOverviewProvider);
+      final subs = await ref.read(flashcardOverviewProvider.future);
+      if (!mounted || request != _overviewRequest) return;
       setState(() {
         _subjects = subs;
         _activeSubjectKey = subs.isNotEmpty ? subs.first.subjectKey : null;
         _phase = subs.isNotEmpty ? _MmPhase.picker : _MmPhase.empty;
       });
     } catch (_) {
+      if (!mounted || request != _overviewRequest) return;
       setState(() {
         _error = 'Could not load Memory Maze chapters.';
         _phase = _MmPhase.empty;
@@ -116,6 +127,7 @@ class _MemoryMazeScreenState extends ConsumerState<MemoryMazeScreen> {
   }
 
   Future<void> _startGame(FlashcardSubject subject, FlashcardChapter? chapter) async {
+    _overviewRequest++;
     setState(() => _phase = _MmPhase.loading);
     try {
       final cards = await ref.read(studentApiServiceProvider).getFlashcardCards(

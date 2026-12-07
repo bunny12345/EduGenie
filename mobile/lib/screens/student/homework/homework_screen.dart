@@ -23,6 +23,7 @@ import '../../../widgets/image_source_sheet.dart';
 import '../../../widgets/quick_sam_bubble.dart';
 import '../../../widgets/guided_highlight.dart';
 import '../../../widgets/tutor_message.dart';
+import '../../../widgets/student_page_refresh.dart';
 
 enum _HwFilter { all, submitted, notSubmitted, overdue }
 
@@ -215,6 +216,7 @@ class _HomeworkScreenState extends ConsumerState<HomeworkScreen> {
   @override
   void initState() {
     super.initState();
+    refreshStudentPageProviders(ref, [homeworkProvider, testsProvider, progressProvider], () => mounted);
     _showTests = widget.showMockTests;
     _lifecycle = AppLifecycleListener(onResume: _refreshTests);
     _testsRefreshTimer = Timer.periodic(const Duration(seconds: 20), (_) {

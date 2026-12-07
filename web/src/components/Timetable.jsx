@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { getStudentTimetable, getTeacherTimetable, saveTeacherTimetable } from '../api';
+import { useStudentPageData } from '../studentPageCache';
 
 const dateLabel = (date, options) => new Date(`${date}T00:00:00Z`).toLocaleDateString('en-GB', { ...options, timeZone: 'UTC' });
 const shiftDate = (date, days) => {
@@ -57,7 +58,9 @@ function Week({ days, teacher, busy, onEdit, onDropSubject }) {
 function Timetable({ teacher }) {
   const [query, setQuery] = useState({});
   const [revision, setRevision] = useState(0);
-  const [data, setData] = useState(null);
+  const [teacherData, setData] = useState(null);
+  const [studentData, loadStudentData] = useStudentPageData(teacher ? null : `timetable:${query.date || 'today'}`);
+  const data = teacher ? teacherData : studentData;
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [editor, setEditor] = useState(null);
@@ -83,12 +86,12 @@ function Timetable({ teacher }) {
 
   useEffect(() => {
     let active = true;
-    setData(null);
+    if (teacher) setData(null);
     setError('');
-    const request = teacher ? getTeacherTimetable(query.className, query.date) : getStudentTimetable(query.date);
-    request.then((result) => { if (active) setData(result); }).catch((failure) => { if (active) setError(failure.message); });
+    const request = teacher ? getTeacherTimetable(query.className, query.date) : loadStudentData(() => getStudentTimetable(query.date));
+    request.then((result) => { if (active && teacher) setData(result); }).catch((failure) => { if (active) setError(failure.message); });
     return () => { active = false; };
-  }, [teacher, query, revision]);
+  }, [teacher, query, revision, loadStudentData]);
 
   function openEditor(day, subject) {
     if (busy) return;

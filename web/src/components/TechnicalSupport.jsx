@@ -3,6 +3,7 @@ import {
   askSupportBot, createSupportTicket, getSupportThread, listSupportTickets,
   replyToSupportTicket, retrySupportNotification, setSupportTicketStatus,
 } from '../api';
+import { useStudentPageData } from '../studentPageCache';
 
 const greeting = { role: 'bot', content: 'Hi! I’m the AcademiX Help Assistant. Ask me how to use the website or app. For a bug or a question I cannot solve, you can report an issue or connect to a technician. Never share passwords, verification codes or private records.' };
 
@@ -10,8 +11,10 @@ export default function TechnicalSupport({ ownerToken, onAuthError, requesterRol
   const owner = Boolean(ownerToken);
   const teacher = requesterRole === 'teacher';
   const school = requesterRole === 'school_admin';
-  const [tickets, setTickets] = useState([]);
-  const [nextOffset, setNextOffset] = useState(null);
+  const student = !owner && !teacher && !school;
+  const [snapshot, loadSnapshot] = useStudentPageData(student ? 'support' : null);
+  const [tickets, setTickets] = useState(snapshot?.tickets || []);
+  const [nextOffset, setNextOffset] = useState(snapshot?.nextOffset ?? null);
   const [selected, setSelected] = useState('');
   const [category, setCategory] = useState('');
   const [messages, setMessages] = useState([school ? { role: 'bot', content: 'Hi! I’m the AcademiX School Help Assistant. Ask me about teacher and student registration, invites, class assignments and curriculum uploads. Report an issue or connect to a technician if you need more help. Never share passwords, verification codes, invite links or private records. I cannot provide internal technical information or academic answers.' } : teacher ? { role: 'bot', content: 'Hi! I’m the AcademiX Teacher Help Assistant. Ask me about using the teacher website or app: announcements, homework, tests, students and progress. Report an issue or connect to a technician if you need more help. Never share passwords, verification codes or private student records. I cannot provide internal technical information or academic answers.' } : greeting]);
@@ -34,13 +37,15 @@ export default function TechnicalSupport({ ownerToken, onAuthError, requesterRol
     } else setter(e.message || 'Support is unavailable. Please try again.');
   }, [ownerToken, onAuthError]);
 
-  const refresh = useCallback(async (signal) => {
-    if (listBusy.current) return;
+  const refresh = useCallback(async (signal, force = false) => {
+    if (listBusy.current && !force) return;
     const request = Symbol();
     listBusy.current = request;
     try {
-      const data = await listSupportTickets(0, ownerToken, signal);
-      if (!signal?.aborted) {
+      const data = student
+        ? await loadSnapshot(() => listSupportTickets(0), { force })
+        : await listSupportTickets(0, ownerToken, signal);
+      if (!signal?.aborted && listBusy.current === request) {
         setTickets(data.tickets);
         setNextOffset(data.nextOffset);
         setListError('');
@@ -48,7 +53,7 @@ export default function TechnicalSupport({ ownerToken, onAuthError, requesterRol
     } catch (e) {
       handleError(e, setListError);
     } finally { if (listBusy.current === request) listBusy.current = null; }
-  }, [ownerToken, handleError]);
+  }, [ownerToken, handleError, student, loadSnapshot]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -155,7 +160,7 @@ export default function TechnicalSupport({ ownerToken, onAuthError, requesterRol
               setWarning(data.notificationWarning || '');
               select(data.ticket.id);
               setWarning(data.notificationWarning || '');
-              refresh();
+              refresh(undefined, true);
             }} /> :
               owner ? <div className="eg-support-empty">Select a request to read its messages and reply.</div> :
                 <>

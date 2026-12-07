@@ -1,5 +1,6 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show SynchronousFuture;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/intl.dart';
@@ -10,9 +11,16 @@ import 'package:mobile/services/api_client.dart';
 import 'package:mobile/services/student_api_service.dart';
 import 'package:mobile/services/teacher_api_service.dart';
 import 'package:mobile/state/student_providers.dart';
+import 'package:mobile/models/session.dart';
+import 'package:mobile/state/session_provider.dart';
 import 'package:mobile/state/teacher_providers.dart';
 import 'package:mobile/widgets/guided_highlight.dart';
 import 'package:mobile/widgets/timetable_week.dart';
+
+class _StudentSession extends SessionNotifier {
+  @override
+  Future<Session?> build() => SynchronousFuture(const Session(role: 'student', userId: 'fixture', token: 'fixture'));
+}
 
 class _Schedule {
   Map<String, dynamic>? saved;
@@ -134,7 +142,7 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(ProviderScope(
-      overrides: [studentApiServiceProvider.overrideWithValue(_StudentWeekApi())],
+      overrides: [sessionProvider.overrideWith(_StudentSession.new), studentApiServiceProvider.overrideWithValue(_StudentWeekApi())],
       child: const MaterialApp(home: StudentTimetableScreen()),
     ));
     await tester.pumpAndSettle();
@@ -157,7 +165,7 @@ void main() {
 
   testWidgets('today border pulses briefly when animations are enabled', (tester) async {
     await tester.pumpWidget(ProviderScope(
-      overrides: [studentApiServiceProvider.overrideWithValue(_StudentWeekApi())],
+      overrides: [sessionProvider.overrideWith(_StudentSession.new), studentApiServiceProvider.overrideWithValue(_StudentWeekApi())],
       child: const MaterialApp(home: StudentTimetableScreen()),
     ));
     await tester.pump();
@@ -242,7 +250,7 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(ProviderScope(
-      overrides: [studentApiServiceProvider.overrideWithValue(_StudentWeekApi())],
+      overrides: [sessionProvider.overrideWith(_StudentSession.new), studentApiServiceProvider.overrideWithValue(_StudentWeekApi())],
       child: MaterialApp(
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(context).copyWith(
@@ -434,7 +442,7 @@ void main() {
 
     await tester.pumpWidget(ProviderScope(
       key: const ValueKey('student'),
-      overrides: [studentApiServiceProvider.overrideWithValue(_StudentApi(schedule))],
+      overrides: [sessionProvider.overrideWith(_StudentSession.new), studentApiServiceProvider.overrideWithValue(_StudentApi(schedule))],
       child: const MaterialApp(home: StudentServicesScreen()),
     ));
     await tester.pumpAndSettle();

@@ -1,10 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { getOrchard, getOrchardTree } from '../api';
 import TreeSprite from './orchard/TreeSprite';
 import { treeArt, masteryStageLabel } from './orchard/treeArt';
 import OrchardTreeDetail from './orchard/OrchardTreeDetail';
 import OrchardAmbience from './orchard/OrchardAmbience';
 import './StudentOrchard.css';
+import { StudentPageCacheContext, useStudentPageData } from '../studentPageCache';
 
 // Stage ordering used to decide when the treehouse (mature tree) appears.
 const STAGE_ORDER = ['seed', 'sprout', 'young_plant', 'growing_tree', 'mature_tree', 'blossom', 'fruit', 'golden_fruit'];
@@ -121,6 +122,8 @@ function WeekStrip({ activeDates = [] }) {
 }
 
 export default function StudentOrchard({ studentId, greetingName = 'there', initialData = null, onData, detailCache = null, onDetail }) {
+  const cache = useContext(StudentPageCacheContext);
+  const [, loadPage] = useStudentPageData(`orchard:${studentId}`);
   const [data, setData] = useState(initialData);
   const [error, setError] = useState('');
   const [selectedKey, setSelectedKey] = useState(initialData?.trees?.[0]?.subjectKey || '');
@@ -132,7 +135,9 @@ export default function StudentOrchard({ studentId, greetingName = 'there', init
     const pending = new Map();
     return async (_id, key) => {
       if (pending.has(key)) return pending.get(key);
-      const request = getOrchardTree(studentId, key);
+      const request = cache
+        ? cache.load(`orchardTree:${key}`, () => getOrchardTree(studentId, key))
+        : getOrchardTree(studentId, key);
       pending.set(key, request);
       try {
         return await request;
@@ -140,7 +145,7 @@ export default function StudentOrchard({ studentId, greetingName = 'there', init
         pending.delete(key);
       }
     };
-  }, [studentId]);
+  }, [studentId, cache]);
 
   // The orchard loads quietly in the background — no "growing your orchard"
   // screen. It renders as soon as the data lands, and later refreshes swap the
@@ -149,7 +154,7 @@ export default function StudentOrchard({ studentId, greetingName = 'there', init
     if (!studentId) return;
     setError('');
     try {
-      const res = await getOrchard(studentId);
+      const res = await loadPage(() => getOrchard(studentId));
       setData(res);
       onData?.(res);
       const first = res?.trees?.[0]?.subjectKey || '';
@@ -157,7 +162,7 @@ export default function StudentOrchard({ studentId, greetingName = 'there', init
     } catch (e) {
       setError(String(e?.message || e || 'Failed to load orchard'));
     }
-  }, [studentId, onData]);
+  }, [studentId, onData, loadPage]);
 
   useEffect(() => {
     loadOrchard();

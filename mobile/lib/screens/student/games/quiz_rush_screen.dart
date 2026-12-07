@@ -57,6 +57,7 @@ class _QuizRushScreenState extends ConsumerState<QuizRushScreen> {
 
   Timer? _ticker;
   Timer? _advanceTimer;
+  int _overviewRequest = 0;
 
   @override
   void initState() {
@@ -74,20 +75,30 @@ class _QuizRushScreenState extends ConsumerState<QuizRushScreen> {
   String get _studentId => ref.read(sessionProvider).value?.userId ?? '';
 
   Future<void> _loadOverview() async {
+    final request = ++_overviewRequest;
+    final previous = ref.read(quizRushOverviewProvider);
+    final cached = previous.value;
     _ticker?.cancel();
     _advanceTimer?.cancel();
     setState(() {
-      _phase = _QrPhase.loading;
+      if (cached != null) {
+        _subjects = cached;
+        _activeSubjectKey = cached.isNotEmpty ? cached.first.subjectKey : null;
+      }
+      _phase = cached == null ? _QrPhase.loading : cached.isEmpty ? _QrPhase.empty : _QrPhase.picker;
       _error = null;
     });
     try {
-      final subs = await ref.read(studentApiServiceProvider).getQuizRushOverview(_studentId);
+      if (!previous.isLoading && (previous.hasValue || previous.hasError)) ref.invalidate(quizRushOverviewProvider);
+      final subs = await ref.read(quizRushOverviewProvider.future);
+      if (!mounted || request != _overviewRequest) return;
       setState(() {
         _subjects = subs;
         _activeSubjectKey = subs.isNotEmpty ? subs.first.subjectKey : null;
         _phase = subs.isNotEmpty ? _QrPhase.picker : _QrPhase.empty;
       });
     } catch (_) {
+      if (!mounted || request != _overviewRequest) return;
       setState(() {
         _error = 'Could not load Quiz Rush chapters.';
         _phase = _QrPhase.empty;
@@ -96,6 +107,7 @@ class _QuizRushScreenState extends ConsumerState<QuizRushScreen> {
   }
 
   Future<void> _startGame(QuizRushSubject subject, QuizRushChapter? chapter) async {
+    _overviewRequest++;
     setState(() => _phase = _QrPhase.loading);
     try {
       final qs = await ref.read(studentApiServiceProvider).getQuizRushQuestions(

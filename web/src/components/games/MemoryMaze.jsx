@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getFlashcardOverview, getFlashcardCards, logGameSession } from '../../api';
 import { Skel } from '../Skeleton';
+import { useStudentPageData } from '../../studentPageCache';
 
 const PAIR_COUNT = 8;
 const MIN_PAIRS = 3;
@@ -23,9 +24,13 @@ function shuffle(arr) {
  * Props: studentId, onArcadeBackReady
  */
 export default function MemoryMaze({ studentId, onArcadeBackReady }) {
-  const [phase, setPhase] = useState('loading'); // loading | picker | playing | summary | empty
-  const [subjects, setSubjects] = useState([]);
-  const [activeSubjectKey, setActiveSubjectKey] = useState(null);
+  const [overview, loadPage] = useStudentPageData(`flashcards:${studentId}`);
+  const overviewRef = useRef(overview);
+  overviewRef.current = overview;
+  const overviewRequest = useRef(0);
+  const [phase, setPhase] = useState(overview ? overview.subjects?.length ? 'picker' : 'empty' : 'loading');
+  const [subjects, setSubjects] = useState(overview?.subjects || []);
+  const [activeSubjectKey, setActiveSubjectKey] = useState(overview?.subjects?.[0]?.subjectKey || null);
   const [error, setError] = useState(null);
 
   const [session, setSession] = useState(null); // { subjectKey, subjectName, accent, treeEmoji, scope, deckId, chapterId, chapterTitle, totalPairs }
@@ -40,21 +45,28 @@ export default function MemoryMaze({ studentId, onArcadeBackReady }) {
   const [saving, setSaving] = useState(false);
 
   const loadOverview = useCallback(async () => {
-    setPhase('loading');
+    const request = ++overviewRequest.current;
+    setPhase(overviewRef.current ? overviewRef.current.subjects?.length ? 'picker' : 'empty' : 'loading');
     setError(null);
     try {
-      const res = await getFlashcardOverview(studentId);
+      const res = await loadPage(() => getFlashcardOverview(studentId));
+      if (request !== overviewRequest.current) return;
       const subs = (res && res.subjects) || [];
       setSubjects(subs);
       setActiveSubjectKey(subs[0] ? subs[0].subjectKey : null);
       setPhase(subs.length ? 'picker' : 'empty');
     } catch (e) {
+      if (request !== overviewRequest.current) return;
       setError('Could not load Memory Maze chapters.');
       setPhase('empty');
     }
-  }, [studentId]);
+  }, [studentId, loadPage]);
 
-  useEffect(() => { loadOverview(); }, [loadOverview]);
+  useEffect(() => {
+    const requests = overviewRequest;
+    loadOverview();
+    return () => { requests.current++; };
+  }, [loadOverview]);
 
   useEffect(() => {
     if (typeof onArcadeBackReady !== 'function') return undefined;
@@ -74,6 +86,7 @@ export default function MemoryMaze({ studentId, onArcadeBackReady }) {
   );
 
   const startGame = useCallback(async (subject, chapter) => {
+    overviewRequest.current++;
     const scope = chapter ? 'deck' : 'all';
     setPhase('loading');
     try {

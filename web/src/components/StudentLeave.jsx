@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { getStudentLeaveRequests, submitStudentLeaveRequest } from '../api';
 import { LeavePhotoAttachment, LeavePhotoViewer } from './LeavePhoto';
+import { useStudentPageData } from '../studentPageCache';
 
 const formatDate = (date) => new Date(`${date}T00:00:00Z`).toLocaleDateString('en-GB', {
   day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC',
@@ -14,7 +15,7 @@ export function LeaveSignature({ strokes, label = 'Drawn signature, not independ
 }
 
 export default function StudentLeave() {
-  const [data, setData] = useState(null);
+  const [data, loadData] = useStudentPageData('leave');
   const [date, setDate] = useState('');
   const [message, setMessage] = useState('');
   const [messageExpanded, setMessageExpanded] = useState(false);
@@ -31,11 +32,11 @@ export default function StudentLeave() {
   const signatureButton = useRef(null);
   const dialog = useRef(null);
 
-  async function load() {
-    try { setData(await getStudentLeaveRequests()); setError(''); }
+  const load = useCallback(async (force = false) => {
+    try { await loadData(getStudentLeaveRequests, { force }); setError(''); }
     catch (failure) { setError(failure.message); }
-  }
-  useEffect(() => { load(); }, []);
+  }, [loadData]);
+  useEffect(() => { load(); }, [load]);
   useEffect(() => {
     if (!signing) return undefined;
     const opener = signatureButton.current;
@@ -73,7 +74,7 @@ export default function StudentLeave() {
       await submitStudentLeaveRequest({ date, message: message.trim(), signature, ...(photo ? { photo } : {}) });
       setDate(''); setMessage(''); setMessageExpanded(false); setPhoto(null); changeSignature([]); setOpen(false);
       setNotice('Leave request sent to your teacher.');
-      await load();
+      await load(true);
     } catch (failure) { setError(failure.message); }
     finally { setBusy(false); }
   }

@@ -3,6 +3,7 @@ import { getStudentReportCards, markReportCardCelebrated } from '../api';
 import { subjectTheme, gradeColor, formatMarks } from './reportCardTheme';
 import RankBadge from './RankBadge';
 import RankCelebration from './RankCelebration';
+import { useStudentPageData } from '../studentPageCache';
 
 // Student-facing Report Card page. An exam only shows up here once every
 // subject teacher of the class has entered this student's marks (enforced by
@@ -11,9 +12,10 @@ import RankCelebration from './RankCelebration';
 // The teacher portal reuses it (embedded) under a student's progress report via
 // `fetchFn`, and additionally shows which exams are still waiting on subjects.
 export default function StudentReportCard({ greetingName, className, fetchFn, studentId, embedded = false }) {
-  const [cards, setCards] = useState([]);
-  const [pending, setPending] = useState([]);
-  const [loaded, setLoaded] = useState(false);
+  const [snapshot, loadSnapshot] = useStudentPageData(embedded || fetchFn ? `embedded-reportCards:${studentId}` : 'reportCards');
+  const cards = Array.isArray(snapshot?.reportCards) ? snapshot.reportCards : [];
+  const pending = Array.isArray(snapshot?.pending) ? snapshot.pending : [];
+  const loaded = snapshot != null;
   const [error, setError] = useState('');
   const [selectedId, setSelectedId] = useState('');
   const [celebration, setCelebration] = useState(null);
@@ -22,17 +24,12 @@ export default function StudentReportCard({ greetingName, className, fetchFn, st
 
   useEffect(() => {
     let active = true;
-    setCards([]);
-    setPending([]);
-    setLoaded(false);
     setSelectedId('');
     async function load() {
       try {
-        const res = await (fetchFn || getStudentReportCards)();
+        const res = await loadSnapshot(fetchFn || getStudentReportCards);
         if (!active) return;
         const list = Array.isArray(res?.reportCards) ? res.reportCards : [];
-        setCards(list);
-        setPending(Array.isArray(res?.pending) ? res.pending : []);
         setError('');
         // Top-3 celebration: once per exam, the first time the student opens the page.
         const toCelebrate = embedded ? null : list.find((c) => c.celebrationPending && !celebratedRef.current.has(c.examId));
@@ -44,8 +41,6 @@ export default function StudentReportCard({ greetingName, className, fetchFn, st
         }
       } catch (e) {
         if (active) setError(e?.message || 'Unable to load the report card.');
-      } finally {
-        if (active) setLoaded(true);
       }
     }
     load();
@@ -55,7 +50,7 @@ export default function StudentReportCard({ greetingName, className, fetchFn, st
       clearInterval(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [studentId]);
+  }, [studentId, loadSnapshot]);
 
   const card = cards.find((c) => c.examId === selectedId) || cards[0] || null;
   const remarks = card ? card.subjects.filter((s) => s.remarks) : [];

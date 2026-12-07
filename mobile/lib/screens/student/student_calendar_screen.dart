@@ -7,6 +7,7 @@ import '../../state/student_providers.dart';
 import '../../theme/app_colors.dart';
 import '../../widgets/section_card.dart';
 import '../../widgets/guided_highlight.dart';
+import '../../widgets/student_page_refresh.dart';
 
 /// The site-wide "3D button" frame — a light-black ring border + soft drop
 /// shadow, ported from `.eg-calendar-layout button:not(.eg-cal-cell)` in
@@ -88,6 +89,7 @@ class _StudentCalendarScreenState extends ConsumerState<StudentCalendarScreen> {
   @override
   void initState() {
     super.initState();
+    refreshStudentPageProviders(ref, [calendarEventsProvider], () => mounted);
     final now = DateTime.now();
     _viewMonth = DateTime(now.year, now.month, 1);
     _selectedDate = _isoDate(now);

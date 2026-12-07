@@ -7,11 +7,8 @@ import '../../state/student_providers.dart';
 import '../../theme/app_colors.dart';
 import '../../widgets/pressable_scale.dart';
 import '../../widgets/section_card.dart';
-
-final notificationPreviewProvider =
-    FutureProvider.autoDispose<Map<String, dynamic>>(
-      (ref) => ref.watch(studentApiServiceProvider).getNotificationPreview(),
-    );
+import '../../widgets/student_page_refresh.dart';
+export '../../state/student_providers.dart' show notificationPreviewProvider;
 
 final pushPermissionProvider = FutureProvider.autoDispose<PushPermission>(
   (ref) => PushNotificationService.instance.permission(),
@@ -130,6 +127,7 @@ class _StudentNotificationsScreenState
         setState(
           () => _prefs = saved.map((k, v) => MapEntry(k.toString(), v == true)),
         );
+        ref.invalidate(notificationPreviewProvider);
       }
     } catch (e) {
       if (!mounted) return;
@@ -174,7 +172,9 @@ class _StudentNotificationsScreenState
         ref.watch(pushPermissionProvider).value ?? PushPermission.unavailable;
     final palette = AppColors.of(context);
 
-    return Scaffold(
+    return StudentPageRefresh(
+      providers: [notificationPreviewProvider],
+      child: Scaffold(
       appBar: AppBar(title: const Text('Notifications')),
       body: RefreshIndicator(
         onRefresh: () async {
@@ -315,7 +315,7 @@ class _StudentNotificationsScreenState
           ],
         ),
       ),
-    );
+    ));
   }
 }
 

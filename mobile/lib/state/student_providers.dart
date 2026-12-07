@@ -13,6 +13,9 @@ import '../models/rewards_data.dart';
 import '../models/report_card.dart';
 import '../models/subject_score.dart';
 import '../models/test_item.dart';
+import '../models/flashcard_models.dart';
+import '../models/quiz_rush_models.dart';
+import '../services/support_api_service.dart';
 import '../services/student_api_service.dart';
 import 'session_provider.dart';
 import '../utils/subject_order.dart';
@@ -35,49 +38,52 @@ String _requireStudentId(Ref ref) {
 
 /// Keeps a page's data until the signed-in identity changes (sign-out or
 /// account switch rebuilds the provider), including a load that finishes after
-/// the student has left the page. Failed loads are not retained.
-Future<T> _retainPage<T>(Ref ref, Future<T> request) async {
+/// the student has left the page. Failed initial loads are not retained;
+/// a failed refresh keeps the previous snapshot available.
+Future<T> retainStudentPage<T>(Ref ref, Future<T> Function() load) async {
+  _requireStudentId(ref);
+  final refreshing = ref.isRefresh;
   final link = ref.keepAlive();
   try {
-    return await request;
+    return await load();
   } catch (_) {
-    link.close();
+    if (!refreshing) link.close();
     rethrow;
   }
 }
 
 final dashboardProvider = FutureProvider.autoDispose<DashboardData>((ref) {
   final id = _requireStudentId(ref);
-  return ref.watch(studentApiServiceProvider).getDashboard(id);
+  return retainStudentPage(ref, () => ref.watch(studentApiServiceProvider).getDashboard(id));
 });
 
 final homeworkProvider = FutureProvider.autoDispose<List<HomeworkItem>>((ref) {
   final id = _requireStudentId(ref);
-  return ref.watch(studentApiServiceProvider).getHomework(id);
+  return retainStudentPage(ref, () => ref.watch(studentApiServiceProvider).getHomework(id));
 });
 
 final progressProvider = FutureProvider.autoDispose<List<SubjectScore>>((ref) {
   final id = _requireStudentId(ref);
-  return ref.watch(studentApiServiceProvider).getProgress(id);
+  return retainStudentPage(ref, () => ref.watch(studentApiServiceProvider).getProgress(id));
 });
 
 final learningScoreProvider = FutureProvider.autoDispose<LearningScoreData>((ref) {
   final id = _requireStudentId(ref);
-  return _retainPage(ref, ref.watch(studentApiServiceProvider).getLearningScore(id));
+  return retainStudentPage(ref, () => ref.watch(studentApiServiceProvider).getLearningScore(id));
 });
 
 final rewardsProvider = FutureProvider.autoDispose<RewardsData>((ref) {
   final id = _requireStudentId(ref);
-  return ref.watch(studentApiServiceProvider).getRewards(id);
+  return retainStudentPage(ref, () => ref.watch(studentApiServiceProvider).getRewards(id));
 });
 
 final testsProvider = FutureProvider.autoDispose<List<TestItem>>((ref) {
   final id = _requireStudentId(ref);
-  return ref.watch(studentApiServiceProvider).getTests(id);
+  return retainStudentPage(ref, () => ref.watch(studentApiServiceProvider).getTests(id));
 });
 
 final reportCardsProvider = FutureProvider.autoDispose<ReportCardsData>((ref) {
-  return ref.watch(studentApiServiceProvider).getReportCards();
+  return retainStudentPage(ref, () => ref.watch(studentApiServiceProvider).getReportCards());
 });
 
 /// The student's subject list — mirrors `subjects` in `StudentDashboard.jsx`:
@@ -97,31 +103,61 @@ final studentSubjectsProvider = Provider.autoDispose<List<String>>((ref) {
 
 final orchardProvider = FutureProvider.autoDispose<OrchardData>((ref) {
   final id = _requireStudentId(ref);
-  return _retainPage(ref, ref.watch(studentApiServiceProvider).getOrchard(id));
+  return retainStudentPage(ref, () => ref.watch(studentApiServiceProvider).getOrchard(id));
 });
 
 /// Single-tree detail (chapters/milestones) — mirrors `GET /orchard/:subjectKey`.
 final orchardTreeProvider = FutureProvider.autoDispose.family<OrchardTreeDetailData, String>((ref, subjectKey) {
   final id = _requireStudentId(ref);
-  return _retainPage(ref, ref.watch(studentApiServiceProvider).getOrchardTree(id, subjectKey));
+  return retainStudentPage(ref, () => ref.watch(studentApiServiceProvider).getOrchardTree(id, subjectKey));
 });
 
 final calendarEventsProvider = FutureProvider.autoDispose<List<CalendarEvent>>((ref) {
   final id = _requireStudentId(ref);
-  return ref.watch(studentApiServiceProvider).getCalendar(id);
+  return retainStudentPage(ref, () => ref.watch(studentApiServiceProvider).getCalendar(id));
 });
 
 final libraryProvider = FutureProvider.autoDispose<List<LibraryResource>>((ref) {
   _requireStudentId(ref); // library isn't per-student, but still auth-gated
-  return ref.watch(studentApiServiceProvider).getLibrary();
+  return retainStudentPage(ref, () => ref.watch(studentApiServiceProvider).getLibrary());
 });
 
 final settingsProvider = FutureProvider.autoDispose<Map<String, dynamic>>((ref) {
   final id = _requireStudentId(ref);
-  return ref.watch(studentApiServiceProvider).getSettings(id);
+  return retainStudentPage(ref, () => ref.watch(studentApiServiceProvider).getSettings(id));
 });
 
 final gamesCatalogProvider = FutureProvider.autoDispose<List<GameCatalogEntry>>((ref) {
   _requireStudentId(ref); // auth-gated, catalog itself isn't per-student
-  return _retainPage(ref, ref.watch(studentApiServiceProvider).getGamesCatalog());
+  return retainStudentPage(ref, () => ref.watch(studentApiServiceProvider).getGamesCatalog());
 });
+
+final studentAttendanceProvider = FutureProvider.autoDispose<Map<String, dynamic>>((ref) {
+  return retainStudentPage(ref, () => ref.watch(studentApiServiceProvider).getAttendance());
+}, retry: (_, _) => null);
+
+final studentLeaveProvider = FutureProvider.autoDispose<Map<String, dynamic>>((ref) {
+  return retainStudentPage(ref, () => ref.watch(studentApiServiceProvider).getLeaveRequests());
+}, retry: (_, _) => null);
+
+final studentTimetableProvider = FutureProvider.autoDispose.family<Map<String, dynamic>, String?>((ref, date) {
+  return retainStudentPage(ref, () => ref.watch(studentApiServiceProvider).getTimetable(date: date));
+}, retry: (_, _) => null);
+
+final notificationPreviewProvider = FutureProvider.autoDispose<Map<String, dynamic>>((ref) {
+  return retainStudentPage(ref, () => ref.watch(studentApiServiceProvider).getNotificationPreview());
+}, retry: (_, _) => null);
+
+final studentSupportTicketsProvider = FutureProvider.autoDispose<SupportTicketPage>((ref) {
+  return retainStudentPage(ref, () => ref.watch(supportApiServiceProvider).list());
+}, retry: (_, _) => null);
+
+final flashcardOverviewProvider = FutureProvider.autoDispose<List<FlashcardSubject>>((ref) {
+  final id = _requireStudentId(ref);
+  return retainStudentPage(ref, () => ref.watch(studentApiServiceProvider).getFlashcardOverview(id));
+}, retry: (_, _) => null);
+
+final quizRushOverviewProvider = FutureProvider.autoDispose<List<QuizRushSubject>>((ref) {
+  final id = _requireStudentId(ref);
+  return retainStudentPage(ref, () => ref.watch(studentApiServiceProvider).getQuizRushOverview(id));
+}, retry: (_, _) => null);

@@ -6,6 +6,7 @@ import '../../models/test_item.dart';
 import '../../state/student_providers.dart';
 import '../../theme/app_colors.dart';
 import '../../widgets/section_card.dart';
+import '../../widgets/student_page_refresh.dart';
 
 /// Per-subject screen — homework, tests and progress scoped to one subject,
 /// plus an AI Tutor entry point (wired once the AI Tutor tab is built).
@@ -21,7 +22,9 @@ class SubjectDetailScreen extends ConsumerWidget {
     final testsAsync = ref.watch(testsProvider);
     final progressAsync = ref.watch(progressProvider);
 
-    return Scaffold(
+    return StudentPageRefresh(
+      providers: [homeworkProvider, testsProvider, progressProvider],
+      child: Scaffold(
       appBar: AppBar(
         title: Text(subject),
         backgroundColor: color.withValues(alpha: 0.08),
@@ -86,7 +89,7 @@ class SubjectDetailScreen extends ConsumerWidget {
           ],
         ),
       ),
-    );
+    ));
   }
 }
 

@@ -5,6 +5,7 @@ import '../../state/session_provider.dart';
 import '../../state/student_providers.dart';
 import '../../theme/app_colors.dart';
 import '../../widgets/section_card.dart';
+import '../../widgets/student_page_refresh.dart';
 
 class StudentRewardsScreen extends ConsumerStatefulWidget {
   const StudentRewardsScreen({super.key});
@@ -43,7 +44,9 @@ class _StudentRewardsScreenState extends ConsumerState<StudentRewardsScreen> {
   Widget build(BuildContext context) {
     final rewardsAsync = ref.watch(rewardsProvider);
 
-    return Scaffold(
+    return StudentPageRefresh(
+      providers: [rewardsProvider],
+      child: Scaffold(
       appBar: AppBar(title: const Text('Rewards')),
       body: RefreshIndicator(
         onRefresh: () async => ref.invalidate(rewardsProvider),
@@ -85,6 +88,6 @@ class _StudentRewardsScreenState extends ConsumerState<StudentRewardsScreen> {
           ),
         ),
       ),
-    );
+    ));
   }
 }

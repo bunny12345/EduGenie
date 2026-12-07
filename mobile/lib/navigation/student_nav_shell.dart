@@ -13,8 +13,7 @@ import '../screens/student/student_progress_screen.dart';
 import '../screens/student/student_services_screen.dart';
 import '../services/push_notification_service.dart';
 import '../state/focus_lock_provider.dart';
-import '../state/session_provider.dart';
-import '../state/student_providers.dart';
+import '../state/student_page_preload.dart';
 import '../state/student_navigation_provider.dart';
 import '../theme/app_colors.dart';
 
@@ -81,19 +80,10 @@ class _StudentShellState extends State<StudentShell> {
     super.dispose();
   }
 
-  // Quietly warms the slower pages after sign-in so their first open is
-  // instant. Read-only page loads; failures are ignored and retried on open.
   void _preloadPages() {
     if (!mounted) return;
     final container = ProviderScope.containerOf(context, listen: false);
-    final session = container.read(sessionProvider).value;
-    if (session == null || session.role != 'student' || session.userId.isEmpty) return;
-    container.read(orchardProvider.future).then((orchard) {
-      if (!mounted || orchard.trees.isEmpty) return;
-      container.read(orchardTreeProvider(orchard.trees.first.subjectKey).future).ignore();
-    }, onError: (_) {});
-    container.read(learningScoreProvider.future).ignore();
-    container.read(gamesCatalogProvider.future).ignore();
+    unawaited(preloadStudentPages(container, () => mounted));
   }
 
   void _openPushRoute() {

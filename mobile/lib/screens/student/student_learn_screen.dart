@@ -9,6 +9,7 @@ import '../../widgets/section_card.dart';
 import '../../widgets/shimmer_wave.dart';
 import 'subject_detail_screen.dart';
 import '../../utils/subject_order.dart';
+import '../../widgets/student_page_refresh.dart';
 
 /// "Learn" tab — subject grid derived from the class's registered teachers
 /// (see `studentSubjectsProvider`). Tapping a subject opens its detail screen
@@ -22,7 +23,9 @@ class StudentLearnScreen extends ConsumerWidget {
     final homeworkAsync = ref.watch(homeworkProvider);
     final progressAsync = ref.watch(progressProvider);
 
-    return Scaffold(
+    return StudentPageRefresh(
+      providers: [dashboardProvider, homeworkProvider, progressProvider],
+      child: Scaffold(
       appBar: AppBar(title: const Text('Learn')),
       body: RefreshIndicator(
         onRefresh: () async {
@@ -77,7 +80,7 @@ class StudentLearnScreen extends ConsumerWidget {
           },
         ),
       ),
-    );
+    ));
   }
 }
 

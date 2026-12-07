@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getFlashcardOverview, getFlashcardCards, submitFlashcardReview, logGameSession, completeFlashcardChapter } from '../../api';
 import { Skel } from '../Skeleton';
+import { useStudentPageData } from '../../studentPageCache';
 
 /**
  * AI Flashcards — pick a subject + chapter (or all chapters) and study a deck of
@@ -13,9 +14,13 @@ import { Skel } from '../Skeleton';
  *   onCoinsEarned(totalCoins) – bubble the new coin balance up to the top bar
  */
 export default function Flashcards({ studentId, onAskTutor, onCoinsEarned, onArcadeBackReady }) {
-  const [phase, setPhase] = useState('loading'); // loading | picker | playing | summary | empty
-  const [subjects, setSubjects] = useState([]);
-  const [activeSubjectKey, setActiveSubjectKey] = useState(null);
+  const [overview, loadPage] = useStudentPageData(`flashcards:${studentId}`);
+  const overviewRef = useRef(overview);
+  overviewRef.current = overview;
+  const overviewRequest = useRef(0);
+  const [phase, setPhase] = useState(overview ? overview.subjects?.length ? 'picker' : 'empty' : 'loading');
+  const [subjects, setSubjects] = useState(overview?.subjects || []);
+  const [activeSubjectKey, setActiveSubjectKey] = useState(overview?.subjects?.[0]?.subjectKey || null);
   const [mode, setMode] = useState('review'); // review | all
   const [error, setError] = useState(null);
 
@@ -32,21 +37,28 @@ export default function Flashcards({ studentId, onAskTutor, onCoinsEarned, onArc
   const [coinAward, setCoinAward] = useState(null); // { awarded, coins, alreadyEarned }
 
   const loadOverview = useCallback(async () => {
-    setPhase('loading');
+    const request = ++overviewRequest.current;
+    setPhase(overviewRef.current ? overviewRef.current.subjects?.length ? 'picker' : 'empty' : 'loading');
     setError(null);
     try {
-      const res = await getFlashcardOverview(studentId);
+      const res = await loadPage(() => getFlashcardOverview(studentId));
+      if (request !== overviewRequest.current) return;
       const subs = (res && res.subjects) || [];
       setSubjects(subs);
       setActiveSubjectKey(subs[0] ? subs[0].subjectKey : null);
       setPhase(subs.length ? 'picker' : 'empty');
     } catch (e) {
+      if (request !== overviewRequest.current) return;
       setError('Could not load your flashcards.');
       setPhase('empty');
     }
-  }, [studentId]);
+  }, [studentId, loadPage]);
 
-  useEffect(() => { loadOverview(); }, [loadOverview]);
+  useEffect(() => {
+    const requests = overviewRequest;
+    loadOverview();
+    return () => { requests.current++; };
+  }, [loadOverview]);
 
   useEffect(() => {
     if (typeof onArcadeBackReady !== 'function') return undefined;
@@ -66,6 +78,7 @@ export default function Flashcards({ studentId, onAskTutor, onCoinsEarned, onArc
   );
 
   const startSession = useCallback(async (subject, chapter, modeOverride) => {
+    overviewRequest.current++;
     const scope = chapter ? 'deck' : 'all';
     const useMode = modeOverride || mode;
     setPhase('loading');

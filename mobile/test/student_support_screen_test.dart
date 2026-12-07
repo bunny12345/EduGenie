@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show SynchronousFuture;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile/models/session.dart';
@@ -25,7 +26,7 @@ Map<String, dynamic> _ticketJson = {
 
 class _Session extends SessionNotifier {
   @override
-  Future<Session?> build() async => null;
+  Future<Session?> build() => SynchronousFuture(const Session(role: 'student', userId: 'fixture', token: 'fixture'));
 }
 
 class _SupportStub extends SupportApiService {
@@ -183,7 +184,7 @@ Future<void> _mount(
       ),
     ),
   );
-  await tester.pump();
+  await tester.pumpAndSettle();
 }
 
 Future<void> _tap(WidgetTester tester, Finder finder) async {

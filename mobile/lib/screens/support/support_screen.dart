@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../services/support_api_service.dart';
 import '../../state/session_provider.dart';
+import '../../state/student_providers.dart' show studentSupportTicketsProvider;
 import '../../theme/app_colors.dart';
 import '../../widgets/section_card.dart';
 import '../../widgets/guided_highlight.dart';
@@ -77,6 +78,13 @@ class _SupportScreenState extends ConsumerState<SupportScreen>
         'How do I use AI Assistant?',
       ];
     }
+    if (!widget.teacher) {
+      final cached = ref.read(studentSupportTicketsProvider).value;
+      if (cached != null) {
+        _tickets = cached.tickets;
+        _nextOffset = cached.nextOffset;
+      }
+    }
     WidgetsBinding.instance.addObserver(this);
     _refreshList();
     _startTimers();
@@ -138,10 +146,9 @@ class _SupportScreenState extends ConsumerState<SupportScreen>
     if (_listBusy || (more && _nextOffset == null)) return;
     _listBusy = true;
     try {
-      final page = await _api.list(
-        offset: more ? _nextOffset! : 0,
-        cancelToken: _cancel,
-      );
+      final page = more || widget.teacher
+          ? await _api.list(offset: more ? _nextOffset! : 0, cancelToken: _cancel)
+          : await _refreshStudentList();
       if (!mounted) return;
       setState(() {
         // Preserve loaded older requests when the first page polls again.
@@ -167,6 +174,14 @@ class _SupportScreenState extends ConsumerState<SupportScreen>
     } finally {
       _listBusy = false;
     }
+  }
+
+  Future<SupportTicketPage> _refreshStudentList() {
+    final previous = ref.read(studentSupportTicketsProvider);
+    if (!previous.isLoading && (previous.hasValue || previous.hasError)) {
+      ref.invalidate(studentSupportTicketsProvider);
+    }
+    return ref.read(studentSupportTicketsProvider.future);
   }
 
   Future<void> _refreshThread() async {

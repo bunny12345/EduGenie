@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { getStudentAttendance, getTeacherAttendance, saveTeacherAttendance } from '../api';
+import { useStudentPageData } from '../studentPageCache';
 import { LeaveSignature } from './StudentLeave';
 import { LeavePhotoViewer } from './LeavePhoto';
 
@@ -152,16 +153,16 @@ export function TeacherAttendance() {
 }
 
 export function StudentAttendance() {
-  const [snapshot, setSnapshot] = useState(null);
+  const [snapshot, loadSnapshot] = useStudentPageData('attendance');
   const [error, setError] = useState('');
   const [revision, setRevision] = useState(0);
   useEffect(() => {
     let active = true;
     setError('');
-    getStudentAttendance().then((data) => { if (active) setSnapshot(data); })
+    loadSnapshot(getStudentAttendance)
       .catch((failure) => { if (active) setError(failure.message); });
     return () => { active = false; };
-  }, [revision]);
+  }, [revision, loadSnapshot]);
   return (
     <section className="eg-attendance" aria-label="My attendance">
       {error && <p role="alert">{error}</p>}

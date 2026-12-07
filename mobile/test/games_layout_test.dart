@@ -1,15 +1,25 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart' show SynchronousFuture;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile/models/dashboard.dart';
 import 'package:mobile/models/flashcard_models.dart';
 import 'package:mobile/models/game_catalog_entry.dart';
+import 'package:mobile/models/session.dart';
 import 'package:mobile/screens/student/games/flashcards_screen.dart';
 import 'package:mobile/screens/student/games/game_widgets.dart';
 import 'package:mobile/screens/student/student_games_screen.dart';
 import 'package:mobile/services/api_client.dart';
 import 'package:mobile/services/student_api_service.dart';
 import 'package:mobile/state/student_providers.dart';
+import 'package:mobile/state/session_provider.dart';
+
+class _StudentSession extends SessionNotifier {
+  @override
+  Future<Session?> build() => SynchronousFuture(const Session(role: 'student', userId: 'fixture', token: 'fixture'));
+}
 
 const chapterTitle = 'Exploring the Investigative World of Science';
 final longQuestion = List.filled(
@@ -21,10 +31,12 @@ final longAnswer =
 
 class _Api extends StudentApiService {
   _Api() : super(ApiClient());
+  Completer<void>? overviewGate;
 
   @override
-  Future<List<FlashcardSubject>> getFlashcardOverview(String studentId) async =>
-      [
+  Future<List<FlashcardSubject>> getFlashcardOverview(String studentId) async {
+    await overviewGate?.future;
+    return [
         FlashcardSubject.fromJson({
           'subjectKey': 'science',
           'displayName': 'Science',
@@ -42,6 +54,7 @@ class _Api extends StudentApiService {
           ],
         }),
       ];
+  }
 
   @override
   Future<List<FlashcardCard>> getFlashcardCards(
@@ -64,6 +77,32 @@ class _Api extends StudentApiService {
 }
 
 void main() {
+  testWidgets('a late picker refresh cannot reset a game started from cached units', (tester) async {
+    final api = _Api();
+    final container = ProviderContainer(overrides: [
+      sessionProvider.overrideWith(_StudentSession.new),
+      studentApiServiceProvider.overrideWithValue(api),
+    ]);
+    addTearDown(container.dispose);
+    await container.read(sessionProvider.future);
+    await container.read(flashcardOverviewProvider.future);
+    api.overviewGate = Completer<void>();
+    await tester.pumpWidget(UncontrolledProviderScope(
+      container: container,
+      child: const MaterialApp(home: FlashcardsScreen()),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text(chapterTitle), findsOneWidget);
+    await tester.tap(find.text(chapterTitle));
+    await tester.pumpAndSettle();
+    expect(find.text(longQuestion), findsOneWidget);
+    api.overviewGate!.complete();
+    await tester.pumpAndSettle();
+    expect(find.text(longQuestion), findsOneWidget);
+    expect(find.text('Show answer'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   for (final width in [320.0, 390.0]) {
     for (final scale in [1.0, 1.5, 2.0]) {
       testWidgets('game hub and play header fit $width at scale $scale', (
@@ -142,7 +181,7 @@ void main() {
           addTearDown(tester.view.resetDevicePixelRatio);
           await tester.pumpWidget(
             ProviderScope(
-              overrides: [studentApiServiceProvider.overrideWithValue(_Api())],
+              overrides: [sessionProvider.overrideWith(_StudentSession.new), studentApiServiceProvider.overrideWithValue(_Api())],
               child: MaterialApp(
                 builder: (context, child) => MediaQuery(
                   data: MediaQuery.of(

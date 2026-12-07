@@ -45,6 +45,8 @@ import {
   getDueReviewNudge,
   getStudentReportCards
 } from '../api';
+import { getStudentAttendance, getStudentLeaveRequests, getStudentTimetable, listSupportTickets, getFlashcardOverview, getQuizRushOverview } from '../api';
+import { createStudentPageCache, preloadStudentPages, StudentPageCacheContext } from '../studentPageCache';
 import StudentOrchard from './StudentOrchard';
 import StudentGames from './StudentGames';
 import StudentProgress from './StudentProgress';
@@ -412,6 +414,13 @@ const UTILITY_TABS = {
 };
 
 export default function StudentDashboard({ studentId = 'test', onLogout }) {
+  const cache = useMemo(createStudentPageCache, [studentId]);
+  return <StudentPageCacheContext.Provider value={cache}>
+    <StudentDashboardContent key={studentId} studentId={studentId} onLogout={onLogout} cache={cache} />
+  </StudentPageCacheContext.Provider>;
+}
+
+function StudentDashboardContent({ studentId, onLogout, cache }) {
   // Navigation state
   const SIDEBAR_TABS = ['Home', 'My Orchard', 'Games', 'AI Tutor', 'Homework', 'Report Card', 'Progress', 'Calendar', 'Rewards', 'Library', 'Settings'];
   // Parsed once so every "restore after refresh" piece of state agrees on the
@@ -513,36 +522,6 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
   const cacheOrchardDetail = useCallback((res) => {
     if (res?.subjectKey) setOrchardDetails((prev) => ({ ...prev, [res.subjectKey]: res }));
   }, []);
-  const pageCache = useRef({});
-  pageCache.current = { orchardData, learningScoreData, gamesData, activeSidebarTab };
-  // Shortly after sign-in, quietly fetch the slower pages so their first visit is instant.
-  // Failures are ignored here; each page still loads and reports its own errors.
-  useEffect(() => {
-    if (!studentId) return undefined;
-    const timer = setTimeout(() => {
-      const cache = pageCache.current;
-      const keep = (setter) => (res) => {
-        if (res && res.success !== false) setter((prev) => prev || res);
-        return res;
-      };
-      if (!cache.orchardData && cache.activeSidebarTab !== 'My Orchard') {
-        Promise.resolve().then(() => getOrchard(studentId)).then(keep(setOrchardData)).then((res) => {
-          const key = res?.trees?.[0]?.subjectKey;
-          if (key && pageCache.current.activeSidebarTab !== 'My Orchard') {
-            return getOrchardTree(studentId, key).then(cacheOrchardDetail);
-          }
-          return undefined;
-        }).catch(() => {});
-      }
-      if (!cache.learningScoreData && cache.activeSidebarTab !== 'Progress') {
-        Promise.resolve().then(() => getLearningScore(studentId)).then(keep(setLearningScoreData)).catch(() => {});
-      }
-      if (!cache.gamesData && cache.activeSidebarTab !== 'Games') {
-        Promise.resolve().then(() => getGamesCatalog()).then(keep(setGamesData)).catch(() => {});
-      }
-    }, 1500);
-    return () => clearTimeout(timer);
-  }, [studentId, cacheOrchardDetail]);
   const [events, setEvents] = useState([]);
   const [rewards, setRewards] = useState({ coins: 0, badges: [] });
   const [coinGain, setCoinGain] = useState(null); // { id, amount } — floating "+N" highlight on the coins chip
@@ -946,15 +925,14 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
     return count;
   };
 
-  async function loadDashboardPanel() {
+  async function loadDashboardPanel(force = false) {
     setPanelLoadingKey('dashboard', true);
     setPanelErrorKey('dashboard', '');
     try {
-      const res = await getDashboard(studentId);
+      const res = await cache.load('dashboard', () => getDashboard(studentId), { force: force === true });
       setDashboard(res || null);
     } catch (e) {
       setPanelErrorKey('dashboard', e?.message || 'Unable to load dashboard.');
-      setDashboard(null);
     } finally {
       setPanelLoadingKey('dashboard', false);
     }
@@ -962,7 +940,7 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
 
   async function loadStudentProfilePanel() {
     try {
-      const res = await getStudent(studentId);
+      const res = await cache.load('profile', () => getStudent(studentId));
       setStudentProfile(res?.student || null);
     } catch {
       setStudentProfile(null);
@@ -985,12 +963,16 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
       return [];
     }
 
+    const key = `units:${className}:${subject}:${className ? '' : lessonIdOverride}`;
+    const cached = cache.peek(key);
+    setPanelErrorKey('tutorLessons', '');
     try {
       // Normal path: every lesson for the class+subject (populates the dropdown).
       // The lessonId fallback only kicks in when the class isn't resolved yet.
-      const res = await listCurriculumLessons(
+      if (cached?.lessons) setTutorLessons(cached.lessons);
+      const res = await cache.load(key, () => listCurriculumLessons(
         className ? { className, subject } : { lessonId: lessonIdOverride }
-      );
+      ));
       const lessons = Array.isArray(res?.lessons) ? res.lessons : [];
       setTutorLessons(lessons);
       setSelectedTutorLesson((prev) => {
@@ -1000,7 +982,9 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
         return next;
       });
       return lessons;
-    } catch {
+    } catch (e) {
+      setPanelErrorKey('tutorLessons', e?.message || 'Unable to refresh units.');
+      if (cached?.lessons) return cached.lessons;
       setTutorLessons([]);
       setSelectedTutorLessonId('');
       setSelectedTutorLesson(null);
@@ -1008,26 +992,25 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
     }
   }
 
-  async function loadLearningTimelinePanel() {
+  async function loadLearningTimelinePanel(force = false) {
     setPanelLoadingKey('timeline', true);
     setPanelErrorKey('timeline', '');
     try {
-      const res = await getLearningTimeline(studentId, 8);
+      const res = await cache.load('timeline', () => getLearningTimeline(studentId, 8), { force: force === true });
       const items = Array.isArray(res?.timeline) ? res.timeline : [];
       setLearningTimeline(items);
     } catch (e) {
       setPanelErrorKey('timeline', e?.message || 'Unable to load learning timeline.');
-      setLearningTimeline([]);
     } finally {
       setPanelLoadingKey('timeline', false);
     }
   }
 
-  async function loadHomeworkPanel() {
+  async function loadHomeworkPanel(force = false) {
     setPanelLoadingKey('homework', true);
     setPanelErrorKey('homework', '');
     try {
-      const res = await getHomework(studentId);
+      const res = await cache.load('homework', () => getHomework(studentId), { force: force === true });
       const list = safeArray(res?.homework)
         .slice()
         .sort((a, b) => {
@@ -1058,91 +1041,84 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
       });
     } catch (e) {
       setPanelErrorKey('homework', e?.message || 'Unable to load homework.');
-      setHomework([]);
     } finally {
       setPanelLoadingKey('homework', false);
     }
   }
 
-  async function loadProgressPanel() {
+  async function loadProgressPanel(force = false) {
     setPanelLoadingKey('progress', true);
     setPanelErrorKey('progress', '');
     try {
-      const res = await getProgress(studentId);
+      const res = await cache.load('progress', () => getProgress(studentId), { force: force === true });
       setProgress(safeArray(res?.subjectScores));
     } catch (e) {
       setPanelErrorKey('progress', e?.message || 'Unable to load progress.');
-      setProgress([]);
     } finally {
       setPanelLoadingKey('progress', false);
     }
   }
 
-  async function loadCalendarPanel() {
+  async function loadCalendarPanel(force = false) {
     setPanelLoadingKey('calendar', true);
     setPanelErrorKey('calendar', '');
     try {
-      const res = await getCalendar(studentId);
+      const res = await cache.load('calendar', () => getCalendar(studentId), { force: force === true });
       setEvents(safeArray(res?.events));
     } catch (e) {
       setPanelErrorKey('calendar', e?.message || 'Unable to load calendar.');
-      setEvents([]);
     } finally {
       setPanelLoadingKey('calendar', false);
     }
   }
 
-  async function loadRewardsPanel() {
+  async function loadRewardsPanel(force = false) {
     setPanelLoadingKey('rewards', true);
     setPanelErrorKey('rewards', '');
     try {
-      const res = await getRewards(studentId);
+      const res = await cache.load('rewards', () => getRewards(studentId), { force: force === true });
       setRewards(res || { coins: 0, badges: [] });
     } catch (e) {
       setPanelErrorKey('rewards', e?.message || 'Unable to load rewards.');
-      setRewards({ coins: 0, badges: [] });
     } finally {
       setPanelLoadingKey('rewards', false);
     }
   }
 
-  async function loadTestsPanel() {
+  async function loadTestsPanel(force = false) {
     setPanelLoadingKey('tests', true);
     setPanelErrorKey('tests', '');
     try {
-      const res = await getTests(studentId, 'upcoming');
+      const res = await cache.load('tests', () => getTests(studentId, 'upcoming'), { force: force === true });
       setTests(safeArray(res?.tests));
     } catch (e) {
       setPanelErrorKey('tests', e?.message || 'Unable to load tests.');
-      setTests([]);
     } finally {
       setPanelLoadingKey('tests', false);
     }
   }
 
-  async function loadLibraryPanel() {
+  async function loadLibraryPanel(force = false) {
     setPanelLoadingKey('library', true);
     setPanelErrorKey('library', '');
     try {
-      const res = await getLibrary('', '', 1);
+      const res = await cache.load('library', () => getLibrary('', '', 1), { force: force === true });
       setLibrary(safeArray(res?.resources));
     } catch (e) {
       setPanelErrorKey('library', e?.message || 'Unable to load library.');
-      setLibrary([]);
     } finally {
       setPanelLoadingKey('library', false);
     }
   }
 
-  async function loadSettingsPanel() {
+  async function loadSettingsPanel(force = false) {
     setPanelLoadingKey('settings', true);
     setPanelErrorKey('settings', '');
     try {
-      const res = await getSettings(studentId);
+      const res = await cache.load('settings', () => getSettings(studentId), { force: force === true });
       setSettings(res || { prefs: {} });
     } catch (e) {
       setPanelErrorKey('settings', e?.message || 'Unable to load settings.');
-      setSettings({ prefs: {} });
     } finally {
       setPanelLoadingKey('settings', false);
     }
@@ -1298,6 +1274,62 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
     settings: loadSettingsPanel,
   });
 
+  const preloadLatest = useRef();
+  preloadLatest.current = { activeSidebarTab, orchardData, learningScoreData, gamesData, subjects,
+    className: studentProfile?.className || studentProfile?.class_name || dashboard?.className,
+    loadCalendarPanel, loadLibraryPanel, loadLearningTimelinePanel, loadHomeworkPanel, loadProgressPanel, loadTestsPanel };
+  useEffect(() => {
+    let active = true;
+    const timer = setTimeout(() => {
+      const read = (key, loader) => cache.peek(key) === undefined ? cache.load(key, loader) : undefined;
+      const panels = [
+        ['orchard', async () => {
+          if (preloadLatest.current.orchardData || preloadLatest.current.activeSidebarTab === 'My Orchard') return;
+          const res = await cache.load(`orchard:${studentId}`, () => getOrchard(studentId));
+          if (active && res?.success !== false) setOrchardData((previous) => previous || res);
+          const key = res?.trees?.[0]?.subjectKey;
+          if (active && key && preloadLatest.current.activeSidebarTab !== 'My Orchard') {
+            const detail = await cache.load(`orchardTree:${key}`, () => getOrchardTree(studentId, key));
+            if (active) cacheOrchardDetail(detail);
+          }
+        }],
+        ['learningScore', async () => {
+          if (preloadLatest.current.learningScoreData || preloadLatest.current.activeSidebarTab === 'Progress') return;
+          const res = await cache.load(`learningScore:${studentId}`, () => getLearningScore(studentId));
+          if (active && res?.success !== false) setLearningScoreData((previous) => previous || res);
+        }],
+        ['games', async () => {
+          if (preloadLatest.current.gamesData || preloadLatest.current.activeSidebarTab === 'Games') return;
+          const res = await cache.load(`games:${studentId}`, getGamesCatalog);
+          if (active && res?.success !== false) setGamesData((previous) => previous || res);
+        }],
+        ...['calendar', 'library', 'timeline', 'homework', 'progress', 'tests'].map((key) => {
+          const names = { calendar: 'loadCalendarPanel', library: 'loadLibraryPanel', timeline: 'loadLearningTimelinePanel',
+            homework: 'loadHomeworkPanel', progress: 'loadProgressPanel', tests: 'loadTestsPanel' };
+          return [key, () => cache.peek(key) === undefined ? preloadLatest.current[names[key]]() : undefined];
+        }),
+        ['reportCards', () => read('reportCards', getStudentReportCards)],
+        ['attendance', () => read('attendance', getStudentAttendance)],
+        ['leave', () => read('leave', getStudentLeaveRequests)],
+        ['timetable', () => read('timetable:today', getStudentTimetable)],
+        ['support', () => read('support', () => listSupportTickets(0))],
+        ['flashcards', () => read(`flashcards:${studentId}`, () => getFlashcardOverview(studentId))],
+        ['quizRush', () => read(`quizRush:${studentId}`, () => getQuizRushOverview(studentId))],
+        ['units', async () => {
+          const className = preloadLatest.current.className;
+          if (!className) return undefined;
+          for (const subject of preloadLatest.current.subjects) {
+            if (!active || document.visibilityState === 'hidden') break;
+            await read(`units:${className}:${subject}:`, () => listCurriculumLessons({ className, subject }));
+          }
+          return undefined;
+        }],
+      ];
+      preloadStudentPages(panels, () => active && document.visibilityState !== 'hidden');
+    }, 1500);
+    return () => { active = false; clearTimeout(timer); };
+  }, [studentId, cache, cacheOrchardDetail]);
+
   useEffect(() => {
     if (activeSidebarTab !== 'AI Tutor' || tutorHandoffRef.current) return;
     // A lesson id was restored (from the URL hash, or mid-flight) but hasn't
@@ -1364,13 +1396,13 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
   // Top-3 rank badge for the profile chip — silent background fetch.
   useEffect(() => {
     let active = true;
-    const loadBadge = () => document.visibilityState !== 'hidden' && getStudentReportCards()
+    const loadBadge = () => document.visibilityState !== 'hidden' && cache.load('reportCards', getStudentReportCards)
       .then((res) => { if (active) setRankBadge(res?.badge || null); })
       .catch(() => {});
     loadBadge();
     const timer = setInterval(loadBadge, 60000);
     return () => { active = false; clearInterval(timer); };
-  }, [studentId]);
+  }, [studentId, cache]);
 
   useEffect(() => {
     const supported = typeof window !== 'undefined'
@@ -1944,7 +1976,7 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
       if (testItem?.strictMode && started?.strictMode !== true) throw new Error('Strict exam controls are unavailable. Please update the backend.');
       if (started?.success === false) {
         setPanelErrorKey('tests', started?.error || 'Unable to start test.');
-        await loadTestsPanel();
+        await loadTestsPanel(true);
         return;
       }
       const attemptId = started?.attemptId;
@@ -2000,8 +2032,8 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
       const perQuestionFeedback = Array.isArray(submitRes?.perQuestionFeedback) ? submitRes.perQuestionFeedback : [];
       setMockTestResult({ score, feedback, perQuestionFeedback });
       setTestResult({ score, feedback });
-      await loadTestsPanel();
-      await loadProgressPanel();
+      await loadTestsPanel(true);
+      await loadProgressPanel(true);
     } catch (e) {
       setMockTestError(e?.message || 'Unable to submit test.');
     } finally {
@@ -2162,8 +2194,8 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
       setEditingResubmitById((prev) => ({ ...prev, [hwId]: false }));
       setExpandedSubmissionDetailsById((prev) => ({ ...prev, [hwId]: false }));
       // Refresh in background; keep optimistic UI if one endpoint has bad/null payloads.
-      loadHomeworkPanel().catch(() => {});
-      loadProgressPanel().catch(() => {});
+      loadHomeworkPanel(true).catch(() => {});
+      loadProgressPanel(true).catch(() => {});
     } catch (e) {
       const msg = e?.message || 'Submit failed.';
       setHomeworkInfo(`Submit failed: ${msg}`);
@@ -2331,7 +2363,7 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
       setNewEventTitle('');
       setNewEventDate('');
       setCalendarNote('Event added.');
-      await loadCalendarPanel();
+      await loadCalendarPanel(true);
     } catch (e2) {
       setPanelErrorKey('calendar', e2?.message || 'Unable to add event.');
     } finally {
@@ -2366,7 +2398,7 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
         end: new Date(editEventDate).toISOString(),
       });
       onCancelEditEvent();
-      await loadCalendarPanel();
+      await loadCalendarPanel(true);
     } catch (e2) {
       setPanelErrorKey('calendar', e2?.message || 'Unable to update event.');
     } finally {
@@ -2382,7 +2414,7 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
     try {
       await deleteCalendarEvent(id, studentId);
       if (editingEventId === id) onCancelEditEvent();
-      await loadCalendarPanel();
+      await loadCalendarPanel(true);
     } catch (e2) {
       setPanelErrorKey('calendar', e2?.message || 'Unable to delete event.');
     } finally {
@@ -2398,7 +2430,7 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
       const res = await checkInReward(studentId);
       if (res && res.alreadyCheckedIn === false) {
         setRewardsNote(`+10 coins for checking in today! Total: ${res?.newBalance ?? '–'}`);
-        await loadRewardsPanel();
+        await loadRewardsPanel(true);
       }
     } catch {
       /* best-effort — silent, matches the rest of the app's background loads */
@@ -2419,6 +2451,7 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
       };
       const saved = await saveSettings(payload);
       setSettings(saved?.settings || settings);
+      await loadSettingsPanel(true);
     } catch (e) {
       setPanelErrorKey('settings', e?.message || 'Unable to save settings.');
     } finally {
@@ -3453,6 +3486,7 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
       </div>
       {selectedTutorLesson ? (
       <>
+      {panelError.tutorLessons ? <p className="eg-loading" style={{ color: '#dc2626' }}>{panelError.tutorLessons}</p> : null}
       {panelError.chat ? <p className="eg-loading" style={{ color: '#dc2626' }}>{panelError.chat}</p> : null}
       <div className="eg-ai-chat eg-ai-chat-screen">
         {safeArray(chatHistory).filter((m) => !m?.hidden).map((m, idx) => {

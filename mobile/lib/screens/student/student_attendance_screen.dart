@@ -5,10 +5,8 @@ import 'package:intl/intl.dart';
 import '../../state/student_providers.dart';
 import '../../theme/app_colors.dart';
 import '../../widgets/section_card.dart';
-
-final studentAttendanceProvider = FutureProvider.autoDispose((ref) {
-  return ref.watch(studentApiServiceProvider).getAttendance();
-});
+import '../../widgets/student_page_refresh.dart';
+export '../../state/student_providers.dart' show studentAttendanceProvider;
 
 class StudentAttendanceScreen extends ConsumerWidget {
   const StudentAttendanceScreen({super.key});
@@ -19,7 +17,9 @@ class StudentAttendanceScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final snapshot = ref.watch(studentAttendanceProvider);
-    return Scaffold(
+    return StudentPageRefresh(
+      providers: [studentAttendanceProvider],
+      child: Scaffold(
       appBar: AppBar(title: const Text('My attendance')),
       body: RefreshIndicator(
         onRefresh: () async {
@@ -130,7 +130,7 @@ class StudentAttendanceScreen extends ConsumerWidget {
           ],
         ),
       ),
-    );
+    ));
   }
 }
 

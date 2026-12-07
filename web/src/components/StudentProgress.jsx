@@ -3,6 +3,7 @@ import { getLearningScore } from '../api';
 import { Skel } from './Skeleton';
 import ExamResultsJourney from './ExamResultsJourney';
 import './StudentProgress.css';
+import { useStudentPageData } from '../studentPageCache';
 
 /**
  * StudentProgress — a friendly, easy-to-read "Learning Power" report card built
@@ -62,6 +63,7 @@ function valueColor(v) {
 }
 
 export default function StudentProgress({ studentId, greetingName, fetchFn, reportCardsFetchFn, initialData = null, onData }) {
+  const [, loadPage] = useStudentPageData(`learningScore:${studentId}`);
   const [data, setData] = useState(initialData);
   const [error, setError] = useState(null);
   const [trendView, setTrendView] = useState('daily'); // 'daily' | 'monthly'
@@ -80,7 +82,7 @@ export default function StudentProgress({ studentId, greetingName, fetchFn, repo
     const request = ++requestSequence.current.sequence;
     setError(null);
     try {
-      const res = fetchFn ? await fetchFn(studentId) : await getLearningScore(studentId);
+      const res = fetchFn ? await fetchFn(studentId) : await loadPage(() => getLearningScore(studentId));
       if (res?.success === false) throw new Error(res.error || 'Could not load your progress right now.');
       if (request === requestSequence.current.sequence) {
         setData(res || null);
@@ -92,7 +94,7 @@ export default function StudentProgress({ studentId, greetingName, fetchFn, repo
     } catch (e) {
       if (request === requestSequence.current.sequence) setError(e.message || 'Could not load your progress right now.');
     }
-  }, [studentId, fetchFn, onData]);
+  }, [studentId, fetchFn, onData, loadPage]);
 
   // A different studentId (e.g. a teacher switching students) means the old
   // report is now for the wrong person — clear it instead of showing stale data.

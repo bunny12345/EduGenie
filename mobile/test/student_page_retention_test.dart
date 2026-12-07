@@ -9,8 +9,12 @@ import 'package:mobile/models/session.dart';
 import 'package:mobile/screens/student/student_games_screen.dart';
 import 'package:mobile/services/api_client.dart';
 import 'package:mobile/services/student_api_service.dart';
+import 'package:mobile/services/chat_api_service.dart';
+import 'package:mobile/services/support_api_service.dart';
 import 'package:mobile/state/session_provider.dart';
 import 'package:mobile/state/student_providers.dart';
+import 'package:mobile/state/student_page_preload.dart';
+import 'package:mobile/state/tutor_providers.dart';
 
 class _Session extends SessionNotifier {
   @override
@@ -29,32 +33,48 @@ void main() {
   late List<RequestOptions> requests;
   Completer<void>? gate;
   var gameTitle = 'Flashcards';
+  var activeRequests = 0;
+  var maximumRequests = 0;
 
   setUp(() async {
     requests = [];
     gate = null;
     gameTitle = 'Flashcards';
+    activeRequests = 0;
+    maximumRequests = 0;
     dio = Dio();
     dio.interceptors.add(InterceptorsWrapper(
       onRequest: (options, handler) async {
         requests.add(options);
+        activeRequests++;
+        if (activeRequests > maximumRequests) maximumRequests = activeRequests;
         await gate?.future;
         handler.resolve(Response(
           requestOptions: options, statusCode: 200,
           data: {
             'success': true, 'score': 400, 'trees': <dynamic>[],
+            'homework': [], 'tests': [], 'subjects': [], 'events': [],
+            'resources': [], 'cards': [], 'tickets': [], 'lessons': [],
+            'nextOffset': null,
+            'preferences': <String, dynamic>{}, 'summary': <String, dynamic>{},
+            'devices': 0,
             'games': [
               {'gameKey': 'flashcards', 'title': gameTitle, 'status': 'live'},
             ],
           },
         ));
+        activeRequests--;
       },
     ));
     session = _Session();
     container = ProviderContainer(overrides: [
       sessionProvider.overrideWith(() => session),
       studentApiServiceProvider.overrideWithValue(StudentApiService(ApiClient(dio: dio))),
-      dashboardProvider.overrideWith((ref) async => DashboardData.fromJson({})),
+      supportApiServiceProvider.overrideWithValue(SupportApiService(ApiClient(dio: dio))),
+      chatApiServiceProvider.overrideWithValue(ChatApiService(ApiClient(dio: dio))),
+      dashboardProvider.overrideWith((ref) async => DashboardData.fromJson({
+        'classTeachers': [{'id': 'teacher', 'name': 'Teacher', 'subject': 'Science'}],
+      })),
     ]);
     await container.read(sessionProvider.future);
   });
@@ -64,8 +84,31 @@ void main() {
     dio.close();
   });
 
-  for (final provider in [orchardProvider, learningScoreProvider, gamesCatalogProvider]) {
-    test('recent ${provider.name ?? provider.runtimeType} data survives navigation but refresh still fetches', () async {
+  final pages = <String, FutureProvider<Object?>>{
+    'orchard': orchardProvider,
+    'tree': orchardTreeProvider('science'),
+    'learning report': learningScoreProvider,
+    'games': gamesCatalogProvider,
+    'homework': homeworkProvider,
+    'tests': testsProvider,
+    'progress': progressProvider,
+    'rewards': rewardsProvider,
+    'calendar': calendarEventsProvider,
+    'library': libraryProvider,
+    'settings': settingsProvider,
+    'report cards': reportCardsProvider,
+    'attendance': studentAttendanceProvider,
+    'leave': studentLeaveProvider,
+    'timetable': studentTimetableProvider(null),
+    'notifications': notificationPreviewProvider,
+    'support': studentSupportTicketsProvider,
+    'flashcards': flashcardOverviewProvider,
+    'quiz units': quizRushOverviewProvider,
+    'curriculum units': curriculumLessonsProvider('Science'),
+  };
+  for (final entry in pages.entries) {
+    final provider = entry.value;
+    test('recent ${entry.key} data survives navigation but refresh still fetches', () async {
       final first = container.listen(provider, (_, _) {});
       await container.read(provider.future);
       expect(requests, hasLength(1));
@@ -173,6 +216,53 @@ void main() {
     sub.close();
     await container.pump();
     expect(container.exists(learningScoreProvider), isFalse);
+  });
+
+  test('a failed refresh preserves the successful snapshot after leaving', () async {
+    final sub = container.listen(studentAttendanceProvider, (_, _) {});
+    await container.read(studentAttendanceProvider.future);
+    dio.interceptors.insert(0, InterceptorsWrapper(
+      onRequest: (options, handler) => handler.reject(
+        DioException(requestOptions: options, message: 'offline'),
+      ),
+    ));
+    container.invalidate(studentAttendanceProvider);
+    await expectLater(container.read(studentAttendanceProvider.future), throwsA(isA<Exception>()));
+    sub.close();
+    await container.pump();
+    expect(container.exists(studentAttendanceProvider), isTrue);
+    expect(container.read(studentAttendanceProvider).hasValue, isTrue);
+    expect(container.read(studentAttendanceProvider).hasError, isTrue);
+  });
+
+  test('preloading shares pending reads, limits concurrency to two and stops after account change', () async {
+    gate = Completer<void>();
+    final preload = preloadStudentPages(container, () => true);
+    await pumpEventQueue();
+    expect(requests, hasLength(2));
+    final opened = container.read(orchardProvider.future);
+    final cancelled = expectLater(opened, throwsA(isA<StateError>()));
+    await pumpEventQueue();
+    expect(requests, hasLength(2));
+    session.select('student-b');
+    gate!.complete();
+    await preload;
+    await cancelled;
+    expect(requests, hasLength(2));
+    expect(requests.every((request) => request.method == 'GET'), isTrue);
+  });
+
+  test('the complete preload queue stays read-only and bounded, including late-discovered units', () async {
+    gate = Completer<void>();
+    final pending = preloadStudentPages(container, () => true);
+    await pumpEventQueue();
+    expect(requests, hasLength(2));
+    gate!.complete();
+    await pending;
+    expect(maximumRequests, 2);
+    expect(requests.length, greaterThan(16));
+    expect(requests.every((request) => request.method == 'GET'), isTrue);
+    expect(container.read(curriculumLessonsProvider('Science')).hasValue, isTrue);
   });
 
   test('signing out releases retained page data', () async {

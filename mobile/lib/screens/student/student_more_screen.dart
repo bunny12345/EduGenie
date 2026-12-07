@@ -41,6 +41,7 @@ class _StudentMoreScreenState extends ConsumerState<StudentMoreScreen> {
         ...prefs,
         'theme': nextDark ? 'Dark' : 'Light',
       });
+      ref.invalidate(settingsProvider);
     } catch (e) {
       if (mounted) {
         setState(

@@ -18,6 +18,7 @@ import '../../widgets/pressable_scale.dart';
 import '../../widgets/sam_avatar.dart';
 import '../../widgets/section_card.dart';
 import '../../widgets/tutor_message.dart';
+import '../../widgets/student_page_refresh.dart';
 
 /// AI Tutor — full mirror of the web app's tutor panel (StudentDashboard.jsx
 /// `tutorPanel`): subject/lesson selectors, speed control, chat, follow-up
@@ -37,6 +38,15 @@ class _StudentAiTutorScreenState extends ConsumerState<StudentAiTutorScreen> {
   final _explainBackCtrl = TextEditingController();
   double _speed = 1.0;
   bool _showActions = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final subject = ref.read(tutorProvider).subject;
+    if (subject.isNotEmpty) {
+      refreshStudentPageProviders(ref, [curriculumLessonsProvider(subject)], () => mounted);
+    }
+  }
 
   @override
   void dispose() {
@@ -128,6 +138,11 @@ class _StudentAiTutorScreenState extends ConsumerState<StudentAiTutorScreen> {
       });
     }
 
+    ref.listen(tutorProvider.select((state) => state.subject), (previous, next) {
+      if (next.isNotEmpty && next != previous) {
+        refreshStudentPageProviders(ref, [curriculumLessonsProvider(next)], () => mounted);
+      }
+    });
     final lessonsAsync = tutorState.subject.isEmpty
         ? const AsyncValue<List<CurriculumLesson>>.data([])
         : ref.watch(curriculumLessonsProvider(tutorState.subject));

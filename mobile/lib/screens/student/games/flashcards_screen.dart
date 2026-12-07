@@ -49,6 +49,7 @@ class _FlashcardsScreenState extends ConsumerState<FlashcardsScreen> {
   int _startedAtMs = 0;
   bool _saving = false;
   Map<String, dynamic>? _coinAward;
+  int _overviewRequest = 0;
 
   @override
   void initState() {
@@ -59,20 +60,28 @@ class _FlashcardsScreenState extends ConsumerState<FlashcardsScreen> {
   String get _studentId => ref.read(sessionProvider).value?.userId ?? '';
 
   Future<void> _loadOverview() async {
+    final request = ++_overviewRequest;
+    final previous = ref.read(flashcardOverviewProvider);
+    final cached = previous.value;
     setState(() {
-      _phase = _FcPhase.loading;
+      if (cached != null) {
+        _subjects = cached;
+        _activeSubjectKey = cached.isNotEmpty ? cached.first.subjectKey : null;
+      }
+      _phase = cached == null ? _FcPhase.loading : cached.isEmpty ? _FcPhase.empty : _FcPhase.picker;
       _error = null;
     });
     try {
-      final subs = await ref
-          .read(studentApiServiceProvider)
-          .getFlashcardOverview(_studentId);
+      if (!previous.isLoading && (previous.hasValue || previous.hasError)) ref.invalidate(flashcardOverviewProvider);
+      final subs = await ref.read(flashcardOverviewProvider.future);
+      if (!mounted || request != _overviewRequest) return;
       setState(() {
         _subjects = subs;
         _activeSubjectKey = subs.isNotEmpty ? subs.first.subjectKey : null;
         _phase = subs.isNotEmpty ? _FcPhase.picker : _FcPhase.empty;
       });
     } catch (_) {
+      if (!mounted || request != _overviewRequest) return;
       setState(() {
         _error = 'Could not load your flashcards.';
         _phase = _FcPhase.empty;
@@ -85,6 +94,7 @@ class _FlashcardsScreenState extends ConsumerState<FlashcardsScreen> {
     FlashcardChapter? chapter, {
     String? modeOverride,
   }) async {
+    _overviewRequest++;
     final useMode = modeOverride ?? _mode;
     setState(() => _phase = _FcPhase.loading);
     try {

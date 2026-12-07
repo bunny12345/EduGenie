@@ -9,6 +9,7 @@ import '../../theme/report_card_theme.dart';
 import '../../widgets/rank_badge.dart';
 import '../../widgets/rank_celebration.dart';
 import '../../widgets/section_card.dart';
+import '../../widgets/student_page_refresh.dart';
 
 /// Student "Report Card" screen — replaces the old Mock Tests tile. Mirrors
 /// `web/src/components/StudentReportCard.jsx`'s paper-report-card look. A
@@ -64,7 +65,9 @@ class _StudentReportCardScreenState extends ConsumerState<StudentReportCardScree
     final name = ref.watch(sessionProvider.select((session) => session.value?.name));
     final studentName = name?.isNotEmpty == true ? name! : 'Student';
 
-    return Scaffold(
+    return StudentPageRefresh(
+      providers: [reportCardsProvider],
+      child: Scaffold(
       backgroundColor: AppColors.of(context).background,
       appBar: AppBar(title: const Text('Report Card')),
       body: RefreshIndicator(
@@ -134,7 +137,7 @@ class _StudentReportCardScreenState extends ConsumerState<StudentReportCardScree
           },
         ),
       ),
-    );
+    ));
   }
 }
 

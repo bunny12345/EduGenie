@@ -1,10 +1,30 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { StudentAttendance, TeacherAttendance } from './Attendance';
 import { getLeaveRequestPhoto, getStudentAttendance, getTeacherAttendance, saveTeacherAttendance } from '../api';
+import { createStudentPageCache, StudentPageCacheContext } from '../studentPageCache';
 
 jest.mock('../api');
 
 const period = { startDate: '2026-04-01', endDate: '2026-12-01' };
+
+test('student attendance revisit displays its snapshot while checking for new roll calls', async () => {
+  const cache = createStudentPageCache();
+  getStudentAttendance.mockResolvedValue({
+    period, percentage: 50, recordedDays: 2, presentDays: 1, absentDays: 1, records: [],
+  });
+  const page = () => <StudentPageCacheContext.Provider value={cache}><StudentAttendance /></StudentPageCacheContext.Provider>;
+  const { unmount } = render(page());
+  expect(await screen.findByText('50%')).toBeInTheDocument();
+  unmount();
+  let finish;
+  getStudentAttendance.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+  render(page());
+  expect(screen.getByText('50%')).toBeInTheDocument();
+  await act(async () => finish({
+    period, percentage: 75, recordedDays: 4, presentDays: 3, absentDays: 1, records: [],
+  }));
+  expect(screen.getByText('75%')).toBeInTheDocument();
+});
 
 test('teacher can clear and reselect all, then correct a student and save', async () => {
   getTeacherAttendance.mockResolvedValue({

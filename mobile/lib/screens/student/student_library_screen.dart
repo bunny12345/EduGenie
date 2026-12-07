@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../state/student_providers.dart';
 import '../../theme/app_colors.dart';
 import '../../widgets/section_card.dart';
+import '../../widgets/student_page_refresh.dart';
 
 class StudentLibraryScreen extends ConsumerWidget {
   const StudentLibraryScreen({super.key});
@@ -12,7 +13,9 @@ class StudentLibraryScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final libraryAsync = ref.watch(libraryProvider);
 
-    return Scaffold(
+    return StudentPageRefresh(
+      providers: [libraryProvider],
+      child: Scaffold(
       appBar: AppBar(title: const Text('Library')),
       body: RefreshIndicator(
         onRefresh: () async => ref.invalidate(libraryProvider),
@@ -43,6 +46,6 @@ class StudentLibraryScreen extends ConsumerWidget {
           },
         ),
       ),
-    );
+    ));
   }
 }

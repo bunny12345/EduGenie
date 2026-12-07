@@ -4,6 +4,7 @@ import Flashcards from './games/Flashcards';
 import MemoryMaze from './games/MemoryMaze';
 import QuizRush from './games/QuizRush';
 import './StudentGames.css';
+import { useStudentPageData } from '../studentPageCache';
 
 /**
  * Learning Arcade — the hub for study games. Starts with AI Flashcards; more
@@ -11,6 +12,7 @@ import './StudentGames.css';
  * live game opens its full-screen player.
  */
 export default function StudentGames({ studentId, greetingName, onAskTutor, onCoinsEarned, initialData = null, onData }) {
+  const [, loadPage] = useStudentPageData(`games:${studentId}`);
   const [games, setGames] = useState(initialData?.games || null);
   const [error, setError] = useState('');
   const [refresh, setRefresh] = useState(0);
@@ -28,7 +30,7 @@ export default function StudentGames({ studentId, greetingName, onAskTutor, onCo
   useEffect(() => {
     let alive = true;
     setError('');
-    getGamesCatalog()
+    loadPage(getGamesCatalog)
       .then((res) => {
         if (res?.success === false) throw new Error(res.error || 'Unable to load games.');
         if (alive) {
@@ -40,7 +42,7 @@ export default function StudentGames({ studentId, greetingName, onAskTutor, onCo
       })
       .catch((e) => { if (alive) setError(e.message || 'Unable to load games.'); });
     return () => { alive = false; };
-  }, [studentId, onData, refresh]);
+  }, [studentId, onData, refresh, loadPage]);
 
   const active = (games || []).find((g) => g.gameKey === activeGame) || null;
 

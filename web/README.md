@@ -4,14 +4,19 @@ This project was bootstrapped with [Create React App](https://github.com/faceboo
 
 ## Student page navigation performance
 
-Orchard, Orchard tree detail (next unit), Learning Report and Games retain their
-last successful response inside the current student dashboard, including a
-response that arrives after the student has left the page. About 1.5 s after
-login the dashboard quietly preloads Orchard (and the first tree's detail),
-Learning Report and Games; preload failures are ignored. Revisiting a page displays this snapshot while a
-fresh request runs; logout discards the dashboard and its snapshots. Data is not
-stored in browser persistence. Progress polling, game/reward actions and Orchard
-activity logic are unchanged, and refresh failures remain visible.
+Student pages retain successful read responses inside the current dashboard:
+Home/profile, homework/tests, calendar, library, rewards/settings, Orchard/tree
+detail, Learning Report, Games, report cards, attendance, leave, timetable,
+support request lists and curriculum/game unit pickers. Revisits show the
+snapshot while refreshing quietly; pending preloads are shared with pages.
+Mutations request fresh data, and an older read cannot overwrite a newer forced
+refresh. Failed refreshes keep successful snapshots and show the page error.
+
+About 1.5 s after login, two background workers preload missing page reads.
+Failures are logged and retried on opening the page; logout/account changes
+discard the dashboard cache and stop queued work. Nothing is saved to browser
+storage. Chat/audio, permissions, test starts, generated game rounds, check-ins,
+celebrations and other actions are never triggered by preloading.
 
 The backend batches Orchard tree initialization/mastery reads and reads only
 message activity metadata for Learning Report calculations. Deploy backend and
@@ -19,7 +24,7 @@ web updates together for these query improvements; first visits still depend on
 network/server latency. Mobile has bounded in-memory retention documented in
 [`mobile/README.md`](../mobile/README.md#navigation-performance).
 
-Run `CI=true npm test -- --watchAll=false --runInBand src/components/StudentOrchard.test.jsx src/components/StudentProgress.test.jsx src/components/StudentGames.test.jsx`.
+Run `CI=true npm test -- --watchAll=false --runInBand src/studentPageCache.test.jsx src/components/StudentDashboard.performance.test.jsx src/components/StudentOrchard.test.jsx src/components/StudentProgress.test.jsx src/components/StudentGames.test.jsx`.
 
 ## Teacher homework schedule
 

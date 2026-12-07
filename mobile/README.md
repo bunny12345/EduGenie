@@ -8,23 +8,31 @@ contracts remain unchanged.
 
 ## Navigation performance
 
-Orchard, Orchard tree detail, Learning Report and the Games catalog keep their
-last successful page data in memory until sign-out or an account change,
-including a load that finishes after the student has left the page. A revisit
-displays that data immediately while requesting a fresh response;
-pull-to-refresh, existing refresh timers and activity invalidation still fetch
-current data. Failed loads are not kept and errors remain visible. About 1.5 s
-after a student signs in, the shell quietly preloads Orchard (and the first
-tree's detail), Learning Report and Games with read-only requests; preload
-failures are ignored. Nothing is saved to disk.
+Student read providers retain successful data for Home, homework/tests,
+progress, rewards, calendar, library, settings, report cards, Orchard/tree detail,
+Learning Report, Games, attendance, leave, timetable, notification previews,
+support lists and curriculum/game unit pickers. Data lasts until sign-out or a
+student/school/role change, including loads completed after leaving a page.
+Reopening shows the snapshot while refreshing; pending preloads are shared
+rather than duplicated. Pull-to-refresh, polling and mutation invalidation
+remain active. Failed initial loads are not kept; refresh errors remain visible
+without discarding a successful snapshot.
 
-The website similarly retains Orchard, tree detail, Learning Report and Games
-snapshots inside the current student dashboard, refreshing on each revisit. Backend Orchard
+About 1.5 s after sign-in, two workers quietly preload page reads. Failures are
+logged and pages retry when opened. Queued work stops on account change or shell
+disposal. Nothing is saved to disk. Preloading never starts chats/audio, exams,
+generated game rounds, check-ins, celebrations or permission prompts. The
+Home/Services/More shell remains mounted as before.
+
+The website similarly retains student page snapshots inside the current
+dashboard, refreshing on each revisit. Backend Orchard
 initialization and mastery reads are batched per student, with paginated mastery
 and unchanged per-class curriculum synchronization. Learning Report queries read
 chat activity metadata instead of message bodies/embeddings; scoring is unchanged.
-These changes require backend/web deployment and a rebuilt mobile app. They do
-not make a cold network request instantaneous.
+The earlier query improvements require the backend deployment; expanded page
+caching needs a website deployment and rebuilt mobile app, with no new backend
+or schema changes. Cold visits, app restarts and uncached content still depend
+on network/server latency; caching cannot make these requests instantaneous.
 
 Run `flutter test --no-pub test/student_page_retention_test.dart`.
 

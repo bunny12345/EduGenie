@@ -21,18 +21,22 @@ class _StudentTimetableScreenState extends ConsumerState<StudentTimetableScreen>
   @override
   void initState() {
     super.initState();
+    _data = ref.read(studentTimetableProvider(null)).value;
     _load();
   }
 
   Future<void> _load({String? date}) async {
     final request = ++_request;
+    final provider = studentTimetableProvider(date);
+    final previous = ref.read(provider);
     setState(() {
-      _data = null;
+      _data = previous.value;
       _error = null;
       _date = date;
     });
     try {
-      final result = await ref.read(studentApiServiceProvider).getTimetable(date: date);
+      if (!previous.isLoading && (previous.hasValue || previous.hasError)) ref.invalidate(provider);
+      final result = await ref.read(provider.future);
       if (!mounted || request != _request) return;
       setState(() {
         _data = result;

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show SynchronousFuture;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6,6 +7,7 @@ import 'package:mobile/models/flashcard_models.dart';
 import 'package:mobile/models/game_catalog_entry.dart';
 import 'package:mobile/models/homework_item.dart';
 import 'package:mobile/models/quiz_rush_models.dart';
+import 'package:mobile/models/session.dart';
 import 'package:mobile/models/test_item.dart';
 import 'package:mobile/screens/student/games/flashcards_screen.dart';
 import 'package:mobile/screens/student/games/game_widgets.dart';
@@ -18,12 +20,18 @@ import 'package:mobile/screens/student/test_taking_screen.dart';
 import 'package:mobile/services/api_client.dart';
 import 'package:mobile/services/student_api_service.dart';
 import 'package:mobile/state/student_providers.dart';
+import 'package:mobile/state/session_provider.dart';
 import 'package:mobile/state/exam_access_provider.dart';
 import 'package:mobile/theme/app_colors.dart';
 import 'package:mobile/theme/subject_background.dart';
 
 const _subject = 'Science';
 const _chapter = 'Plants';
+
+class _StudentSession extends SessionNotifier {
+  @override
+  Future<Session?> build() => SynchronousFuture(const Session(role: 'student', userId: 'fixture', token: 'fixture'));
+}
 
 class _Api extends StudentApiService {
   _Api() : super(ApiClient());
@@ -146,6 +154,7 @@ ThemeData _theme(bool dark) {
 
 Widget _app(Widget child, ValueNotifier<bool> dark) => ProviderScope(
   overrides: [
+    sessionProvider.overrideWith(_StudentSession.new),
     examAccessProvider.overrideWith((ref) => Stream.value(const ExamAccess())),
     studentApiServiceProvider.overrideWithValue(_Api()),
     studentSubjectsProvider.overrideWith((ref) => [_subject]),

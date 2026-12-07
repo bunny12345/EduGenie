@@ -8,13 +8,14 @@ import '../models/curriculum_lesson.dart';
 import '../models/interactive_learning.dart';
 import '../services/chat_api_service.dart';
 import 'session_provider.dart';
+import 'student_providers.dart' show retainStudentPage;
 
 final chatApiServiceProvider = Provider<ChatApiService>(
   (ref) => ChatApiService(ref.read(apiClientProvider)),
 );
 
 final curriculumLessonsProvider = FutureProvider.autoDispose.family<List<CurriculumLesson>, String>((ref, subject) {
-  return ref.watch(chatApiServiceProvider).listLessons(subject: subject);
+  return retainStudentPage(ref, () => ref.watch(chatApiServiceProvider).listLessons(subject: subject));
 });
 
 /// Same format as `getCurrentTutorConversationId()` in `StudentDashboard.jsx`

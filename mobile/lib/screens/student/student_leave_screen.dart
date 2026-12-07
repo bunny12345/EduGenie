@@ -32,7 +32,8 @@ class _StudentLeaveScreenState extends ConsumerState<StudentLeaveScreen> {
   @override
   void initState() {
     super.initState();
-    _load();
+    _data = ref.read(studentLeaveProvider).value;
+    _load(refresh: false);
   }
 
   @override
@@ -41,9 +42,12 @@ class _StudentLeaveScreenState extends ConsumerState<StudentLeaveScreen> {
     super.dispose();
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool refresh = true}) async {
     try {
-      final result = await ref.read(studentApiServiceProvider).getLeaveRequests();
+      if (refresh || (ref.read(studentLeaveProvider).hasValue && !ref.read(studentLeaveProvider).isLoading)) {
+        ref.invalidate(studentLeaveProvider);
+      }
+      final result = await ref.read(studentLeaveProvider.future);
       if (mounted) setState(() { _data = result; _error = null; });
     } catch (error) {
       if (mounted) setState(() => _error = error.toString().replaceFirst('Exception: ', ''));
