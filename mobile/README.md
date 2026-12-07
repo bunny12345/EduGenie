@@ -683,9 +683,12 @@ flutter test test/role_router_test.dart test/release_configuration_test.dart tes
 
 Android 8+ uses a white adaptive background and a separate transparent emblem
 layer so launchers do not shrink the mark inside a second round bubble. The
-emblem fills about three-quarters of the visible circle along its widest
-dimension while remaining inside Android's 66dp safe circle. The master logo,
-older Android icons, iOS and website sizing remain unchanged.
+emblem fills about 84% of the visible circle along its widest dimension while
+remaining inside Android's 66dp safe circle. Both adaptive and older Android
+launcher emblems are 10% larger than the previous sizing. Run
+`swift tool/build_launcher_icons.swift --android-only` to regenerate just Android
+icons without touching other platforms. The master logo, iOS and website sizing
+remain unchanged.
 The script uses the approved artwork's fixed emblem crop and validates its master
 dimensions; update the crop and review icons after any logo replacement.
 iOS icons have no alpha channel, and maskable browser icons have

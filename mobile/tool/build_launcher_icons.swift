@@ -50,12 +50,16 @@ func render(_ pixels: Int, to destination: URL, inset: Double = 0.72, transparen
 
 let android = root.appendingPathComponent("android/app/src/main/res")
 for (density, pixels) in [("mdpi", 48), ("hdpi", 72), ("xhdpi", 96), ("xxhdpi", 144), ("xxxhdpi", 192)] {
-    try render(pixels, to: android.appendingPathComponent("mipmap-\(density)/ic_launcher.png"), inset: 0.80)
+    try render(pixels, to: android.appendingPathComponent("mipmap-\(density)/ic_launcher.png"), inset: 0.88)
     let drawable = android.appendingPathComponent("drawable-\(density)")
     try FileManager.default.createDirectory(at: drawable, withIntermediateDirectories: true)
     // A 108dp adaptive layer is masked to 72dp. Keep the complete emblem
     // inside the central 66dp safe circle without legacy launcher padding.
-    try render(pixels * 108 / 48, to: drawable.appendingPathComponent("ic_launcher_foreground.png"), inset: 0.53, transparent: true)
+    try render(pixels * 108 / 48, to: drawable.appendingPathComponent("ic_launcher_foreground.png"), inset: 0.583, transparent: true)
+}
+if CommandLine.arguments.contains("--android-only") {
+    print("Generated Android launcher icons.")
+    exit(0)
 }
 let ios = root.appendingPathComponent("ios/Runner/Assets.xcassets/AppIcon.appiconset")
 struct IconCatalog: Decodable {

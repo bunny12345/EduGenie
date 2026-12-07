@@ -196,7 +196,7 @@ void main() {
         }
       }
       final visibleDiameter = image.width * 72 / 108;
-      expect(math.max(maxX - minX + 1, maxY - minY + 1) / visibleDiameter, inInclusiveRange(0.74, 0.81), reason: 'The emblem should fill about three-quarters of the round icon along its widest dimension');
+      expect(math.max(maxX - minX + 1, maxY - minY + 1) / visibleDiameter, inInclusiveRange(0.81, 0.87), reason: 'The enlarged emblem should fill about 84% of the round icon along its widest dimension, allowing for rasterization');
       expect(radius, lessThanOrEqualTo(image.width * 33 / 108 + 1), reason: 'All artwork must remain inside the adaptive 66dp safe circle');
       image.dispose();
       codec.dispose();
