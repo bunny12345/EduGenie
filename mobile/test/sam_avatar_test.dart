@@ -100,6 +100,48 @@ void main() {
     expect(rig.gesture, 'listen');
   });
 
+  testWidgets('unmeasured speech keeps the lips moving without invented phrase-length silences', (tester) async {
+    SamVoiceLevel? measurement;
+    await tester.pumpWidget(Directionality(
+      textDirection: TextDirection.ltr,
+      child: SamAvatar(mode: SamMode.speaking, getLevel: () => measurement),
+    ));
+    final dynamic painter = tester.widget<CustomPaint>(find.descendant(
+      of: find.byType(SamAvatar),
+      matching: find.byType(CustomPaint),
+    )).painter;
+    final dynamic rig = painter.rig;
+    var time = 0.0;
+    var closedMs = 0;
+    var longestClosedMs = 0;
+    final heights = <double>{};
+    void elapse(int milliseconds) {
+      for (var i = 0; i < milliseconds ~/ 16; i++) {
+        time += 0.016;
+        rig.tick(time);
+      }
+    }
+
+    for (var i = 0; i < 1125; i++) {
+      elapse(16);
+      closedMs = rig.mouthIsOpen == true ? 0 : closedMs + 16;
+      longestClosedMs = math.max(longestClosedMs, closedMs);
+      heights.add(rig.mouthH);
+    }
+    expect(longestClosedMs, lessThan(160));
+    expect(heights.length, greaterThan(100));
+    measurement = (level: 0, bright: 0.4);
+    elapse(400);
+    expect(rig.mouthIsOpen, isFalse);
+    measurement = (level: 0.35, bright: 0.4);
+    elapse(160);
+    expect(rig.mouthIsOpen, isTrue);
+    measurement = null;
+    rig.mode = SamMode.idle;
+    elapse(160);
+    expect(rig.mouthIsOpen, isFalse);
+  });
+
   testWidgets('Sam’s thought cloud is visible inside the mobile crop only while thinking', (tester) async {
     const avatar = Key('cropped-avatar');
     Future<List<int>?> thoughtAlphas(SamMode mode) async {

@@ -205,6 +205,10 @@ poses; hands rest after each gesture rather than switching mid-sentence.
 Silence cannot trigger a new gesture, and speech ending immediately starts a
 smooth return to rest. Listening/thinking and explicit celebration retain their
 poses; voice callbacks, playback, and chat behavior are unchanged.
+Measured audio still drives the lips directly, including genuine silence.
+When waveform data is unavailable (such as some streamed audio), the lips
+use continuous fallback syllables only while speaking, without the artificial
+phrase pauses used to pace gestures. Gesture timing is unchanged.
 
 Home-page Sam has a top-right **Speed** selector with 1x and 2x
 playback. It applies immediately to generated audio and is retained while the

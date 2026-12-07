@@ -423,6 +423,10 @@ rest after each gesture instead of switching mid-sentence. Silence cannot
 trigger a new gesture, and speech ending immediately starts a smooth return
 to rest. Listening/thinking and explicit celebration retain their poses;
 audio and chat flows are unchanged.
+Measured WAV audio still drives the lips directly, including genuine silence.
+For unmeasured audio, including streamed MP3, the lips use continuous fallback
+syllables only while speaking, without the artificial phrase pauses used to
+pace gestures. Gesture timing is unchanged.
 
 The top-right Home Sam speed menu offers 1x and 2x. It updates current
 and subsequent playback without regenerating the voice, and is retained when

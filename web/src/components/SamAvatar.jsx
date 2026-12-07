@@ -403,6 +403,7 @@ export default function SamAvatar({ mode = 'idle', schoolName = '', shirtColor =
     let nextBlink = 1.5;
     let blinkAt = -1;
     let level = 0;
+    let lipLevel = 0;
     let bright = 0.4;
     let baseline = 0;
     let energy = 0.3;
@@ -527,24 +528,29 @@ export default function SamAvatar({ mode = 'idle', schoolName = '', shirtColor =
 
       // ── voice → mouth level, brightness, beats ──
       let raw = 0;
+      let rawLips = 0;
       let rawBright = 0.4;
       let procedural = false;
       if (mode === 'speaking') {
         const m = levelRef.current ? levelRef.current() : null;
         if (m === null || m === undefined) {
           procedural = true;
-          // No audio measurement available: believable syllables with phrase pauses.
-          const syll = Math.pow(Math.abs(Math.sin(t * 9.5)), 0.8) * (0.55 + 0.45 * Math.sin(t * 2.7));
+          const pulse = Math.pow(Math.abs(Math.sin(t * 9.5)), 0.8);
+          const syll = pulse * (0.55 + 0.45 * Math.sin(t * 2.7));
           const phrase = Math.sin(t * 0.9) > -0.55 ? 1 : 0.05;
           raw = clamp(syll * phrase * 0.34, 0, 1);
+          // Gesture rests must not invent silent phrases in an unmeasured voice.
+          rawLips = pulse * (0.75 + 0.25 * Math.sin(t * 2.7)) * 0.34;
           rawBright = 0.5 + 0.4 * Math.sin(t * 4.1);
         } else {
           raw = m.level;
+          rawLips = raw;
           rawBright = m.bright;
         }
       }
       // Fast attack / quick release so the lips track each syllable of the voice.
       level += (raw - level) * Math.min(1, dt * (raw > level ? 38 : 20));
+      lipLevel += (rawLips - lipLevel) * Math.min(1, dt * (rawLips > lipLevel ? 38 : 20));
       bright += (rawBright - bright) * Math.min(1, dt * 14);
       baseline += (level - baseline) * Math.min(1, dt * 3);
       if (level > 0.04) quietSince = t;
@@ -698,7 +704,7 @@ export default function SamAvatar({ mode = 'idle', schoolName = '', shirtColor =
 
       // ── mouth ──
       // loudness opens the jaw, brightness widens ("ee") or rounds ("oo") the lips
-      const open = reduce ? 0 : Math.pow(clamp(level * 1.9, 0, 1), 0.9);
+      const open = reduce ? 0 : Math.pow(clamp(lipLevel * 1.9, 0, 1), 0.9);
       const mx = 200; const my = 252;
       const w = lerp(15, 27, bright) - open * 2 + (procedural ? Math.sin(t * 9) * 0.8 : 0);
       const h2 = (3 + open * 31) * lerp(1.15, 0.7, bright);

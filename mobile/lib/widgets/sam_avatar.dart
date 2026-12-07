@@ -288,6 +288,7 @@ class _SamRig extends ChangeNotifier {
   double nextBlink = 1.5;
   double blinkAt = -1;
   double level = 0;
+  double lipLevel = 0;
   double bright = 0.4;
   double baseline = 0;
   double energy = 0.3;
@@ -387,24 +388,30 @@ class _SamRig extends ChangeNotifier {
 
     // voice → mouth level, brightness, beats
     var raw = 0.0;
+    var rawLips = 0.0;
     var rawBright = 0.4;
     var procedural = false;
     if (mode == SamMode.speaking) {
       final m = getLevel?.call();
       if (m == null) {
         procedural = true;
-        final syll = math.pow(math.sin(t * 9.5).abs(), 0.8) * (0.55 + 0.45 * math.sin(t * 2.7));
+        final pulse = math.pow(math.sin(t * 9.5).abs(), 0.8).toDouble();
+        final syll = pulse * (0.55 + 0.45 * math.sin(t * 2.7));
         final phrase = math.sin(t * 0.9) > -0.55 ? 1.0 : 0.05;
         // Scaled to the same relaxed range as a normalized real voice (see VoiceEnvelope).
-        raw = _clamp(syll.toDouble() * phrase * 0.34, 0, 1);
+        raw = _clamp(syll * phrase * 0.34, 0, 1);
+        // Gesture rests must not invent silent phrases in an unmeasured voice.
+        rawLips = pulse * (0.75 + 0.25 * math.sin(t * 2.7)) * 0.34;
         rawBright = 0.5 + 0.4 * math.sin(t * 4.1);
       } else {
         raw = m.level;
+        rawLips = raw;
         rawBright = m.bright;
       }
     }
     // Fast attack / quick release so the lips track each syllable of the voice.
     level += (raw - level) * math.min(1, dt * (raw > level ? 38 : 20));
+    lipLevel += (rawLips - lipLevel) * math.min(1, dt * (rawLips > lipLevel ? 38 : 20));
     bright += (rawBright - bright) * math.min(1, dt * 14);
     baseline += (level - baseline) * math.min(1, dt * 3);
     if (level > 0.04) quietSince = t;
@@ -476,7 +483,7 @@ class _SamRig extends ChangeNotifier {
     lTurn = lArm.p;
 
     // mouth: loudness opens the jaw, brightness widens it ("ee") or rounds it ("oo")
-    mouthOpen = math.pow(_clamp(level * 1.9, 0, 1), 0.9).toDouble();
+    mouthOpen = math.pow(_clamp(lipLevel * 1.9, 0, 1), 0.9).toDouble();
     mouthBright = bright;
     mouthW = _lerp(15, 27, bright) - mouthOpen * 2 + (procedural ? math.sin(t * 9) * 0.8 : 0);
     mouthH = (3 + mouthOpen * 31) * _lerp(1.15, 0.7, bright);

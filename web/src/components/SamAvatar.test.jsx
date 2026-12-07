@@ -153,6 +153,40 @@ test('thinking turns the wrist inward and hides folded fingertips, then restores
     jest.useRealTimers();
   }
 });
+test('unmeasured speech keeps the lips moving without invented phrase-length silences', () => {
+  jest.useFakeTimers();
+  let measurement = null;
+  const voice = () => measurement;
+  try {
+    const { rerender, unmount } = render(<SamAvatar mode="speaking" getLevel={voice} />);
+    const interior = screen.getByRole('img').querySelector('g[clip-path="url(#eg-sam-mouth-clip)"]');
+    const shapes = new Set();
+    let closedMs = 0;
+    let longestClosedMs = 0;
+    for (let i = 0; i < 1125; i += 1) {
+      act(() => jest.advanceTimersByTime(16));
+      closedMs = interior.style.opacity === '0' ? closedMs + 16 : 0;
+      longestClosedMs = Math.max(longestClosedMs, closedMs);
+      shapes.add(interior.previousElementSibling.getAttribute('d'));
+    }
+    expect(longestClosedMs).toBeLessThan(160);
+    expect(shapes.size).toBeGreaterThan(100);
+    measurement = { level: 0, bright: 0.4 };
+    act(() => jest.advanceTimersByTime(400));
+    expect(interior.style.opacity).toBe('0');
+    measurement = { level: 0.35, bright: 0.4 };
+    act(() => jest.advanceTimersByTime(160));
+    expect(interior.style.opacity).toBe('1');
+    measurement = null;
+    rerender(<SamAvatar mode="idle" getLevel={voice} />);
+    act(() => jest.advanceTimersByTime(160));
+    expect(interior.style.opacity).toBe('0');
+    unmount();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
 test('mouth details follow measured speech and disappear during silence', () => {
   jest.useFakeTimers();
   let level = 0;
