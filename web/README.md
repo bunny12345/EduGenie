@@ -26,6 +26,16 @@ network/server latency. Mobile has bounded in-memory retention documented in
 
 Run `CI=true npm test -- --watchAll=false --runInBand src/studentPageCache.test.jsx src/components/StudentDashboard.performance.test.jsx src/components/StudentOrchard.test.jsx src/components/StudentProgress.test.jsx src/components/StudentGames.test.jsx`.
 
+## Guided AI Tutor selection
+
+On entry without a preselected unit, AI Tutor opens the student's registered
+subjects. Choosing a subject opens its available units, including when that
+list arrives asynchronously. A unit is never selected automatically. Empty
+lists and failures stay explicit; existing unit/deep-link entry points retain
+their selection without opening a menu over the conversation. The pickers
+support keyboard selection, Escape and outside-click dismissal. Chat, voice,
+lesson scoping and navigation contracts are unchanged.
+
 ## Teacher homework schedule
 
 When both schedule fields are blank, the backend starts a new homework

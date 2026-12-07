@@ -54,10 +54,8 @@ test('Stop discards a late reply without interrupting the next tutor request', a
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'AI Tutor', exact: true }));
     });
-    const option = await screen.findByRole('option', { name: 'Plants' });
-    await act(async () => {
-      fireEvent.change(option.parentElement, { target: { value: 'unit' } });
-    });
+    fireEvent.click(await screen.findByRole('option', { name: 'Science' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Plants' }));
     const input = await screen.findByPlaceholderText(/Ask about Plants/);
     fireEvent.change(input, { target: { value: 'First question' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send', exact: true }));
@@ -91,6 +89,42 @@ test('Stop discards a late reply without interrupting the next tutor request', a
   }
 });
 
+test('guided tutor pickers show only the chosen subject units even when an older read finishes late', async () => {
+  const scroll = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = jest.fn();
+  const seenKey = 'sam-autogreeted:conv-student:subject-mathematics:lesson-math-unit';
+  localStorage.setItem(seenKey, new Date().toISOString().slice(0, 10));
+  window.location.hash = 'AI Tutor/Science';
+  api.getDashboard.mockResolvedValue({
+    className: 'Class 8', announcements: [], streak: { days: 0 },
+    classTeachers: [
+      { id: 'science', subject: 'Science' }, { id: 'math', subject: 'Mathematics' },
+    ],
+  });
+  let finishScience;
+  const science = new Promise((resolve) => { finishScience = resolve; });
+  api.listCurriculumLessons.mockImplementation(({ subject }) => subject === 'Science' ? science
+    : Promise.resolve({ lessons: [{ id: 'math-unit', title: 'Fractions', subject: 'Mathematics' }] }));
+  api.getChatHistory.mockResolvedValue({ messages: [] });
+  const { unmount } = render(<StudentDashboard studentId="student" onLogout={() => {}} />);
+  try {
+    await waitFor(() => expect(api.listCurriculumLessons).toHaveBeenCalledWith({ className: 'Class 8', subject: 'Science' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Mathematics' }));
+    expect(api.sendChat).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole('option', { name: 'Fractions' }));
+    await screen.findByPlaceholderText(/Ask about Fractions/);
+    await act(async () => finishScience({ lessons: [{ id: 'science-unit', title: 'Plants', subject: 'Science' }] }));
+    expect(screen.getByRole('combobox', { name: 'Subject' })).toHaveTextContent('Mathematics');
+    expect(screen.getByRole('combobox', { name: 'Unit' })).toHaveTextContent('Fractions');
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+    expect(api.sendChat).not.toHaveBeenCalled();
+  } finally {
+    unmount();
+    localStorage.removeItem(seenKey);
+    Element.prototype.scrollIntoView = scroll;
+  }
+});
+
 test('Sam records only on request, lets the student edit, and stops a pending reply', async () => {
   const scroll = Element.prototype.scrollIntoView;
   Element.prototype.scrollIntoView = jest.fn();
@@ -120,8 +154,8 @@ test('Sam records only on request, lets the student edit, and stops a pending re
   const { unmount } = render(<StudentDashboard studentId="student" onLogout={() => {}} />);
   try {
     fireEvent.click(await screen.findByRole('button', { name: 'AI Tutor', exact: true }));
-    const option = await screen.findByRole('option', { name: 'Plants' });
-    fireEvent.change(option.parentElement, { target: { value: 'unit' } });
+    fireEvent.click(await screen.findByRole('option', { name: 'Science' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Plants' }));
     await screen.findByPlaceholderText(/Ask about Plants/);
     fireEvent.click(screen.getByRole('button', { name: 'Talk to Sam' }));
     const dialog = screen.getByRole('dialog', { name: 'Talk to Sam' });
@@ -216,8 +250,8 @@ test.each(['en-US', 'te-IN', 'prefetched-English', 'stop-prefetched-English', 's
   const { unmount } = render(<StudentDashboard studentId="student" onLogout={() => {}} />);
   try {
     fireEvent.click(await screen.findByRole('button', { name: 'AI Tutor', exact: true }));
-    const option = await screen.findByRole('option', { name: 'Plants' });
-    fireEvent.change(option.parentElement, { target: { value: 'unit' } });
+    fireEvent.click(await screen.findByRole('option', { name: 'Science' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Plants' }));
     await screen.findByPlaceholderText(/Ask about Plants/);
     fireEvent.click(screen.getByRole('button', { name: 'Talk to Sam' }));
     const dialog = screen.getByRole('dialog', { name: 'Talk to Sam' });

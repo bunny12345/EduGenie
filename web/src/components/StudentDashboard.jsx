@@ -50,6 +50,7 @@ import { createStudentPageCache, preloadStudentPages, StudentPageCacheContext } 
 import StudentOrchard from './StudentOrchard';
 import StudentGames from './StudentGames';
 import StudentProgress from './StudentProgress';
+import TutorContextPicker from './TutorContextPicker';
 import StudentReportCard from './StudentReportCard';
 import RankBadge from './RankBadge';
 import MathMarkdown from './MathMarkdown';
@@ -535,6 +536,8 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
     initialHashTab === 'AI Tutor' && initialHashParts[1] ? initialHashParts[1] : ''
   ));
   const [tutorLessons, setTutorLessons] = useState([]);
+  const [tutorLessonsSubject, setTutorLessonsSubject] = useState('');
+  const tutorLessonsRequestRef = useRef(0);
   const [selectedTutorLessonId, setSelectedTutorLessonId] = useState(() => (
     initialHashTab === 'AI Tutor' && initialHashParts[2] ? initialHashParts[2] : ''
   ));
@@ -948,6 +951,7 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
   }
 
   async function loadTutorLessonsPanel(subjectOverride, lessonIdOverride) {
+    const request = ++tutorLessonsRequestRef.current;
     const className = String(
       studentProfile?.className
       || studentProfile?.class_name
@@ -969,12 +973,17 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
     try {
       // Normal path: every lesson for the class+subject (populates the dropdown).
       // The lessonId fallback only kicks in when the class isn't resolved yet.
-      if (cached?.lessons) setTutorLessons(cached.lessons);
+      if (cached?.lessons) {
+        setTutorLessons(cached.lessons);
+        setTutorLessonsSubject(subject);
+      }
       const res = await cache.load(key, () => listCurriculumLessons(
         className ? { className, subject } : { lessonId: lessonIdOverride }
       ));
       const lessons = Array.isArray(res?.lessons) ? res.lessons : [];
+      if (request !== tutorLessonsRequestRef.current) return lessons;
       setTutorLessons(lessons);
+      setTutorLessonsSubject(subject);
       setSelectedTutorLesson((prev) => {
         const prevId = String(prev?.id || selectedTutorLessonId || '');
         const next = lessons.find((lesson) => String(lesson.id || '') === prevId) || null;
@@ -983,6 +992,7 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
       });
       return lessons;
     } catch (e) {
+      if (request !== tutorLessonsRequestRef.current) return [];
       setPanelErrorKey('tutorLessons', e?.message || 'Unable to refresh units.');
       if (cached?.lessons) return cached.lessons;
       setTutorLessons([]);
@@ -3447,31 +3457,31 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
           </div>
         </div>
         <div className="eg-ai-context">
-          <div className="eg-ai-context-row">
-            <select value={tutorSubject} onChange={(e) => {
+          <TutorContextPicker
+            subjects={subjects} subject={tutorSubject}
+            units={tutorLessonsSubject === tutorSubject ? tutorLessons : []}
+            unitId={selectedTutorLessonId}
+            unitsReady={tutorLessonsSubject === tutorSubject}
+            unitError={panelError.tutorLessons}
+            onSubjectChange={(subject) => {
+              if (subject === tutorSubject) {
+                if (panelError.tutorLessons) loadTutorLessonsPanel(subject);
+                return;
+              }
               onStopTutorMessageSend();
               chatSendEpochRef.current += 1;
-              setTutorSubject(e.target.value);
-            }} className="eg-ai-select" disabled={!subjects.length}>
-              {subjects.length
-                ? subjects.map((subject) => <option key={subject} value={subject}>{subject}</option>)
-                : <option value="">No subjects yet</option>}
-            </select>
-            <select
-              value={selectedTutorLessonId}
-              onChange={(e) => {
+              tutorLessonsRequestRef.current += 1;
+              setSelectedTutorLessonId('');
+              setSelectedTutorLesson(null);
+              setTutorSubject(subject);
+            }}
+            onUnitChange={(nextId) => {
                 onStopTutorMessageSend();
                 chatSendEpochRef.current += 1;
-                const nextId = e.target.value;
                 setSelectedTutorLessonId(nextId);
                 setSelectedTutorLesson(tutorLessons.find((lesson) => String(lesson.id || '') === String(nextId)) || null);
-              }}
-              className="eg-ai-select"
-            >
-              <option value="">Select a unit</option>
-              {tutorLessons.map((lesson) => <option key={lesson.id} value={lesson.id}>{lesson.title}</option>)}
-            </select>
-          </div>
+            }}
+          />
           <small className="eg-ai-scope-note">
             {studentProfile?.className || studentProfile?.class_name
               ? `Visible lessons for ${studentProfile?.className || studentProfile?.class_name}`
@@ -3483,10 +3493,10 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
             </div>
           ) : null}
         </div>
+        {panelError.tutorLessons ? <p className="eg-loading" style={{ color: '#dc2626' }}>{panelError.tutorLessons}</p> : null}
       </div>
       {selectedTutorLesson ? (
       <>
-      {panelError.tutorLessons ? <p className="eg-loading" style={{ color: '#dc2626' }}>{panelError.tutorLessons}</p> : null}
       {panelError.chat ? <p className="eg-loading" style={{ color: '#dc2626' }}>{panelError.chat}</p> : null}
       <div className="eg-ai-chat eg-ai-chat-screen">
         {safeArray(chatHistory).filter((m) => !m?.hidden).map((m, idx) => {

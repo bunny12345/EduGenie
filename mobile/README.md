@@ -38,6 +38,13 @@ Run `flutter test --no-pub test/student_page_retention_test.dart`.
 
 ### Student Unit Tutor streaming
 
+When entering AI Tutor without a preselected unit, the subject menu opens once
+the student's registered subjects are available. Choosing a subject opens its
+unit menu after that subject's list resolves, without automatically choosing a
+unit. Empty/error lists show an explicit message. Existing unit/deep-link entry
+points retain their selection and do not open a menu over the conversation;
+chat, voice, exam restrictions and lesson scoping are unchanged.
+
 The student AI Tutor shows incoming reply text progressively, including in the
 Unit Sam caption. Partial text has no Play Voice action and is not added to chat
 history. Stop, changing unit/subject, or a failed/incomplete stream removes the

@@ -263,7 +263,7 @@ class _StudentAiTutorScreenState extends ConsumerState<StudentAiTutorScreen> {
   }
 }
 
-class _ContextHeader extends ConsumerWidget {
+class _ContextHeader extends ConsumerStatefulWidget {
   final List<String> subjects;
   final TutorState tutorState;
   final AsyncValue<List<CurriculumLesson>> lessonsAsync;
@@ -271,8 +271,41 @@ class _ContextHeader extends ConsumerWidget {
   const _ContextHeader({required this.subjects, required this.tutorState, required this.lessonsAsync});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_ContextHeader> createState() => _ContextHeaderState();
+}
+
+class _ContextHeaderState extends ConsumerState<_ContextHeader> {
+  final _subjectsMenu = MenuController();
+  final _unitsMenu = MenuController();
+  bool _promptedSubjects = false;
+  String? _pendingUnits;
+
+  @override
+  void initState() {
+    super.initState();
+    _promptedSubjects = widget.tutorState.lesson != null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final subjects = widget.subjects;
+    final tutorState = widget.tutorState;
+    final lessonsAsync = widget.lessonsAsync;
     final lessons = lessonsAsync.value ?? const <CurriculumLesson>[];
+    if (!_promptedSubjects && subjects.isNotEmpty) {
+      _promptedSubjects = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.tutorState.lesson == null) _subjectsMenu.open();
+      });
+    }
+    if (_pendingUnits == tutorState.subject && (lessonsAsync.hasValue || lessonsAsync.hasError)) {
+      final subject = _pendingUnits;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _pendingUnits != subject || widget.tutorState.subject != subject) return;
+        _pendingUnits = null;
+        _unitsMenu.open();
+      });
+    }
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
       decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: AiTutorColors.border))),
@@ -280,19 +313,33 @@ class _ContextHeader extends ConsumerWidget {
         children: [
           Expanded(
             child: _DarkDropdown<String>(
+              controller: _subjectsMenu,
+              pickerKey: const ValueKey('tutor-subject-picker'),
               value: subjects.contains(tutorState.subject) ? tutorState.subject : null,
               hint: 'Subject',
-              items: subjects.map((s) => DropdownMenuItem(value: s, child: Text(s, style: const TextStyle(fontSize: 13, color: AiTutorColors.selectText)))).toList(),
+              emptyMessage: 'No subjects available yet.',
+              onOpen: () => _pendingUnits = null,
+              items: subjects.map((s) => DropdownMenuItem(value: s, child: Text(s, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13, color: AiTutorColors.selectText)))).toList(),
               onChanged: (s) {
-                if (s != null) ref.read(tutorProvider.notifier).setSubject(s);
+                if (s == null) return;
+                if (s == tutorState.subject && lessonsAsync.hasError) {
+                  ref.invalidate(curriculumLessonsProvider(s));
+                }
+                ref.read(tutorProvider.notifier).setSubject(s);
+                setState(() => _pendingUnits = s);
               },
             ),
           ),
           const SizedBox(width: 10),
           Expanded(
             child: _DarkDropdown<String>(
+              controller: _unitsMenu,
+              pickerKey: const ValueKey('tutor-unit-picker'),
               value: tutorState.lesson?.id,
               hint: 'Select a unit',
+              emptyMessage: lessonsAsync.hasError ? 'Could not load units. Select the subject to retry.'
+                  : lessonsAsync.isLoading ? 'Fetching available units...' : 'No units available for this subject yet.',
+              onOpen: () => _pendingUnits = null,
               items: lessons
                   .map((l) => DropdownMenuItem(
                       value: l.id, child: Text(l.title, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13, color: AiTutorColors.selectText))))
@@ -310,41 +357,62 @@ class _ContextHeader extends ConsumerWidget {
 }
 
 class _DarkDropdown<T> extends StatelessWidget {
+  final MenuController controller;
+  final Key pickerKey;
   final T? value;
   final String hint;
+  final String emptyMessage;
   final List<DropdownMenuItem<T>> items;
   final ValueChanged<T?> onChanged;
+  final VoidCallback onOpen;
 
-  const _DarkDropdown({required this.value, required this.hint, required this.items, required this.onChanged});
+  const _DarkDropdown({required this.controller, required this.pickerKey, required this.value,
+    required this.hint, required this.emptyMessage, required this.items, required this.onChanged, required this.onOpen});
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      height: 36,
-      padding: const EdgeInsets.symmetric(horizontal: 10),
-      decoration: BoxDecoration(
-        color: AiTutorColors.selectBg,
-        border: Border.all(color: AiTutorColors.border),
-        // Matches web's `.eg-ai-select { border-radius: 11px }` exactly.
-        borderRadius: BorderRadius.circular(11),
+    final selected = items.where((item) => item.value == value).firstOrNull;
+    return LayoutBuilder(builder: (context, constraints) => MenuAnchor(
+      controller: controller,
+      style: MenuStyle(
+        backgroundColor: const WidgetStatePropertyAll(Color(0xFF0E1D60)),
+        minimumSize: WidgetStatePropertyAll(Size(constraints.maxWidth, 0)),
+        maximumSize: WidgetStatePropertyAll(Size(constraints.maxWidth, MediaQuery.sizeOf(context).height * 0.45)),
+        shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.circular(11))),
       ),
-      child: DropdownButtonHideUnderline(
-        child: DropdownButton<T>(
-          value: value,
-          isExpanded: true,
-          isDense: true,
-          // Same dark-navy family as the closed select box (`AiTutorColors.selectBg`)
-          // and web's `.eg-ai-select` background, with rounded corners on the
-          // popup itself (Flutter's default dropdown menu has square corners).
-          dropdownColor: const Color(0xFF0E1D60),
-          borderRadius: BorderRadius.circular(11),
-          icon: const Icon(Icons.keyboard_arrow_down_rounded, color: AiTutorColors.selectText, size: 16),
-          hint: Text(hint, style: const TextStyle(fontSize: 12.5, color: AiTutorColors.mutedText)),
-          items: items,
-          onChanged: onChanged,
+      menuChildren: items.isEmpty
+          ? [MenuItemButton(child: Text(emptyMessage, style: const TextStyle(color: AiTutorColors.mutedText, fontSize: 12)))]
+          : items.map((item) => MenuItemButton(
+              onPressed: () => onChanged(item.value),
+              child: item.child,
+            )).toList(),
+      builder: (context, menu, child) => Semantics(
+        label: hint,
+        expanded: menu.isOpen,
+        child: SizedBox(
+          height: 36,
+          width: double.infinity,
+          child: TextButton(
+            key: pickerKey,
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              backgroundColor: AiTutorColors.selectBg,
+              foregroundColor: AiTutorColors.selectText,
+              side: const BorderSide(color: AiTutorColors.border),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+            ),
+            onPressed: () {
+              onOpen();
+              if (menu.isOpen) { menu.close(); } else { menu.open(); }
+            },
+            child: Row(children: [
+              Expanded(child: selected?.child ?? Text(hint, style: const TextStyle(fontSize: 12.5, color: AiTutorColors.mutedText))),
+              const Icon(Icons.keyboard_arrow_down_rounded, size: 16),
+            ]),
+          ),
         ),
       ),
-    );
+    ));
   }
 }
 
