@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -11,6 +13,8 @@ import '../screens/student/student_progress_screen.dart';
 import '../screens/student/student_services_screen.dart';
 import '../services/push_notification_service.dart';
 import '../state/focus_lock_provider.dart';
+import '../state/session_provider.dart';
+import '../state/student_providers.dart';
 import '../state/student_navigation_provider.dart';
 import '../theme/app_colors.dart';
 
@@ -59,6 +63,7 @@ class _NavItem {
 class _StudentShellState extends State<StudentShell> {
   bool _compact = false;
   final _push = PushNotificationService.instance;
+  Timer? _preload;
 
   @override
   void initState() {
@@ -66,12 +71,29 @@ class _StudentShellState extends State<StudentShell> {
     _push.openedRoute.addListener(_openPushRoute);
     // A notification that cold-started the app is waiting already.
     WidgetsBinding.instance.addPostFrameCallback((_) => _openPushRoute());
+    _preload = Timer(const Duration(milliseconds: 1500), _preloadPages);
   }
 
   @override
   void dispose() {
+    _preload?.cancel();
     _push.openedRoute.removeListener(_openPushRoute);
     super.dispose();
+  }
+
+  // Quietly warms the slower pages after sign-in so their first open is
+  // instant. Read-only page loads; failures are ignored and retried on open.
+  void _preloadPages() {
+    if (!mounted) return;
+    final container = ProviderScope.containerOf(context, listen: false);
+    final session = container.read(sessionProvider).value;
+    if (session == null || session.role != 'student' || session.userId.isEmpty) return;
+    container.read(orchardProvider.future).then((orchard) {
+      if (!mounted || orchard.trees.isEmpty) return;
+      container.read(orchardTreeProvider(orchard.trees.first.subjectKey).future).ignore();
+    }, onError: (_) {});
+    container.read(learningScoreProvider.future).ignore();
+    container.read(gamesCatalogProvider.future).ignore();
   }
 
   void _openPushRoute() {

@@ -24,7 +24,9 @@ function fixture(failPage = false) {
           if (table !== 'chapter_growth') return resolve({ data: [], error: null });
           pages.push({ from: offset, to: end, filters });
           resolve({
-            data: ids.slice(offset, end + 1).map((chapter_id) => ({ chapter_id, stage_index: 7 })),
+            data: ids.slice(offset, end + 1).map((chapter_id) => ({
+              subject_key: SUBJECT_CATALOG[0].subject_key, chapter_id, stage_index: 7,
+            })),
             error: failPage && offset === 500 ? { message: 'simulated mastery page failure' } : null,
           });
         },
@@ -43,13 +45,12 @@ function fixture(failPage = false) {
   return { service, pages };
 }
 
-test('overview counts all mastery pages with student and subject filters', async () => {
+test('overview counts all mastery pages with student scoping and subject grouping', async () => {
   const { service, pages } = fixture();
   const result = await service.getOrchard('student-1');
   assert.equal(result.trees[0].masteredChapters, 1200);
   assert.deepEqual(pages.map(({ from, to }) => [from, to]), [[0, 499], [500, 999], [1000, 1499]]);
-  assert.ok(pages.every(({ filters }) =>
-    filters.student_id === 'student-1' && filters.subject_key === SUBJECT_CATALOG[0].subject_key));
+  assert.ok(pages.every(({ filters }) => filters.student_id === 'student-1'));
 });
 
 test('a failed mastery page reports an error rather than a partial acorn count', async () => {

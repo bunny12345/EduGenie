@@ -10,20 +10,37 @@ import './StudentGames.css';
  * games are listed as "coming soon" so the collection feels alive. Selecting a
  * live game opens its full-screen player.
  */
-export default function StudentGames({ studentId, greetingName, onAskTutor, onCoinsEarned }) {
-  const [games, setGames] = useState(null);
+export default function StudentGames({ studentId, greetingName, onAskTutor, onCoinsEarned, initialData = null, onData }) {
+  const [games, setGames] = useState(initialData?.games || null);
+  const [error, setError] = useState('');
+  const [refresh, setRefresh] = useState(0);
   const [activeGame, setActiveGame] = useState(null); // gameKey being played
   const flashcardsBackRef = useRef(null);
   const memoryMazeBackRef = useRef(null);
   const quizRushBackRef = useRef(null);
+  const leaving = useRef(false);
+
+  useEffect(() => {
+    leaving.current = false;
+    return () => { leaving.current = true; };
+  }, []);
 
   useEffect(() => {
     let alive = true;
+    setError('');
     getGamesCatalog()
-      .then((res) => { if (alive) setGames((res && res.games) || []); })
-      .catch(() => { if (alive) setGames([]); });
+      .then((res) => {
+        if (res?.success === false) throw new Error(res.error || 'Unable to load games.');
+        if (alive) {
+          setGames(res?.games || []);
+          onData?.(res);
+        } else if (leaving.current) {
+          onData?.(res);
+        }
+      })
+      .catch((e) => { if (alive) setError(e.message || 'Unable to load games.'); });
     return () => { alive = false; };
-  }, []);
+  }, [studentId, onData, refresh]);
 
   const active = (games || []).find((g) => g.gameKey === activeGame) || null;
 
@@ -77,6 +94,7 @@ export default function StudentGames({ studentId, greetingName, onAskTutor, onCo
         <p>{greetingName ? `${greetingName}, pick` : 'Pick'} a game and turn study time into play time.</p>
       </header>
 
+      {error && <div role="alert"><p>{error}</p><button onClick={() => setRefresh((value) => value + 1)}>Retry</button></div>}
       {/* The catalog arrives in the background — the grid simply appears. */}
       {games === null ? null : (
         <div className="eg-games-grid">

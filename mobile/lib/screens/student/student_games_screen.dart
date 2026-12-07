@@ -15,11 +15,27 @@ import 'games/quiz_rush_screen.dart';
 /// exactly (hero card + game grid). Individual games (Flashcards, Quiz Rush,
 /// Memory Maze) are built one at a time; tapping a live game currently opens
 /// a stub until each is ported.
-class StudentGamesScreen extends ConsumerWidget {
+class StudentGamesScreen extends ConsumerStatefulWidget {
   const StudentGamesScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<StudentGamesScreen> createState() => _StudentGamesScreenState();
+}
+
+class _StudentGamesScreenState extends ConsumerState<StudentGamesScreen> {
+  @override
+  void initState() {
+    super.initState();
+    final previous = ref.read(gamesCatalogProvider);
+    if (previous.hasValue && !previous.isLoading) {
+      Future.microtask(() {
+        if (mounted) ref.invalidate(gamesCatalogProvider);
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final gamesAsync = ref.watch(gamesCatalogProvider);
     final greetingName = ref.watch(dashboardProvider).value?.greetingName;
 

@@ -75,6 +75,12 @@ class _StudentProgressScreenState extends ConsumerState<StudentProgressScreen> {
   @override
   void initState() {
     super.initState();
+    final previous = ref.read(learningScoreProvider);
+    if (previous.hasValue && !previous.isLoading) {
+      Future.microtask(() {
+        if (mounted) ref.invalidate(learningScoreProvider);
+      });
+    }
     _progressRefresh = Timer.periodic(const Duration(minutes: 1), (_) {
       ref.invalidate(learningScoreProvider);
     });

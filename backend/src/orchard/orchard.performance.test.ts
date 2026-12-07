@@ -115,7 +115,8 @@ test('overview reads curriculum once, reuses chapter synchronization and bounds 
     assert.equal(f.reads.filter((read) => read.table === table).length, 1);
   }
   assert.equal(f.reads.filter((read) => read.table === 'orchard_chapters').length, 6);
-  assert.equal(f.reads.filter((read) => !read.write).length, 31);
+  assert.equal(f.reads.filter((read) => !read.write).length, 16);
+  assert.equal(f.reads.filter((read) => !read.write && read.table === 'chapter_growth').length, 2);
   assert.equal(f.reads.filter((read) => read.write).length, 5);
   assert.ok(f.maxActive() >= 3 && f.maxActive() <= 6, `unexpected fan-out ${f.maxActive()}`);
   assert.equal(result.trees.length, 6);
@@ -123,6 +124,27 @@ test('overview reads curriculum once, reuses chapter synchronization and bounds 
   assert.equal(result.trees[0].dueReviewCount, 1);
   assert.equal(result.trees[0].waterPct, 50);
   assert.equal(result.overallProgress, Math.round(100 / 6));
+});
+
+test('batched mastery paginates and excludes other students, subjects and obsolete chapters', async () => {
+  const f = fixture(2);
+  const [first, second] = f.subjects;
+  f.tables.set('chapter_growth', [
+    ...Array.from({ length: 510 }, (_, index) => ({
+      student_id: 'student', subject_key: first.subject_key,
+      chapter_id: `obsolete-${index}`, stage_index: 7,
+    })),
+    { student_id: 'student', subject_key: first.subject_key, chapter_id: `chapter-${first.subject_key}`, stage_index: 7 },
+    { student_id: 'other-student', subject_key: second.subject_key, chapter_id: `chapter-${second.subject_key}`, stage_index: 7 },
+    { student_id: 'student', subject_key: 'unassigned', chapter_id: `chapter-${second.subject_key}`, stage_index: 7 },
+  ]);
+  const result = await f.service.getOrchard('student');
+  assert.equal(result.trees[0].masteredChapters, 1);
+  assert.equal(result.trees[1].masteredChapters, 0);
+  assert.equal(result.trees.length, 2);
+  const reads = f.reads.filter((read) => !read.write && read.table === 'chapter_growth');
+  assert.equal(reads.length, 4);
+  assert.ok(reads.every((read) => read.filters.some(([key, value]) => key === 'student_id' && value === 'student')));
 });
 
 test('tree detail initializes only its own subject and preserves mastery, chapters and due reviews', async () => {

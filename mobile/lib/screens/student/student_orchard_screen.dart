@@ -48,6 +48,17 @@ class StudentOrchardScreen extends ConsumerStatefulWidget {
 class _StudentOrchardScreenState extends ConsumerState<StudentOrchardScreen> {
   String _selectedKey = '';
 
+  @override
+  void initState() {
+    super.initState();
+    final previous = ref.read(orchardProvider);
+    if (previous.hasValue && !previous.isLoading) {
+      Future.microtask(() {
+        if (mounted) ref.invalidate(orchardProvider);
+      });
+    }
+  }
+
   Future<void> _exploreTree(String subjectKey, String greetingName) async {
     await Navigator.of(context).push(MaterialPageRoute(
       builder: (_) => OrchardTreeDetailScreen(studentId: _studentId(), subjectKey: subjectKey, greetingName: greetingName),

@@ -8,6 +8,26 @@ contracts remain unchanged.
 
 ## Navigation performance
 
+Orchard, Orchard tree detail, Learning Report and the Games catalog keep their
+last successful page data in memory until sign-out or an account change,
+including a load that finishes after the student has left the page. A revisit
+displays that data immediately while requesting a fresh response;
+pull-to-refresh, existing refresh timers and activity invalidation still fetch
+current data. Failed loads are not kept and errors remain visible. About 1.5 s
+after a student signs in, the shell quietly preloads Orchard (and the first
+tree's detail), Learning Report and Games with read-only requests; preload
+failures are ignored. Nothing is saved to disk.
+
+The website similarly retains Orchard, tree detail, Learning Report and Games
+snapshots inside the current student dashboard, refreshing on each revisit. Backend Orchard
+initialization and mastery reads are batched per student, with paginated mastery
+and unchanged per-class curriculum synchronization. Learning Report queries read
+chat activity metadata instead of message bodies/embeddings; scoring is unchanged.
+These changes require backend/web deployment and a rebuilt mobile app. They do
+not make a cold network request instantaneous.
+
+Run `flutter test --no-pub test/student_page_retention_test.dart`.
+
 ### Student Unit Tutor streaming
 
 The student AI Tutor shows incoming reply text progressively, including in the

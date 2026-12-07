@@ -2,6 +2,25 @@
 
 This project was bootstrapped with [Create React App](https://github.com/facebook/create-react-app).
 
+## Student page navigation performance
+
+Orchard, Orchard tree detail (next unit), Learning Report and Games retain their
+last successful response inside the current student dashboard, including a
+response that arrives after the student has left the page. About 1.5 s after
+login the dashboard quietly preloads Orchard (and the first tree's detail),
+Learning Report and Games; preload failures are ignored. Revisiting a page displays this snapshot while a
+fresh request runs; logout discards the dashboard and its snapshots. Data is not
+stored in browser persistence. Progress polling, game/reward actions and Orchard
+activity logic are unchanged, and refresh failures remain visible.
+
+The backend batches Orchard tree initialization/mastery reads and reads only
+message activity metadata for Learning Report calculations. Deploy backend and
+web updates together for these query improvements; first visits still depend on
+network/server latency. Mobile has bounded in-memory retention documented in
+[`mobile/README.md`](../mobile/README.md#navigation-performance).
+
+Run `CI=true npm test -- --watchAll=false --runInBand src/components/StudentOrchard.test.jsx src/components/StudentProgress.test.jsx src/components/StudentGames.test.jsx`.
+
 ## Teacher homework schedule
 
 When both schedule fields are blank, the backend starts a new homework

@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import StudentOrchard from './StudentOrchard';
 import { getOrchard, getOrchardTree } from '../api';
 
@@ -86,4 +86,18 @@ test('tree-detail failures are shown and Retry performs a fresh request', async 
   fireEvent.click(screen.getByText('Retry tree details'));
   await waitFor(() => expect(getOrchardTree).toHaveBeenCalledTimes(2));
   await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+});
+
+test('revisiting Orchard shows the cached next unit immediately and caches refreshed detail', async () => {
+  const cached = { ...tree, tree, chapters: [], nextChapter: { chapterId: 'c1', title: 'Cached unit', stageLabel: 'Seed' } };
+  const fresh = { ...cached, nextChapter: { chapterId: 'c2', title: 'Fresh unit', stageLabel: 'Seed' } };
+  let finish;
+  getOrchardTree.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+  const onDetail = jest.fn();
+  render(<StudentOrchard studentId="student-1" initialData={{ trees: [tree], profile: {} }}
+    detailCache={{ science: cached }} onDetail={onDetail} />);
+  expect(screen.getByText('Cached unit')).toBeInTheDocument();
+  await act(async () => finish(fresh));
+  expect(await screen.findByText('Fresh unit')).toBeInTheDocument();
+  expect(onDetail).toHaveBeenCalledWith(fresh);
 });

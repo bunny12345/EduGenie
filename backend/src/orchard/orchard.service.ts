@@ -328,14 +328,11 @@ export class OrchardService {
   }
 
   // ─── ensure a tree + its chapter_growth seeds for a subject ──────────────────
-  private async ensureTree(studentId: string, subject: SubjectCatalogEntry, className: string, resolvedChapters?: any[]): Promise<any> {
-    const chapters = resolvedChapters || await this.ensureChapters(subject.subject_key, className);
-
-    let trees = await this.selectRows('orchard_trees', [
-      ['student_id', studentId],
-      ['subject_key', subject.subject_key],
-    ]);
-    let tree = trees && trees[0];
+  private async ensureTree(
+    studentId: string, subject: SubjectCatalogEntry, chapters: any[],
+    existing: { trees: any[]; growth: Array<{ chapter_id: string }> },
+  ): Promise<any> {
+    let tree = existing.trees[0];
     if (!tree) {
       tree = await this.insertRow('orchard_trees', {
         student_id: studentId,
@@ -374,11 +371,7 @@ export class OrchardService {
     }
 
     // Ensure a chapter_growth row for every chapter.
-    const growth = await this.selectRows('chapter_growth', [
-      ['student_id', studentId],
-      ['subject_key', subject.subject_key],
-    ]);
-    const haveByChapter = new Set((growth || []).map((g) => String(g.chapter_id)));
+    const haveByChapter = new Set(existing.growth.map((g) => String(g.chapter_id)));
     for (const ch of chapters) {
       if (haveByChapter.has(String(ch.id))) continue;
       await this.insertRow('chapter_growth', {
@@ -441,14 +434,23 @@ export class OrchardService {
       this.ensureProfile(studentId),
       (async () => {
         if (!subjects.length) return;
-        const snapshot = await this.readCurriculum();
+        const filters: Array<[string, string]> = [['student_id', studentId]];
+        if (subjectKey) filters.push(['subject_key', subjectKey]);
+        const [snapshot, trees, growth] = await Promise.all([
+          this.readCurriculum(),
+          this.selectRows('orchard_trees', filters),
+          this.readMastery(studentId, subjectKey),
+        ]);
         await this.forEachSubject(subjects, async (subject) => {
           if (!byKey.has(subject.subject_key)) {
             await this.ensureSubjectRegistered(subjectEntryFor(subject.subject_key));
           }
           const chapters = await this.ensureChapters(subject.subject_key, className, snapshot);
           chaptersBySubject.set(subject.subject_key, chapters);
-          await this.ensureTree(studentId, subject, className, chapters);
+          await this.ensureTree(studentId, subject, chapters, {
+            trees: trees.filter((row) => row.subject_key === subject.subject_key),
+            growth: growth.filter((row) => row.subject_key === subject.subject_key),
+          });
         });
       })(),
     ]);
@@ -973,15 +975,21 @@ export class OrchardService {
   // ─── read: full orchard overview ─────────────────────────────────────────────
   private async masteredChapters(studentId: string, subjectKey: string, className: string, resolvedChapters?: any[]): Promise<number> {
     const chapters = resolvedChapters || await this.ensureChapters(subjectKey, className);
-    const growth: Array<{ chapter_id: string; stage_index: number }> = [];
+    const growth = await this.readMastery(studentId, subjectKey);
+    return countMasteredChapters(chapters.map((chapter) => String(chapter.id)), growth);
+  }
+
+  private async readMastery(studentId: string, subjectKey?: string): Promise<Array<{ subject_key: string; chapter_id: string; stage_index: number }>> {
+    const growth: Array<{ subject_key: string; chapter_id: string; stage_index: number }> = [];
     const pageSize = 500;
     for (let offset = 0; ; offset += pageSize) {
-      const result = await this.db.client.from('chapter_growth')
-        .select('chapter_id,stage_index')
+      let query = this.db.client.from('chapter_growth')
+        .select('subject_key,chapter_id,stage_index')
         .eq('student_id', studentId)
-        .eq('subject_key', subjectKey)
         .order('chapter_id')
         .range(offset, offset + pageSize - 1);
+      if (subjectKey) query = query.eq('subject_key', subjectKey);
+      const result = await query;
       if (result.error) {
         console.error('[orchard] Unable to read chapter mastery:', result.error.message);
         throw new ServiceUnavailableException('Unable to retrieve chapter mastery. Please try again.');
@@ -990,7 +998,7 @@ export class OrchardService {
       growth.push(...rows);
       if (rows.length < pageSize) break;
     }
-    return countMasteredChapters(chapters.map((chapter) => String(chapter.id)), growth);
+    return growth;
   }
 
   async getOrchard(studentId: string): Promise<any> {
@@ -1010,18 +1018,19 @@ export class OrchardService {
   }
 
   private async readOrchard(studentId: string): Promise<any> {
-    const { catalog, className, chaptersBySubject } = await this.ensureOrchard(studentId);
-    const masteredCounts = new Map<string, number>();
-    const [, treeRows, activityMap, dueRows] = await Promise.all([
-      this.forEachSubject(catalog, async (subject) => {
-        masteredCounts.set(subject.subject_key, await this.masteredChapters(
-          studentId, subject.subject_key, className, chaptersBySubject.get(subject.subject_key),
-        ));
-      }),
+    const { catalog, chaptersBySubject } = await this.ensureOrchard(studentId);
+    const [growth, treeRows, activityMap, dueRows] = await Promise.all([
+      this.readMastery(studentId),
       this.selectRows('orchard_trees', [['student_id', studentId]]),
       this.activityBySubject(studentId),
       this.dueReviewRows(studentId),
     ]);
+    const growthBySubject = new Map<string, typeof growth>();
+    for (const row of growth) {
+      const rows = growthBySubject.get(row.subject_key) || [];
+      rows.push(row);
+      growthBySubject.set(row.subject_key, rows);
+    }
     const byKey = new Map((treeRows || []).map((t) => [t.subject_key, t]));
 
     // Retention checks (Blossom/Fruit) due right now, counted per subject so
@@ -1050,7 +1059,10 @@ export class OrchardService {
         maxLevel: t.max_level || 7,
         totalChapters: t.total_chapters || 0,
         completedChapters: t.completed_chapters || 0,
-        masteredChapters: masteredCounts.get(subject.subject_key) || 0,
+        masteredChapters: countMasteredChapters(
+          (chaptersBySubject.get(subject.subject_key) || []).map((chapter) => String(chapter.id)),
+          growthBySubject.get(subject.subject_key) || [],
+        ),
         progressPct: t.progress_pct || 0,
         rootsPct: t.roots_pct || 0,
         waterPct: live.water,

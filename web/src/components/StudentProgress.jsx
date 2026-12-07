@@ -61,32 +61,48 @@ function valueColor(v) {
   return '#cbd5e1';
 }
 
-export default function StudentProgress({ studentId, greetingName, fetchFn, reportCardsFetchFn }) {
-  const [data, setData] = useState(null);
+export default function StudentProgress({ studentId, greetingName, fetchFn, reportCardsFetchFn, initialData = null, onData }) {
+  const [data, setData] = useState(initialData);
   const [error, setError] = useState(null);
   const [trendView, setTrendView] = useState('daily'); // 'daily' | 'monthly'
   const [subjView, setSubjView] = useState('daily'); // 'daily' | 'monthly'
   const [openSubject, setOpenSubject] = useState(null); // subject object or null
   const requestSequence = useRef({ sequence: 0 });
+  const previousStudent = useRef(studentId);
+  const leaving = useRef(false);
+  useEffect(() => {
+    leaving.current = false;
+    return () => { leaving.current = true; };
+  }, []);
 
-  // The report loads in the background: nothing on screen says "loading". The
-  // page simply stays blank for the moment it takes to arrive, then fills in.
-  // A refresh keeps the current report visible until the new one replaces it.
+  // Keep the retained report visible while fetching current results.
   const load = useCallback(async () => {
     const request = ++requestSequence.current.sequence;
     setError(null);
     try {
       const res = fetchFn ? await fetchFn(studentId) : await getLearningScore(studentId);
       if (res?.success === false) throw new Error(res.error || 'Could not load your progress right now.');
-      if (request === requestSequence.current.sequence) setData(res || null);
+      if (request === requestSequence.current.sequence) {
+        setData(res || null);
+        onData?.(res || null);
+      } else if (leaving.current && request === requestSequence.current.sequence - 1) {
+        // The student switched pages before this finished; keep it for their return.
+        onData?.(res || null);
+      }
     } catch (e) {
       if (request === requestSequence.current.sequence) setError(e.message || 'Could not load your progress right now.');
     }
-  }, [studentId, fetchFn]);
+  }, [studentId, fetchFn, onData]);
 
   // A different studentId (e.g. a teacher switching students) means the old
   // report is now for the wrong person — clear it instead of showing stale data.
-  useEffect(() => { setData(null); setOpenSubject(null); }, [studentId]);
+  useEffect(() => {
+    if (previousStudent.current !== studentId) {
+      setData(null);
+      setOpenSubject(null);
+      previousStudent.current = studentId;
+    }
+  }, [studentId]);
   useEffect(() => {
     const requests = requestSequence.current;
     load();

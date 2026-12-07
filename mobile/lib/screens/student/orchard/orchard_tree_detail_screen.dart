@@ -95,6 +95,18 @@ class _OrchardTreeDetailScreenState extends ConsumerState<OrchardTreeDetailScree
   String _activeChapterId = '';
 
   @override
+  void initState() {
+    super.initState();
+    final provider = orchardTreeProvider(widget.subjectKey);
+    final previous = ref.read(provider);
+    if (previous.hasValue && !previous.isLoading) {
+      Future.microtask(() {
+        if (mounted) ref.invalidate(provider);
+      });
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final detailAsync = ref.watch(orchardTreeProvider(widget.subjectKey));
 

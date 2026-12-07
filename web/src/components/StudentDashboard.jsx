@@ -9,7 +9,11 @@ import {
   getCalendar,
   getChatHistory,
   getDashboard,
+  getGamesCatalog,
   getHomework,
+  getLearningScore,
+  getOrchard,
+  getOrchardTree,
   getLearningTimeline,
   getStudent,
   getLibrary,
@@ -503,6 +507,42 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
   const [homework, setHomework] = useState([]);
   const [progress, setProgress] = useState([]);
   const [orchardData, setOrchardData] = useState(null);
+  const [learningScoreData, setLearningScoreData] = useState(null);
+  const [gamesData, setGamesData] = useState(null);
+  const [orchardDetails, setOrchardDetails] = useState({});
+  const cacheOrchardDetail = useCallback((res) => {
+    if (res?.subjectKey) setOrchardDetails((prev) => ({ ...prev, [res.subjectKey]: res }));
+  }, []);
+  const pageCache = useRef({});
+  pageCache.current = { orchardData, learningScoreData, gamesData, activeSidebarTab };
+  // Shortly after sign-in, quietly fetch the slower pages so their first visit is instant.
+  // Failures are ignored here; each page still loads and reports its own errors.
+  useEffect(() => {
+    if (!studentId) return undefined;
+    const timer = setTimeout(() => {
+      const cache = pageCache.current;
+      const keep = (setter) => (res) => {
+        if (res && res.success !== false) setter((prev) => prev || res);
+        return res;
+      };
+      if (!cache.orchardData && cache.activeSidebarTab !== 'My Orchard') {
+        Promise.resolve().then(() => getOrchard(studentId)).then(keep(setOrchardData)).then((res) => {
+          const key = res?.trees?.[0]?.subjectKey;
+          if (key && pageCache.current.activeSidebarTab !== 'My Orchard') {
+            return getOrchardTree(studentId, key).then(cacheOrchardDetail);
+          }
+          return undefined;
+        }).catch(() => {});
+      }
+      if (!cache.learningScoreData && cache.activeSidebarTab !== 'Progress') {
+        Promise.resolve().then(() => getLearningScore(studentId)).then(keep(setLearningScoreData)).catch(() => {});
+      }
+      if (!cache.gamesData && cache.activeSidebarTab !== 'Games') {
+        Promise.resolve().then(() => getGamesCatalog()).then(keep(setGamesData)).catch(() => {});
+      }
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [studentId, cacheOrchardDetail]);
   const [events, setEvents] = useState([]);
   const [rewards, setRewards] = useState({ coins: 0, badges: [] });
   const [coinGain, setCoinGain] = useState(null); // { id, amount } — floating "+N" highlight on the coins chip
@@ -4370,11 +4410,11 @@ export default function StudentDashboard({ studentId = 'test', onLogout }) {
         ) : activeSidebarTab === 'AI Tutor' ? (
           tutorPanel
         ) : activeSidebarTab === 'My Orchard' ? (
-          <StudentOrchard studentId={studentId} greetingName={greetingName} initialData={orchardData} onData={setOrchardData} />
+          <StudentOrchard studentId={studentId} greetingName={greetingName} initialData={orchardData} onData={setOrchardData} detailCache={orchardDetails} onDetail={cacheOrchardDetail} />
         ) : activeSidebarTab === 'Games' ? (
-          <StudentGames studentId={studentId} greetingName={greetingName} onAskTutor={onAskTutorFromGame} onCoinsEarned={onGameCoinsEarned} />
+          <StudentGames studentId={studentId} greetingName={greetingName} initialData={gamesData} onData={setGamesData} onAskTutor={onAskTutorFromGame} onCoinsEarned={onGameCoinsEarned} />
         ) : activeSidebarTab === 'Progress' ? (
-          <StudentProgress studentId={studentId} greetingName={greetingName} />
+          <StudentProgress studentId={studentId} greetingName={greetingName} initialData={learningScoreData} onData={setLearningScoreData} />
         ) : activeSidebarTab === 'Report Card' ? (
           <StudentReportCard greetingName={greetingName} className={className} />
         ) : utilityPanel ? (

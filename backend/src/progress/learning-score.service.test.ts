@@ -33,7 +33,7 @@ function fixture(initial: Record<string, Row[]> = {}, failingTable = '', isMock 
     students: (initial.students || [{ id: 'student', created_at: at(60) }]).map((row) => ({ school_id: 'school', ...row })),
     homework: (initial.homework || []).map((r) => ({ student_id: 'student', ...r })),
   };
-  const requests: Array<{ table: string; filters: Record<string, unknown> }> = [];
+  const requests: Array<{ table: string; filters: Record<string, unknown>; columns: string }> = [];
   const failingWrites = new Set<string>();
   const db: SupabaseService = Object.create(SupabaseService.prototype);
   Object.defineProperty(db, 'client', { value: {
@@ -45,8 +45,9 @@ function fixture(initial: Record<string, Row[]> = {}, failingTable = '', isMock 
       let end = Infinity;
       let patch: Row | undefined;
       let inserted: Row[] | undefined;
+      let columns = '*';
       const query = {
-        select() { return query; },
+        select(value = '*') { columns = value; return query; },
         eq(key: string, value: unknown) { filters[key] = value; return query; },
         is(key: string, value: unknown) { filters[key] = value; return query; },
         update(value: Row) { patch = value; return query; },
@@ -59,7 +60,7 @@ function fixture(initial: Record<string, Row[]> = {}, failingTable = '', isMock 
           if (inserted && table !== failingTable && !failingWrites.has(table)) {
             (tables[table] ||= []).push(...inserted);
           }
-          requests.push({ table, filters });
+          requests.push({ table, filters, columns });
           if (!isMock && ids?.some((id) => !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(id)))) {
             return resolve({ data: [], error: { message: 'invalid input syntax for type uuid' } });
           }
@@ -68,7 +69,8 @@ function fixture(initial: Record<string, Row[]> = {}, failingTable = '', isMock 
               && (!ids || ids.includes(row.id)));
           if (patch && !failingWrites.has(table)) rows.forEach((row) => Object.assign(row, patch));
           resolve({
-            data: rows.slice(start, end + 1),
+            data: rows.slice(start, end + 1).map((row) => columns === '*' ? row
+              : Object.fromEntries(columns.split(',').map((key) => [key, row[key]]))),
             error: table === failingTable || ((patch || inserted) && failingWrites.has(table)) ? { message: 'simulated query failure' } : null,
           });
         },
@@ -105,6 +107,22 @@ test('concurrent reports share reads per student, without caching completed resu
   assert.equal(requests.filter((request) => request.table === 'messages').length, 2);
   await Promise.all([service.getLearningScore('student'), service.getLearningScore('another-student')]);
   assert.equal(requests.filter((request) => request.table === 'messages').length, 4);
+});
+
+test('progress reads only message activity metadata without downloading chat content or embeddings', async () => {
+  const messages = own([
+    { role: 'user', created_at: at(1), content: 'Long lesson discussion '.repeat(1000), embedding: Array(1536).fill(0.1) },
+    { role: 'assistant', created_at: at(1), content: 'Long explanation '.repeat(1000) },
+  ]);
+  const f = fixture({ messages });
+  const report = await f.service.getLearningScore('student');
+  const metadataOnly = await fixture({ messages: messages.map(({ id, student_id, role, created_at }) =>
+    ({ id, student_id, role, created_at })) }).service.getLearningScore('student');
+  assert.equal(report.score, metadataOnly.score);
+  assert.deepEqual(report.dimensions, metadataOnly.dimensions);
+  const reads = f.requests.filter((request) => request.table === 'messages');
+  assert.ok(reads.length > 0);
+  assert.ok(reads.every((request) => request.columns === 'id,role,created_at' && request.filters.student_id === 'student'));
 });
 
 test('a failed report is not retained and subsequent requests can retry', async () => {

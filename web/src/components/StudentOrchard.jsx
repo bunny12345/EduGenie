@@ -120,10 +120,10 @@ function WeekStrip({ activeDates = [] }) {
   );
 }
 
-export default function StudentOrchard({ studentId, greetingName = 'there', initialData = null, onData }) {
+export default function StudentOrchard({ studentId, greetingName = 'there', initialData = null, onData, detailCache = null, onDetail }) {
   const [data, setData] = useState(initialData);
   const [error, setError] = useState('');
-  const [selectedKey, setSelectedKey] = useState('');
+  const [selectedKey, setSelectedKey] = useState(initialData?.trees?.[0]?.subjectKey || '');
   const [detail, setDetail] = useState(null);
   const [openKey, setOpenKey] = useState('');
   const [detailError, setDetailError] = useState('');
@@ -170,6 +170,7 @@ export default function StudentOrchard({ studentId, greetingName = 'there', init
       setDetailError('');
       try {
         const res = await loadTree(studentId, selectedKey);
+        onDetail?.(res);
         if (!cancelled) setDetail(res);
       } catch (e) {
         if (!cancelled) setDetailError(e?.message || 'Unable to load tree details.');
@@ -179,11 +180,12 @@ export default function StudentOrchard({ studentId, greetingName = 'there', init
     return () => {
       cancelled = true;
     };
-  }, [studentId, selectedKey, data, detailRefresh, loadTree]);
+  }, [studentId, selectedKey, data, detailRefresh, loadTree, onDetail]);
 
   const profile = data?.profile || {};
   const trees = useMemo(() => data?.trees || [], [data]);
   const overall = data?.overallProgress || 0;
+  const shownDetail = detail?.subjectKey === selectedKey ? detail : detailCache?.[selectedKey] || null;
   const selectedTree = trees.find((t) => t.subjectKey === selectedKey) || trees[0] || null;
 
   const missions = useMemo(() => buildMissions(trees), [trees]);
@@ -211,7 +213,7 @@ export default function StudentOrchard({ studentId, greetingName = 'there', init
   }
 
   if (openKey) {
-    const initialTree = detail && detail.subjectKey === openKey ? detail : null;
+    const initialTree = detail && detail.subjectKey === openKey ? detail : detailCache?.[openKey] || null;
     return (
       <div className="eg-orch">
         <OrchardTreeDetail
@@ -380,13 +382,13 @@ export default function StudentOrchard({ studentId, greetingName = 'there', init
                 <p>{detailError}</p>
                 <button onClick={() => setDetailRefresh((value) => value + 1)}>Retry tree details</button>
               </div> : null}
-              {detail?.subjectKey === selectedKey && detail?.nextChapter && (
+              {shownDetail?.nextChapter && (
                 <div className="eg-orch-next">
                   <span className="eg-orch-next-label">Next Unit</span>
                   <div className="eg-orch-next-row">
                     <div>
-                      <strong>{detail.nextChapter.title}</strong>
-                      <span>{detail.nextChapter.stageLabel === 'Seed' ? 'Ready to learn' : `In progress · ${detail.nextChapter.stageLabel}`}</span>
+                      <strong>{shownDetail.nextChapter.title}</strong>
+                      <span>{shownDetail.nextChapter.stageLabel === 'Seed' ? 'Ready to learn' : `In progress · ${shownDetail.nextChapter.stageLabel}`}</span>
                     </div>
                     <button className="eg-orch-next-btn">Start</button>
                   </div>

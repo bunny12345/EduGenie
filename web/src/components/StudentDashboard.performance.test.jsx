@@ -2,12 +2,13 @@ import React from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import StudentDashboard from './StudentDashboard';
 import QuickSamBubble from './QuickSamBubble';
+import StudentProgress from './StudentProgress';
 import * as api from '../api';
 
 jest.mock('../api');
 jest.mock('./StudentOrchard', () => () => null);
 jest.mock('./StudentGames', () => () => null);
-jest.mock('./StudentProgress', () => () => null);
+jest.mock('./StudentProgress', () => jest.fn(() => null));
 jest.mock('./StudentReportCard', () => () => null);
 jest.mock('./SamAvatar', () => () => null);
 jest.mock('./QuickSamBubble', () => jest.fn(() => null));
@@ -413,5 +414,29 @@ test('a strict test saves answers then freezes both answers and submission after
     expect(api.submitTestAttempt).not.toHaveBeenCalled();
   } finally {
     confirmation.mockRestore();
+  }
+});
+
+test('slower student pages are preloaded quietly after sign-in and handed to the page', async () => {
+  jest.useFakeTimers();
+  const report = { success: true, score: 400 };
+  api.getOrchard.mockResolvedValue({ success: true, trees: [{ subjectKey: 'science' }] });
+  api.getOrchardTree.mockResolvedValue({ success: true, subjectKey: 'science' });
+  api.getLearningScore.mockResolvedValue(report);
+  api.getGamesCatalog.mockResolvedValue({ success: true, games: [] });
+  const { unmount } = render(<StudentDashboard studentId="student" onLogout={() => {}} />);
+  try {
+    expect(api.getLearningScore).not.toHaveBeenCalled();
+    await act(async () => { jest.advanceTimersByTime(1500); });
+    expect(api.getOrchard).toHaveBeenCalledWith('student');
+    expect(api.getOrchardTree).toHaveBeenCalledWith('student', 'science');
+    expect(api.getLearningScore).toHaveBeenCalledWith('student');
+    expect(api.getGamesCatalog).toHaveBeenCalledTimes(1);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Progress', exact: true })); });
+    expect(StudentProgress.mock.calls.at(-1)[0].initialData).toBe(report);
+  } finally {
+    unmount();
+    jest.clearAllTimers();
+    jest.useRealTimers();
   }
 });

@@ -110,7 +110,8 @@ export class LearningScoreService {
   private async rows(table: string, studentId: string): Promise<any[]> {
     const rows: any[] = [];
     for (let offset = 0; ; offset += 500) {
-      const res = await this.db.client.from(table).select('*').eq('student_id', studentId)
+      const columns = table === 'messages' ? 'id,role,created_at' : '*';
+      const res = await this.db.client.from(table).select(columns).eq('student_id', studentId)
         .order('id').range(offset, offset + 499);
       if (res.error) {
         this.logger.error(`Unable to read ${table}: ${res.error.message}`);

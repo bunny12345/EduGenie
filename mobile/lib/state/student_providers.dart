@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/calendar_event.dart';
@@ -31,6 +33,19 @@ String _requireStudentId(Ref ref) {
   return id;
 }
 
+/// Keeps a page's data until the signed-in identity changes (sign-out or
+/// account switch rebuilds the provider), including a load that finishes after
+/// the student has left the page. Failed loads are not retained.
+Future<T> _retainPage<T>(Ref ref, Future<T> request) async {
+  final link = ref.keepAlive();
+  try {
+    return await request;
+  } catch (_) {
+    link.close();
+    rethrow;
+  }
+}
+
 final dashboardProvider = FutureProvider.autoDispose<DashboardData>((ref) {
   final id = _requireStudentId(ref);
   return ref.watch(studentApiServiceProvider).getDashboard(id);
@@ -48,7 +63,7 @@ final progressProvider = FutureProvider.autoDispose<List<SubjectScore>>((ref) {
 
 final learningScoreProvider = FutureProvider.autoDispose<LearningScoreData>((ref) {
   final id = _requireStudentId(ref);
-  return ref.watch(studentApiServiceProvider).getLearningScore(id);
+  return _retainPage(ref, ref.watch(studentApiServiceProvider).getLearningScore(id));
 });
 
 final rewardsProvider = FutureProvider.autoDispose<RewardsData>((ref) {
@@ -82,13 +97,13 @@ final studentSubjectsProvider = Provider.autoDispose<List<String>>((ref) {
 
 final orchardProvider = FutureProvider.autoDispose<OrchardData>((ref) {
   final id = _requireStudentId(ref);
-  return ref.watch(studentApiServiceProvider).getOrchard(id);
+  return _retainPage(ref, ref.watch(studentApiServiceProvider).getOrchard(id));
 });
 
 /// Single-tree detail (chapters/milestones) — mirrors `GET /orchard/:subjectKey`.
 final orchardTreeProvider = FutureProvider.autoDispose.family<OrchardTreeDetailData, String>((ref, subjectKey) {
   final id = _requireStudentId(ref);
-  return ref.watch(studentApiServiceProvider).getOrchardTree(id, subjectKey);
+  return _retainPage(ref, ref.watch(studentApiServiceProvider).getOrchardTree(id, subjectKey));
 });
 
 final calendarEventsProvider = FutureProvider.autoDispose<List<CalendarEvent>>((ref) {
@@ -108,5 +123,5 @@ final settingsProvider = FutureProvider.autoDispose<Map<String, dynamic>>((ref) 
 
 final gamesCatalogProvider = FutureProvider.autoDispose<List<GameCatalogEntry>>((ref) {
   _requireStudentId(ref); // auth-gated, catalog itself isn't per-student
-  return ref.watch(studentApiServiceProvider).getGamesCatalog();
+  return _retainPage(ref, ref.watch(studentApiServiceProvider).getGamesCatalog());
 });

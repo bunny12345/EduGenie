@@ -96,3 +96,39 @@ test('open progress reports and their subject detail update automatically when s
   unmount();
   jest.useRealTimers();
 });
+
+test('revisiting progress renders the previous report immediately then replaces it with fresh results', async () => {
+  let finish;
+  const onData = jest.fn();
+  const initialData = { score: 400, subjects: [subject], dimensions: [] };
+  const fetchFn = jest.fn(() => new Promise((resolve) => { finish = resolve; }));
+  render(<StudentProgress studentId="student" initialData={initialData} fetchFn={fetchFn} onData={onData} />);
+  expect(screen.getByText('Science')).toBeInTheDocument();
+  const updated = { ...initialData, subjects: [{ ...subject, name: 'Updated Science' }] };
+  await act(async () => finish(updated));
+  expect(screen.getByText('Updated Science')).toBeInTheDocument();
+  expect(onData).toHaveBeenCalledWith(updated);
+});
+
+test('a progress response that finishes after leaving the page is kept for the next visit', async () => {
+  let finish;
+  const onData = jest.fn();
+  const fetchFn = () => new Promise((resolve) => { finish = resolve; });
+  const { unmount } = render(<StudentProgress studentId="student" fetchFn={fetchFn} onData={onData} />);
+  unmount();
+  await act(async () => finish({ score: 400 }));
+  expect(onData).toHaveBeenCalledWith({ score: 400 });
+});
+
+test('a superseded progress response is not kept after leaving the page', async () => {
+  const finishes = [];
+  const onData = jest.fn();
+  const fetchFn = () => new Promise((resolve) => { finishes.push(resolve); });
+  const { rerender, unmount } = render(<StudentProgress studentId="student" fetchFn={fetchFn} onData={onData} />);
+  rerender(<StudentProgress studentId="student" fetchFn={() => fetchFn()} onData={onData} />);
+  unmount();
+  await act(async () => finishes[0]({ score: 100 }));
+  expect(onData).not.toHaveBeenCalled();
+  await act(async () => finishes[1]({ score: 400 }));
+  expect(onData).toHaveBeenCalledWith({ score: 400 });
+});
