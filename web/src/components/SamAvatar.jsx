@@ -57,13 +57,12 @@ const POSES = {
   wave: { r: arm(-38, -124, { w: -6, p: -0.9, hand: 'open' }), l: REST },
   // hand resting on the chest while listening
   listen: { r: arm(-10, 112, { f: 0.5, w: -6, p: 0.15, hand: 'openSoft' }), l: REST },
-  // loose fist under the chin, other arm across the waist
-  think: { r: arm(26, 140, { f: 0.85, w: -20, p: 0.12, hand: 'curled' }), l: arm(8, 78, { f: 0.5, w: 6, p: 0.3 }) },
+  // Knuckles rest under the chin, palm inward; the other hand supports the elbow.
+  think: { r: arm(36, 134, { f: 1.15, w: 18, p: 0.75, hand: 'curled' }), l: arm(8, 78, { f: 0.5, w: 6, p: 0.3 }) },
   celebrate: { r: arm(-150, -10, { p: -0.9, hand: 'open' }), l: arm(-150, -10, { p: -0.9, hand: 'open' }) }
 };
-// Big gestures for energetic speech, smaller close-to-the-body ones for calm speech.
-const BIG_GESTURES = ['offerR', 'offerL', 'explainR', 'explainL', 'openBoth', 'frontBoth', 'pointUpR', 'pointUpL'];
-const SMALL_GESTURES = ['frontBoth', 'offerR', 'offerL', 'explainR', 'explainL'];
+// Audio alone cannot justify pointing or other meaning-specific gestures.
+const SPEECH_GESTURES = ['frontBoth', 'offerR', 'offerL'];
 const SCRIPTED = new Set(['wave', 'celebrate', 'think', 'listen', 'rest']);
 
 const HAND_EDGE = '#b07548';
@@ -77,10 +76,10 @@ const ARM = 'url(#eg-sam-arm)';
 let samCount = 0;
 
 const FINGERS = [
-  { x: -10.2, len: 24, w0: 7.8, w1: 6.2 },
-  { x: -3.4, len: 28, w0: 8, w1: 6.2 },
-  { x: 3.4, len: 25.5, w0: 7.8, w1: 6 },
-  { x: 10.2, len: 19.5, w0: 7, w1: 5.3 }
+  { x: -8.7, len: 24, w0: 6, w1: 4.2 },
+  { x: -2.9, len: 28, w0: 6.4, w1: 4.4 },
+  { x: 2.9, len: 25.5, w0: 5.8, w1: 4 },
+  { x: 8.7, len: 19.5, w0: 5, w1: 3.4 }
 ];
 
 // Tapered, rounded-tip finger outline (open at the base so it blends into the palm).
@@ -103,15 +102,17 @@ const phal = (wTop, wBot, len, roundTop) => {
 // Side-view fingers: middle/ring/pinky peek out behind the index finger.
 // Fingers are painted as one piece: all bone outlines first, then all fills on
 // top, so only the silhouette is outlined (no rings at the knuckles).
-const FINGER_EDGE = { fill: 'none', stroke: HAND_EDGE, strokeWidth: 2.2, strokeLinejoin: 'round', strokeLinecap: 'round' };
+const FINGER_EDGE = { fill: 'none', stroke: HAND_EDGE, strokeWidth: 1.1, strokeLinejoin: 'round', strokeLinecap: 'round' };
 // The finger root is tucked under the palm: its outline fades in as the finger emerges.
 const ROOT_EDGE = { ...FINGER_EDGE, stroke: 'url(#eg-sam-root-edge)' };
 const creaseD = (w) => { const r = w / 2 - 1.2; return `M${-r} 0.6 Q0 2 ${r} 0.6`; };
-const CREASE = { fill: 'none', stroke: HAND_EDGE, strokeWidth: 0.8, strokeLinecap: 'round', opacity: 0.35 };
+const CREASE = { fill: 'none', stroke: HAND_EDGE, strokeWidth: 0.55, strokeLinecap: 'round', opacity: 0.24 };
 
 const PROFILE_FINGERS = [
-  { x: 3, y: 27.5, w0: 12, w1: 9, segs: [12, 8.5, 7.2], dark: true },
-  { x: -2, y: 26, w0: 12.6, w1: 8.4, segs: [11.5, 8, 6.8], dark: false }
+  { finger: 3, x: 2.4, y: 26, w0: 4.8, w1: 3.2, segs: [8.8, 5.9, 4.8], dark: true },
+  { finger: 2, x: 1.6, y: 26.5, w0: 5.6, w1: 3.8, segs: [11.5, 7.7, 6.3], dark: true },
+  { finger: 1, x: 0.5, y: 27, w0: 6, w1: 4.2, segs: [12.6, 8.4, 7], dark: true },
+  { finger: 0, x: -2, y: 26, w0: 6, w1: 4, segs: [10.8, 7.2, 6], dark: false }
 ];
 
 // Critically damped spring step for finger joints: they ease in and out (no
@@ -175,7 +176,7 @@ function ProfileFinger({ spec, refs, outRefs }) {
           {outline ? <path d={d(2)} {...FINGER_EDGE} /> : <>
             <path d={d(2)} fill={dark ? LIMB_DARK : LIMB} />
             <path d={creaseD(widths[2])} {...CREASE} />
-            {!dark && <ellipse cx={widths[3] / 2 - 1.7} cy={segs[2] - 4} rx="1.5" ry="2.6" fill="#ebb4a0" opacity="0.75" />}
+            {!dark && <ellipse cx={widths[3] / 2 - 1.2} cy={segs[2] - 3} rx="1" ry="2" fill="#ebb4a0" opacity="0.55" />}
           </>}
         </g>
       </g>
@@ -189,12 +190,40 @@ function ProfileFinger({ spec, refs, outRefs }) {
   );
 }
 
+function profilePalm(curls) {
+  const join = (spec, edge) => {
+    const angle = (2 + 32 * curls[spec.finger]) * Math.PI / 180;
+    const project = (fraction) => {
+      const y = spec.segs[0] * fraction;
+      const x = edge * lerp(spec.w0, spec.w1, 0.45 * fraction) / 2;
+      return { x: spec.x + x * Math.cos(angle) - y * Math.sin(angle), y: spec.y + x * Math.sin(angle) + y * Math.cos(angle) };
+    };
+    const root = project(0), end = project(0.95);
+    const format = (p) => `${p.x.toFixed(2)} ${p.y.toFixed(2)}`;
+    return {
+      root: format(root),
+      end: format(end),
+      control: format({ x: root.x - (end.x - root.x) * 0.55, y: root.y - (end.y - root.y) * 0.55 })
+    };
+  };
+  // Continue into the outer fingers' first bones, rather than ending in a flat knuckle plate.
+  const l = join(PROFILE_FINGERS[3], -1), r = join(PROFILE_FINGERS[0], 1);
+  const left = `M-5.2 -4 C-8.8 6 ${l.control} ${l.root} L${l.end}`;
+  const right = `M5.2 -4 C8.8 6 ${r.control} ${r.root} L${r.end}`;
+  return {
+    fill: `${left} L${r.end} L${r.root} C${r.control} 8.8 6 5.2 -4 Z`,
+    left,
+    right
+  };
+}
+
 // One hand, drawn two ways: side-on (fingers together, thumb toward the viewer,
 // how a relaxed hand really hangs) and front-on (palm/back with four fingers).
 // As the forearm rotates, the front view narrows and cross-fades with the
 // profile. Fingers shorten to show curling and fan out to show spread.
 function Hand({ store }) {
   const pr = store.profile;
+  const palm = profilePalm(HANDS.relaxed.c);
   return (
     <g ref={(el) => { store.root = el; }}>
       <g ref={(el) => { pr.g = el; }}>
@@ -202,14 +231,15 @@ function Hand({ store }) {
         {PROFILE_FINGERS.map((spec, k) => <ProfileFinger key={k} spec={spec} refs={pr.chains[k]} outRefs={pr.outChains[k]} />)}
         {/* thumb sits under the palm block so it emerges from the palm's edge with no gap */}
         <g ref={(el) => { pr.thumb = el; }} transform="translate(-5 9) rotate(28)">
-          <path ref={(el) => { pr.thumbPath = el; }} d={capsule(10.5, 8, 17)} fill={LIMB} stroke={HAND_EDGE} strokeWidth="1.1" strokeLinejoin="round" />
-          <ellipse ref={(el) => { pr.thumbNail = el; }} cx="0" cy="12.4" rx="2" ry="2.6" fill="#ebb4a0" opacity="0.75" />
+          <path ref={(el) => { pr.thumbPath = el; }} d={capsule(8, 5.6, 15.3)} fill={LIMB} stroke={HAND_EDGE} strokeWidth="1.1" strokeLinejoin="round" />
+          <ellipse ref={(el) => { pr.thumbNail = el; }} cx="0" cy="11.3" rx="1.3" ry="2" fill="#ebb4a0" opacity="0.55" />
         </g>
-        {/* the block fades into the wrist at the top and into the finger roots at the knuckles */}
-        <path d="M-5.2 -4 C-8.8 6 -9.6 18 -8.3 29.5 Q0.6 31.5 9.3 29.5 C10.6 18 8.8 6 5.2 -4 Z" fill={LIMB} mask="url(#eg-sam-profile-mask)" />
-        <path d="M5.2 -4 C8.8 6 10.6 18 9.3 29.5" fill="none" stroke="url(#eg-sam-wrist-edge)" strokeWidth="1.1" strokeLinecap="round" opacity="0.8" />
-        <path d="M-5.2 -4 C-8.8 6 -9.6 18 -8.3 29.5" fill="none" stroke="url(#eg-sam-wrist-edge)" strokeWidth="1.1" strokeLinecap="round" opacity="0.8" />
-        <path d="M3 6 Q6 17 5 25" fill="none" stroke={SKIN_SHADE} strokeWidth="2.2" strokeLinecap="round" opacity="0.18" />
+        {/* Palm and side contours blend into the finger bones together. */}
+        <g mask="url(#eg-sam-profile-mask)">
+          <path ref={(el) => { pr.palm = el; }} d={palm.fill} fill={LIMB} />
+          <path ref={(el) => { pr.rightEdge = el; }} d={palm.right} fill="none" stroke="url(#eg-sam-wrist-edge)" strokeWidth="1.1" strokeLinecap="round" opacity="0.8" />
+          <path ref={(el) => { pr.leftEdge = el; }} d={palm.left} fill="none" stroke="url(#eg-sam-wrist-edge)" strokeWidth="1.1" strokeLinecap="round" opacity="0.8" />
+        </g>
       </g>
       <g ref={(el) => { store.front = el; }} opacity="0">
         <g ref={(el) => { store.flip = el; }}>
@@ -225,26 +255,26 @@ function Hand({ store }) {
               {[1, 2].map((k) => (
                 <path key={`c${k}`} ref={(el) => { store.fingers[i].creases[k] = el; }} d="" {...CREASE} />
               ))}
-              <ellipse ref={(el) => { store.fingers[i].nail = el; }} cx="0" cy={f.len - 6} rx="2.2" ry="3" fill="#ebb4a0" opacity="0.8" />
+              <ellipse ref={(el) => { store.fingers[i].nail = el; }} cx="0" cy={f.len - 5} rx="1.3" ry="2.5" fill="#ebb4a0" opacity="0.65" />
             </g>
           ))}
           {/* the thumb sits beside the index finger (x < 0), like a real hand */}
-          <g ref={(el) => { store.thumb.g = el; }} transform="translate(-9.5 10)">
-            <path ref={(el) => { store.thumb.path = el; }} d={capsule(10, 7.6, 22)} fill={LIMB} stroke={HAND_EDGE} strokeWidth="1.1" strokeLinejoin="round" />
+          <g ref={(el) => { store.thumb.g = el; }} transform="translate(-8 10)">
+            <path ref={(el) => { store.thumb.path = el; }} d={capsule(8, 5.6, 22)} fill={LIMB} stroke={HAND_EDGE} strokeWidth="1.1" strokeLinejoin="round" />
           </g>
           {/* the palm fades into the wrist at the top and into the finger roots at the knuckles */}
-          <path ref={(el) => { store.palm = el; }} d="M-5 -4 C-8.5 1 -13.5 11 -13.8 20 C-14 24.5 -13.4 27 -12.4 28.5 Q0 31.5 12.4 28.5 C13.4 27 14 24.5 13.8 20 C13.5 11 8.5 1 5 -4 Z" fill="url(#eg-sam-hand)" mask="url(#eg-sam-palm-mask)" />
-          <path d="M-5 -4 C-8.5 1 -13.5 11 -13.8 20 L-13.9 25" fill="none" stroke="url(#eg-sam-wrist-edge)" strokeWidth="1.1" strokeLinecap="round" />
-          <path d="M5 -4 C8.5 1 13.5 11 13.8 20 L13.9 25" fill="none" stroke="url(#eg-sam-wrist-edge)" strokeWidth="1.1" strokeLinecap="round" />
+          <path ref={(el) => { store.palm = el; }} d="M-5 -4 C-8.5 1 -11.5 11 -11.8 20 C-12 24.5 -11.4 27 -10.6 28.5 Q0 31 10.6 28.5 C11.4 27 12 24.5 11.8 20 C11.5 11 8.5 1 5 -4 Z" fill="url(#eg-sam-hand)" mask="url(#eg-sam-palm-mask)" />
+          <path d="M-5 -4 C-8.5 1 -11.5 11 -11.8 20 L-11.9 25" fill="none" stroke="url(#eg-sam-wrist-edge)" strokeWidth="1.1" strokeLinecap="round" />
+          <path d="M5 -4 C8.5 1 11.5 11 11.8 20 L11.9 25" fill="none" stroke="url(#eg-sam-wrist-edge)" strokeWidth="1.1" strokeLinecap="round" />
           {/* palm side: soft, shallow creases; back of the hand: knuckles and tendons */}
           <g ref={(el) => { store.palmLines = el; }} fill="none" stroke={HAND_EDGE} strokeLinecap="round" opacity="0">
-            <path d="M-10 10 Q-2 15 9 8" strokeWidth="0.9" opacity="0.4" />
-            <path d="M-11 17.5 Q-1 21 11 15.5" strokeWidth="0.8" opacity="0.32" />
-            <path d="M5 3 Q-2 13 1.5 24" strokeWidth="0.8" opacity="0.28" />
+            <path d="M-8.5 10 Q-1.7 15 7.7 8" strokeWidth="0.9" opacity="0.4" />
+            <path d="M-9.4 17.5 Q-0.9 21 9.4 15.5" strokeWidth="0.8" opacity="0.32" />
+            <path d="M4.3 3 Q-1.7 13 1.3 24" strokeWidth="0.8" opacity="0.28" />
           </g>
           <g ref={(el) => { store.backLines = el; }} fill="none" stroke={SKIN_SHADE} strokeLinecap="round">
-            <path d="M-6 4 L-9.5 22 M-1 3 L-3 23 M4.5 4 L3.5 23" strokeWidth="1.5" opacity="0.16" />
-            <path d="M-13.4 25.5 Q-10.2 23 -7 25.5 M-6.6 25.5 Q-3.4 23 -0.2 25.5 M0.2 25.5 Q3.4 23 6.6 25.5 M7 25.5 Q10.2 23 13.4 25.5" strokeWidth="1" opacity="0.35" />
+            <path d="M-5.1 4 L-8.1 22 M-0.9 3 L-2.6 23 M3.8 4 L3 23" strokeWidth="1.5" opacity="0.16" />
+            <path d="M-11.6 25.5 Q-8.7 23 -5.8 25.5 M-5.8 25.5 Q-2.9 23 0 25.5 M0 25.5 Q2.9 23 5.8 25.5 M5.8 25.5 Q8.7 23 11.6 25.5" strokeWidth="1" opacity="0.35" />
           </g>
         </g>
       </g>
@@ -328,7 +358,7 @@ export default function SamAvatar({ mode = 'idle', schoolName = '', shirtColor =
   const rStore = useRef(newHandStore()).current;
   const lStore = useRef(newHandStore()).current;
   const mouthFill = useRef(null); const mouthClip = useRef(null); const mouthLine = useRef(null);
-  const tongue = useRef(null); const teeth = useRef(null);
+  const tongue = useRef(null); const teeth = useRef(null); const mouthInterior = useRef(null);
   const eyeL = useRef(null); const eyeR = useRef(null);
   const irisL = useRef(null); const irisR = useRef(null);
   const browL = useRef(null); const browR = useRef(null);
@@ -364,8 +394,12 @@ export default function SamAvatar({ mode = 'idle', schoolName = '', shirtColor =
     };
     let gesture = 'rest';
     let gestureUntil = 0;
-    let lastSpokeAt = -99;
     let wasSpeaking = false;
+    let hasSpoken = false;
+    let greetOnSpeech = false;
+    let voicedFor = 0;
+    let phraseGestured = false;
+    let nextGestureAt = 0;
     let nextBlink = 1.5;
     let blinkAt = -1;
     let level = 0;
@@ -382,6 +416,10 @@ export default function SamAvatar({ mode = 'idle', schoolName = '', shirtColor =
     let nextSaccade = 1;
     let lookX = 0;
     let lookY = 0;
+    let browLiftL = 0;
+    let browLiftR = 0;
+    let headTilt = 0;
+    let headBob = 0;
     let raf = 0;
     const t0 = performance.now();
     let last = t0;
@@ -405,18 +443,22 @@ export default function SamAvatar({ mode = 'idle', schoolName = '', shirtColor =
       if (store.front) store.front.setAttribute('opacity', frontTop.toFixed(3));
       setT(store.flip, `scale(${(side * (turn < 0 ? -1 : 1) * Math.max(a, 0.35)).toFixed(3)} 1)`);
       if (profileA > 0) {
+        const palm = profilePalm(h.c);
+        pr.palm.setAttribute('d', palm.fill);
+        pr.leftEdge.setAttribute('d', palm.left);
+        pr.rightEdge.setAttribute('d', palm.right);
         PROFILE_FINGERS.forEach((spec, k) => {
-          const c = spec.dark ? (h.c[1] + h.c[2] + h.c[3]) / 3 : h.c[0];
+          const c = h.c[spec.finger];
           [pr.chains[k], pr.outChains[k]].forEach((refs) => {
             setT(refs[0], `rotate(${(2 + 32 * c).toFixed(2)})`);
             setT(refs[1], `translate(0 ${spec.segs[0]}) rotate(${(52 * c).toFixed(2)})`);
             setT(refs[2], `translate(0 ${spec.segs[1]}) rotate(${(32 * c).toFixed(2)})`);
           });
         });
-        const tl = 20 * (1 - 0.25 * h.th);
+        const tl = 18 * (1 - 0.25 * h.th);
         setT(pr.thumb, `translate(-5 9) rotate(${(14 + 26 * h.th).toFixed(2)})`);
-        if (pr.thumbPath) pr.thumbPath.setAttribute('d', capsule(10.5, 8, tl));
-        if (pr.thumbNail) pr.thumbNail.setAttribute('cy', (tl - 4.6).toFixed(2));
+        if (pr.thumbPath) pr.thumbPath.setAttribute('d', capsule(8, 5.6, tl));
+        if (pr.thumbNail) pr.thumbNail.setAttribute('cy', (tl - 4).toFixed(2));
       }
       if (frontTop > 0) {
         // Palms are lighter than the back of the hand; the turn shows which side faces us.
@@ -462,16 +504,16 @@ export default function SamAvatar({ mode = 'idle', schoolName = '', shirtColor =
           }
           if (fs.nail) {
             const show = !palmSide && !hidden && nailCos > 0.35;
-            fs.nail.style.opacity = show ? 0.8 : 0;
+            fs.nail.style.opacity = show ? 0.65 : 0;
             if (show) {
               fs.nail.setAttribute('cy', (y - 5 * nailCos).toFixed(2));
-              fs.nail.setAttribute('ry', (3 * nailCos).toFixed(2));
+              fs.nail.setAttribute('ry', (2.5 * nailCos).toFixed(2));
             }
           }
         });
         const tl = 19 * (1 - 0.5 * h.th);
-        setT(store.thumb.g, `translate(-9.5 10) rotate(${(22 + 42 * (1 - h.th)).toFixed(2)})`);
-        if (store.thumb.path) store.thumb.path.setAttribute('d', capsule(10, 7.6, tl + 3));
+        setT(store.thumb.g, `translate(-8 10) rotate(${(22 + 42 * (1 - h.th)).toFixed(2)})`);
+        if (store.thumb.path) store.thumb.path.setAttribute('d', capsule(8, 5.6, tl + 3));
       }
     }
 
@@ -480,10 +522,8 @@ export default function SamAvatar({ mode = 'idle', schoolName = '', shirtColor =
       last = now;
       const t = (now - t0) / 1000;
       const mode = modeRef.current;
-      // Hold the speaking pose across tiny gaps between sentences.
-      const sinceSpoke = t - lastSpokeAt;
-      if (mode === 'speaking') lastSpokeAt = t;
-      const speaking = mode === 'speaking' || (t - lastSpokeAt) < 0.6;
+      const speaking = mode === 'speaking';
+      if (speaking && !wasSpeaking) greetOnSpeech = !hasSpoken && gesture === 'rest';
 
       // ── voice → mouth level, brightness, beats ──
       let raw = 0;
@@ -496,7 +536,7 @@ export default function SamAvatar({ mode = 'idle', schoolName = '', shirtColor =
           // No audio measurement available: believable syllables with phrase pauses.
           const syll = Math.pow(Math.abs(Math.sin(t * 9.5)), 0.8) * (0.55 + 0.45 * Math.sin(t * 2.7));
           const phrase = Math.sin(t * 0.9) > -0.55 ? 1 : 0.05;
-          raw = clamp(syll * phrase, 0, 1);
+          raw = clamp(syll * phrase * 0.34, 0, 1);
           rawBright = 0.5 + 0.4 * Math.sin(t * 4.1);
         } else {
           raw = m.level;
@@ -511,9 +551,16 @@ export default function SamAvatar({ mode = 'idle', schoolName = '', shirtColor =
       const quiet = t - quietSince;
       const holding = mode === 'speaking' && quiet > 0.28; // comma-length pause: keep the pose, stop waving
       const pausing = mode === 'speaking' && quiet > 0.9; // sentence break: hands come down
+      const live = speaking && !holding && level > 0.04;
+      if (!speaking || holding) {
+        voicedFor = 0;
+        phraseGestured = false;
+      } else if (live) {
+        voicedFor += dt;
+      }
       if (mode === 'speaking' && !holding) energy += (level - energy) * Math.min(1, dt * 0.8);
       let beatNow = false;
-      if (speaking && !holding && level > baseline * 1.5 + 0.09 && t - lastBeatAt > 0.3) {
+      if (live && level > baseline * 1.5 + 0.09 && t - lastBeatAt > 0.65) {
         beat = 1;
         beatNow = true;
         lastBeatAt = t;
@@ -521,46 +568,40 @@ export default function SamAvatar({ mode = 'idle', schoolName = '', shirtColor =
       const beatAmp = clamp(level - baseline, 0.15, 1);
       beat *= Math.exp(-dt * 7);
 
-      // ── choose a gesture: a new one at phrase boundaries, sized to the voice's energy ──
+      // One restrained gesture at an audible phrase start, with rest between gestures.
       const pickGesture = () => {
-        // People rest their hands between phrases a fair amount; constant gesturing looks fake.
-        if (gesture !== 'rest' && Math.random() < (energy > 0.28 ? 0.15 : 0.3)) return 'rest';
-        const pool = energy > 0.28 ? BIG_GESTURES : SMALL_GESTURES;
-        let next = gesture;
-        while (next === gesture) next = pool[Math.floor(Math.random() * pool.length)];
-        return next;
+        const pool = SPEECH_GESTURES.filter((name) => name !== gesture);
+        return pool[Math.floor(Math.random() * pool.length)];
       };
       let want;
       if (celebrateRef.current) {
         want = 'celebrate';
-      } else if (speaking && !pausing) {
-        want = gesture;
-        if (!wasSpeaking) {
-          // Wave hello on the first words after a quiet spell, otherwise just start explaining.
-          want = sinceSpoke > 8 ? 'wave' : pickGesture();
-          gestureUntil = t + (want === 'wave' ? 2.0 : rand(1.6, 3.2));
-        } else if (t > gestureUntil && (holding || t > gestureUntil + 1.5)) {
-          want = pickGesture();
-          gestureUntil = t + rand(1.6, 3.4);
-        } else if (gesture === 'listen' || gesture === 'think') {
-          want = pickGesture();
+      } else if (speaking) {
+        want = SCRIPTED.has(gesture) && gesture !== 'wave' ? 'rest' : gesture;
+        if (pausing || t > gestureUntil) want = 'rest';
+        if (live && voicedFor >= 0.18 && !phraseGestured) {
+          phraseGestured = true;
+          if (t >= nextGestureAt) {
+            want = greetOnSpeech && !hasSpoken ? 'wave' : pickGesture();
+            gestureUntil = t + (want === 'wave' ? 2 : rand(2.4, 3.2));
+            nextGestureAt = t + 5;
+          }
+          hasSpoken = true;
         }
-      } else if (pausing) {
-        want = 'rest';
       } else {
         want = mode === 'listening' ? 'listen' : mode === 'thinking' ? 'think' : 'rest';
       }
-      if (want !== gesture || (!wasSpeaking && speaking && !pausing)) {
+      if (want !== gesture) {
         gesture = want;
         const pose = POSES[want] || POSES.rest;
         const scripted = SCRIPTED.has(want);
         // Bigger, more extended gestures when the voice is energetic; every repeat slightly different.
-        const amount = scripted ? 1 : clamp(0.72 + energy * 0.7 + rand(-0.08, 0.08), 0.7, 1.05);
-        const jitter = scripted ? 0.3 : 1;
+        const amount = scripted ? 1 : clamp(0.72 + energy * 0.45 + rand(-0.04, 0.04), 0.7, 0.95);
+        const jitter = scripted ? 0.3 : 0.5;
         aim(rArm, pose.r, amount, jitter, t);
         aim(lArm, pose.l, amount, jitter, t);
       }
-      wasSpeaking = speaking && !pausing;
+      wasSpeaking = speaking;
 
       // Stressed syllables: a short, smooth downward stroke of the gesturing
       // hand(s), led by the forearm with the hand flicking just after.
@@ -569,12 +610,11 @@ export default function SamAvatar({ mode = 'idle', schoolName = '', shirtColor =
       const pulse = bx < 0 || bx > 8 ? 0 : bx * Math.exp(1 - bx);
       [rArm, lArm].forEach((a) => {
         const total = a.s.x + a.e.x;
-        const want = (!a.active || Math.abs(total) < 25 || gesture === 'wave') ? 0 : -Math.sign(total) * (6 + 9 * lastBeatAmp) * pulse;
+        const want = (!live || !a.active || Math.abs(total) < 25 || gesture === 'wave') ? 0 : -Math.sign(total) * (2 + 3 * lastBeatAmp) * pulse;
         a.kick += (want - a.kick) * Math.min(1, dt * 30);
       });
 
       // ── arms: shoulder, elbow and wrist on separate damped springs ──
-      const live = speaking && !pausing;
       const stepArm = (a, seed) => {
         const drift = reduce ? 0 : a.active ? 1 : 0.4;
         const breath = reduce ? 0 : Math.sin(t * 1.6);
@@ -583,7 +623,7 @@ export default function SamAvatar({ mode = 'idle', schoolName = '', shirtColor =
         const since = t - a.aimedAt;
         let eTarget = (since < 0.07 ? a.prevTe : a.te) + noise(t * 0.9, seed + 5) * 3 * drift;
         let wTarget = (since < 0.13 ? a.prevTw : a.tw) + noise(t * 1.3, seed + 9) * 3 * drift;
-        if (gesture === 'wave' && a === rArm) {
+        if (gesture === 'wave' && a === rArm && live) {
           eTarget += Math.sin(t * Math.PI * 2 * 1.9) * 8;
           wTarget += Math.sin(t * Math.PI * 2 * 1.9 - 0.9) * 16;
         } else if (gesture === 'celebrate') {
@@ -608,11 +648,11 @@ export default function SamAvatar({ mode = 'idle', schoolName = '', shirtColor =
         const tendon = clamp(-a.w.x * 0.003, -0.08, 0.08);
         for (let i = 0; i < 4; i += 1) {
           const wobble = live && a.active ? noise(t * 1.8, seed + i * 1.3) * 0.07 : 0;
-          const target = clamp(wantHand.c[i] + wobble + tendon - (a.active ? beat * 0.12 : 0), 0, 1);
+          const target = clamp(wantHand.c[i] + wobble + tendon - (live && a.active ? beat * 0.08 : 0), 0, 1);
           [h.c[i], h.cv[i]] = fingerSpring(h.c[i], h.cv[i], target, dt, 2.6 - i * 0.3);
         }
         [h.th, h.thv] = fingerSpring(h.th, h.thv, wantHand.th, dt, 2.3);
-        [h.sp, h.spv] = fingerSpring(h.sp, h.spv, wantHand.sp + (a.active ? beat * 0.25 : 0), dt, 2.4);
+        [h.sp, h.spv] = fingerSpring(h.sp, h.spv, wantHand.sp + (live && a.active ? beat * 0.15 : 0), dt, 2.4);
       };
       stepArm(rArm, 0);
       stepArm(lArm, 3.7);
@@ -665,6 +705,7 @@ export default function SamAvatar({ mode = 'idle', schoolName = '', shirtColor =
       const cy = my - (bright - 0.4) * 4 * open;
       const d = `M${mx - w} ${cy} Q${mx - w * 0.4} ${my - 4} ${mx} ${my - 2.5} Q${mx + w * 0.4} ${my - 4} ${mx + w} ${cy} Q${mx + w * 0.85} ${my + h2} ${mx} ${my + h2 * 1.12} Q${mx - w * 0.85} ${my + h2} ${mx - w} ${cy} Z`;
       const isOpen = open > 0.07;
+      if (mouthInterior.current) mouthInterior.current.style.opacity = isOpen ? 1 : 0;
       const ml = mouthFill.current; const mc = mouthClip.current; const mline = mouthLine.current;
       if (ml) { ml.setAttribute('d', d); ml.style.opacity = isOpen ? 1 : 0; }
       if (mc) mc.setAttribute('d', d);
@@ -709,16 +750,21 @@ export default function SamAvatar({ mode = 'idle', schoolName = '', shirtColor =
       lookY += (gy - lookY) * gk;
       setT(irisL.current, `translate(${lookX.toFixed(2)} ${lookY.toFixed(2)})`);
       setT(irisR.current, `translate(${lookX.toFixed(2)} ${lookY.toFixed(2)})`);
-      const browLift = mode === 'thinking' ? 6 : speaking ? level * 4 + beat * 3.5 : mode === 'listening' ? 3 : 0;
-      setT(browL.current, `translate(0 ${(-browLift).toFixed(2)})`);
-      setT(browR.current, `translate(0 ${(-browLift - (mode === 'thinking' ? 4 : 0)).toFixed(2)})`);
+      const faceEase = 1 - Math.exp(-dt * 10);
+      const browLift = mode === 'thinking' ? 6 : speaking ? level * 3 + beat * 1.8 : mode === 'listening' ? 3 : 0;
+      browLiftL += (browLift - browLiftL) * faceEase;
+      browLiftR += (browLift + (mode === 'thinking' ? 4 : 0) - browLiftR) * faceEase;
+      setT(browL.current, `translate(0 ${(-browLiftL).toFixed(2)})`);
+      setT(browR.current, `translate(0 ${(-browLiftR).toFixed(2)})`);
 
       // ── head & body: lean toward the gesturing hand, nod on beats, breathe ──
       lean += (((rArm.active ? 1.4 : 0) - (lArm.active ? 1.4 : 0)) - lean) * Math.min(1, dt * 2.5);
-      const tilt = mode === 'listening' ? 5 : mode === 'thinking' ? -6 : (reduce ? 0 : Math.sin(t * 0.9) * 1.1 + (speaking && !holding ? Math.sin(t * 2.2) * 1.4 + beat * 2.5 : 0) + (speaking ? lean : 0));
-      const bob = speaking ? -level * 2.5 + beat * 2.2 : 0;
-      const shiftX = !reduce && speaking ? Math.sin(t * 1.1) * 2 + lean : 0;
-      setT(headRef.current, `translate(0 ${bob.toFixed(2)}) rotate(${tilt.toFixed(2)} 200 338)`);
+      const tilt = mode === 'listening' ? 5 : mode === 'thinking' ? -6 : (reduce ? 0 : noise(t * 0.8, 11) * 1.4 + (speaking && !holding ? noise(t * 1.9, 17) * 1.6 + beat * 1.2 : 0) + (speaking ? lean : 0));
+      const bob = !reduce && speaking ? -baseline * 1.5 + beat * 1.6 : 0;
+      headTilt += (tilt - headTilt) * faceEase;
+      headBob += (bob - headBob) * faceEase;
+      const shiftX = !reduce && speaking ? noise(t * 0.9, 23) * 2 + lean : 0;
+      setT(headRef.current, `translate(0 ${headBob.toFixed(2)}) rotate(${headTilt.toFixed(2)} 200 338)`);
       setT(bodyRef.current, `translate(${shiftX.toFixed(2)} ${(reduce ? 0 : Math.sin(t * 1.7) * 2).toFixed(2)})`);
 
       dots.current.forEach((el, i) => {
@@ -793,10 +839,11 @@ export default function SamAvatar({ mode = 'idle', schoolName = '', shirtColor =
         <mask id="eg-sam-palm-mask" maskUnits="userSpaceOnUse" x="-20" y="-6" width="40" height="42">
           <rect x="-20" y="-6" width="40" height="42" fill="url(#eg-sam-palm-fade)" />
         </mask>
-        <linearGradient id="eg-sam-profile-fade" gradientUnits="userSpaceOnUse" x1="0" y1="-4" x2="0" y2="31">
+        <linearGradient id="eg-sam-profile-fade" gradientUnits="userSpaceOnUse" x1="0" y1="-4" x2="0" y2="35">
           <stop offset="0%" stopColor="#000" />
-          <stop offset={`${(3.5 / 35) * 100}%`} stopColor="#fff" />
-          <stop offset={`${(32 / 35) * 100}%`} stopColor="#fff" />
+          <stop offset={`${(3.5 / 39) * 100}%`} stopColor="#fff" />
+          <stop offset={`${(33 / 39) * 100}%`} stopColor="#fff" />
+          <stop offset={`${(36 / 39) * 100}%`} stopColor="#000" />
           <stop offset="100%" stopColor="#000" />
         </linearGradient>
         <mask id="eg-sam-profile-mask" maskUnits="userSpaceOnUse" x="-20" y="-6" width="40" height="42">
@@ -954,7 +1001,7 @@ export default function SamAvatar({ mode = 'idle', schoolName = '', shirtColor =
             {/* mouth */}
             <path ref={mouthLine} d="M181 251 Q200 259 219 251" fill="none" stroke={LIP} strokeWidth="4.6" strokeLinecap="round" />
             <path ref={mouthFill} d="M184 252 Q200 247 216 252 Q214 268 200 272 Q186 268 184 252 Z" fill="#74202f" stroke={LIP} strokeWidth="3.6" strokeLinejoin="round" style={{ opacity: 0 }} />
-            <g clipPath="url(#eg-sam-mouth-clip)">
+            <g ref={mouthInterior} clipPath="url(#eg-sam-mouth-clip)" style={{ opacity: 0 }}>
               <ellipse ref={tongue} cx="200" cy="266" rx="11" ry="4" fill="#f0808f" />
               <rect ref={teeth} x="184" y="249" width="32" height="5" rx="2" fill="#fff" />
             </g>

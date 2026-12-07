@@ -191,6 +191,21 @@ Sam shows two small bubbles leading to a cloud while thinking. Home Sam loads
 the homework safeguards during class-material retrieval and still checks the
 reply before displaying it.
 
+Home and AI Tutor share the thinking pose: the palm faces inward and slim,
+folded knuckles rest under the chin. Other gestures use their existing poses.
+All poses share individually tapered fingers, slimmer palms/thumbs, and softer
+joint outlines, with blended wrist and knuckle edges in both hand views.
+The side-view palm follows the outer finger joints and blends along their first
+bones, rather than ending in a separate flat knuckle plate.
+Speech reactions use eased head/brow movement, quieter hand accents, and a
+one-time greeting wave. Teeth/tongue are visible only with an open mouth.
+Speech gestures start only after audible speech, at most once per phrase and
+five seconds apart. Neutral explanatory poses replace random pointing/large
+poses; hands rest after each gesture rather than switching mid-sentence.
+Silence cannot trigger a new gesture, and speech ending immediately starts a
+smooth return to rest. Listening/thinking and explicit celebration retain their
+poses; voice callbacks, playback, and chat behavior are unchanged.
+
 Home-page Sam has a top-right **Speed** selector with 1x and 2x
 playback. It applies immediately to generated audio and is retained while the
 Home component remains mounted. Browser speech fallback applies a changed

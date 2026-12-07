@@ -410,6 +410,19 @@ terms, rather than forcing every word into the regional language.
 
 Sam's thinking animation ends in a cloud and stays inside the cropped avatar
 used by both Home Sam and the unit tutor.
+Both use the same palm-inward thinking pose, with slim, folded knuckles under
+the chin. All poses share individually tapered fingers, slimmer palms/thumbs,
+and softer joint outlines, with blended wrist and knuckle edges.
+The side-view palm follows the outer finger joints and blends into their first
+bones instead of ending in a separate flat knuckle plate.
+Speech uses eased head/brow movement, gentler hand accents, and a one-time
+greeting wave. Teeth/tongue disappear when the mouth closes. Speech gestures
+start only after audible speech, at most once per phrase and five seconds
+apart. Neutral explanatory poses replace random pointing/large poses; hands
+rest after each gesture instead of switching mid-sentence. Silence cannot
+trigger a new gesture, and speech ending immediately starts a smooth return
+to rest. Listening/thinking and explicit celebration retain their poses;
+audio and chat flows are unchanged.
 
 The top-right Home Sam speed menu offers 1x and 2x. It updates current
 and subsequent playback without regenerating the voice, and is retained when

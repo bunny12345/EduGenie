@@ -90,16 +90,15 @@ const _poses = <String, _Pose>{
   'wave': _Pose(_ArmPose(-38, -124, w: -6, p: -0.9, hand: 'open'), _rest),
   // hand resting on the chest while listening
   'listen': _Pose(_ArmPose(-10, 112, f: 0.5, w: -6, p: 0.15, hand: 'openSoft'), _rest),
-  // loose fist under the chin, other arm across the waist
-  'think': _Pose(_ArmPose(26, 140, f: 0.85, w: -20, p: 0.12, hand: 'curled'), _ArmPose(8, 78, f: 0.5, w: 6, p: 0.3)),
+  // Knuckles rest under the chin, palm inward; the other hand supports the elbow.
+  'think': _Pose(_ArmPose(36, 134, f: 1.15, w: 18, p: 0.75, hand: 'curled'), _ArmPose(8, 78, f: 0.5, w: 6, p: 0.3)),
   'celebrate': _Pose(
     _ArmPose(-150, -10, p: -0.9, hand: 'open'),
     _ArmPose(-150, -10, p: -0.9, hand: 'open'),
   ),
 };
-// Big gestures for energetic speech, smaller close-to-the-body ones for calm speech.
-const _bigGestures = ['offerR', 'offerL', 'explainR', 'explainL', 'openBoth', 'frontBoth', 'pointUpR', 'pointUpL'];
-const _smallGestures = ['frontBoth', 'offerR', 'offerL', 'explainR', 'explainL'];
+// Audio alone cannot justify pointing or other meaning-specific gestures.
+const _speechGestures = ['frontBoth', 'offerR', 'offerL'];
 
 class _Finger {
   final double x, len, w0, w1;
@@ -107,10 +106,19 @@ class _Finger {
 }
 
 const _fingers = [
-  _Finger(-10.2, 24, 7.8, 6.2),
-  _Finger(-3.4, 28, 8, 6.2),
-  _Finger(3.4, 25.5, 7.8, 6),
-  _Finger(10.2, 19.5, 7, 5.3),
+  _Finger(-8.7, 24, 6, 4.2),
+  _Finger(-2.9, 28, 6.4, 4.4),
+  _Finger(2.9, 25.5, 5.8, 4),
+  _Finger(8.7, 19.5, 5, 3.4),
+];
+
+typedef _ProfileFinger = ({int finger, double x, double y, double w0, double w1, List<double> segs, bool dark});
+
+const _profileFingers = <_ProfileFinger>[
+  (finger: 3, x: 2.4, y: 26, w0: 4.8, w1: 3.2, segs: [8.8, 5.9, 4.8], dark: true),
+  (finger: 2, x: 1.6, y: 26.5, w0: 5.6, w1: 3.8, segs: [11.5, 7.7, 6.3], dark: true),
+  (finger: 1, x: 0.5, y: 27, w0: 6, w1: 4.2, segs: [12.6, 8.4, 7], dark: true),
+  (finger: 0, x: -2, y: 26, w0: 6, w1: 4, segs: [10.8, 7.2, 6], dark: false),
 ];
 
 double _clamp(double v, double a, double b) => math.min(b, math.max(a, v));
@@ -271,8 +279,12 @@ class _SamRig extends ChangeNotifier {
   final _Arm lArm = _Arm();
   String gesture = 'rest';
   double gestureUntil = 0;
-  double lastSpokeAt = -99;
   bool wasSpeaking = false;
+  bool hasSpoken = false;
+  bool greetOnSpeech = false;
+  double voicedFor = 0;
+  bool phraseGestured = false;
+  double nextGestureAt = 0;
   double nextBlink = 1.5;
   double blinkAt = -1;
   double level = 0;
@@ -304,14 +316,8 @@ class _SamRig extends ChangeNotifier {
   double _randRange(double a, double b) => a + _rand.nextDouble() * (b - a);
 
   String _pickGesture() {
-    // People rest their hands between phrases a fair amount; constant gesturing looks fake.
-    if (gesture != 'rest' && _rand.nextDouble() < (energy > 0.28 ? 0.15 : 0.3)) return 'rest';
-    final pool = energy > 0.28 ? _bigGestures : _smallGestures;
-    var next = gesture;
-    while (next == gesture) {
-      next = pool[_rand.nextInt(pool.length)];
-    }
-    return next;
+    final pool = _speechGestures.where((name) => name != gesture).toList();
+    return pool[_rand.nextInt(pool.length)];
   }
 
   void _setGesture(String name) {
@@ -319,8 +325,8 @@ class _SamRig extends ChangeNotifier {
     final pose = _poses[name] ?? _poses['rest']!;
     final scripted = name == 'wave' || name == 'celebrate' || name == 'think' || name == 'listen' || name == 'rest';
     // Bigger, more extended gestures when the voice is energetic; every repeat slightly different.
-    final amount = scripted ? 1.0 : _clamp(0.72 + energy * 0.7 + _randRange(-0.08, 0.08), 0.7, 1.05);
-    final jitter = scripted ? 0.3 : 1.0;
+    final amount = scripted ? 1.0 : _clamp(0.72 + energy * 0.45 + _randRange(-0.04, 0.04), 0.7, 0.95);
+    final jitter = scripted ? 0.3 : 0.5;
     rArm.aim(pose.r, amount, jitter, _last, _randRange);
     lArm.aim(pose.l, amount, jitter, _last, _randRange);
   }
@@ -333,7 +339,7 @@ class _SamRig extends ChangeNotifier {
     final since = t - a.aimedAt;
     var eTarget = (since < 0.07 ? a.prevTe : a.te) + _noise(t * 0.9, seed + 5) * 3 * drift;
     var wTarget = (since < 0.13 ? a.prevTw : a.tw) + _noise(t * 1.3, seed + 9) * 3 * drift;
-    if (gesture == 'wave' && identical(a, rArm)) {
+    if (gesture == 'wave' && identical(a, rArm) && live) {
       eTarget += math.sin(t * math.pi * 2 * 1.9) * 8;
       wTarget += math.sin(t * math.pi * 2 * 1.9 - 0.9) * 16;
     } else if (gesture == 'celebrate') {
@@ -358,7 +364,7 @@ class _SamRig extends ChangeNotifier {
     final tendon = _clamp(-a.w.x * 0.003, -0.08, 0.08);
     for (var i = 0; i < 4; i++) {
       final wobble = live && a.active ? _noise(t * 1.8, seed + i * 1.3) * 0.07 : 0.0;
-      final target = _clamp(want.c[i] + wobble + tendon - (a.active ? beat * 0.12 : 0), 0, 1);
+      final target = _clamp(want.c[i] + wobble + tendon - (live && a.active ? beat * 0.08 : 0), 0, 1);
       final r = _fingerSpring(h.c[i], h.cv[i], target, dt, 2.6 - i * 0.3);
       h.c[i] = r.$1;
       h.cv[i] = r.$2;
@@ -366,7 +372,7 @@ class _SamRig extends ChangeNotifier {
     final th = _fingerSpring(h.th, h.thv, want.th, dt, 2.3);
     h.th = th.$1;
     h.thv = th.$2;
-    final sp = _fingerSpring(h.sp, h.spv, want.sp + (a.active ? beat * 0.25 : 0), dt, 2.4);
+    final sp = _fingerSpring(h.sp, h.spv, want.sp + (live && a.active ? beat * 0.15 : 0), dt, 2.4);
     h.sp = sp.$1;
     h.spv = sp.$2;
   }
@@ -376,9 +382,8 @@ class _SamRig extends ChangeNotifier {
     _last = t;
     if (dt <= 0) return;
 
-    final sinceSpoke = t - lastSpokeAt;
-    if (mode == SamMode.speaking) lastSpokeAt = t;
-    final speaking = mode == SamMode.speaking || (t - lastSpokeAt) < 0.6;
+    final speaking = mode == SamMode.speaking;
+    if (speaking && !wasSpeaking) greetOnSpeech = !hasSpoken && gesture == 'rest';
 
     // voice → mouth level, brightness, beats
     var raw = 0.0;
@@ -406,10 +411,17 @@ class _SamRig extends ChangeNotifier {
     final quiet = t - quietSince;
     final holding = mode == SamMode.speaking && quiet > 0.28; // comma-length pause
     final pausing = mode == SamMode.speaking && quiet > 0.9; // sentence break: hands come down
+    final live = speaking && !holding && level > 0.04;
+    if (!speaking || holding) {
+      voicedFor = 0;
+      phraseGestured = false;
+    } else if (live) {
+      voicedFor += dt;
+    }
     if (mode == SamMode.speaking && !holding) energy += (level - energy) * math.min(1, dt * 0.8);
 
     var beatNow = false;
-    if (speaking && !holding && level > baseline * 1.5 + 0.09 && t - lastBeatAt > 0.3) {
+    if (live && level > baseline * 1.5 + 0.09 && t - lastBeatAt > 0.65) {
       beat = 1;
       beatNow = true;
       lastBeatAt = t;
@@ -417,28 +429,27 @@ class _SamRig extends ChangeNotifier {
     final beatAmp = _clamp(level - baseline, 0.15, 1);
     beat *= math.exp(-dt * 7);
 
-    // choose a gesture: a new one at phrase boundaries, sized to the voice's energy
+    // One restrained gesture at an audible phrase start, with rest between gestures.
     String want;
     if (celebrate) {
       want = 'celebrate';
-    } else if (speaking && !pausing) {
-      want = gesture;
-      if (!wasSpeaking) {
-        want = sinceSpoke > 8 ? 'wave' : _pickGesture();
-        gestureUntil = t + (want == 'wave' ? 2.0 : _randRange(1.6, 3.2));
-      } else if (t > gestureUntil && (holding || t > gestureUntil + 1.5)) {
-        want = _pickGesture();
-        gestureUntil = t + _randRange(1.6, 3.4);
-      } else if (gesture == 'listen' || gesture == 'think') {
-        want = _pickGesture();
+    } else if (speaking) {
+      want = gesture == 'listen' || gesture == 'think' || gesture == 'celebrate' ? 'rest' : gesture;
+      if (pausing || t > gestureUntil) want = 'rest';
+      if (live && voicedFor >= 0.18 && !phraseGestured) {
+        phraseGestured = true;
+        if (t >= nextGestureAt) {
+          want = greetOnSpeech && !hasSpoken ? 'wave' : _pickGesture();
+          gestureUntil = t + (want == 'wave' ? 2 : _randRange(2.4, 3.2));
+          nextGestureAt = t + 5;
+        }
+        hasSpoken = true;
       }
-    } else if (pausing) {
-      want = 'rest';
     } else {
       want = mode == SamMode.listening ? 'listen' : (mode == SamMode.thinking ? 'think' : 'rest');
     }
-    if (want != gesture || (!wasSpeaking && speaking && !pausing)) _setGesture(want);
-    wasSpeaking = speaking && !pausing;
+    if (want != gesture) _setGesture(want);
+    wasSpeaking = speaking;
 
     // Stressed syllables: a short, smooth downward stroke of the gesturing
     // hand(s), led by the forearm with the hand flicking just after.
@@ -447,11 +458,10 @@ class _SamRig extends ChangeNotifier {
     final pulse = bx < 0 || bx > 8 ? 0.0 : bx * math.exp(1 - bx);
     for (final a in [rArm, lArm]) {
       final total = a.s.x + a.e.x;
-      final want = (!a.active || total.abs() < 25 || gesture == 'wave') ? 0.0 : -total.sign * (6 + 9 * lastBeatAmp) * pulse;
+      final want = (!live || !a.active || total.abs() < 25 || gesture == 'wave') ? 0.0 : -total.sign * (2 + 3 * lastBeatAmp) * pulse;
       a.kick += (want - a.kick) * math.min(1, dt * 30);
     }
 
-    final live = speaking && !pausing;
     _stepArm(rArm, t, dt, 0.0, live);
     _stepArm(lArm, t, dt, 3.7, live);
     rUpDeg = rArm.s.x + rArm.kick * 0.15;
@@ -501,20 +511,23 @@ class _SamRig extends ChangeNotifier {
     final gk = math.min(1.0, dt * 16);
     lookX += (gx - lookX) * gk;
     lookY += (gy - lookY) * gk;
-    final browLift = mode == SamMode.thinking ? 6.0 : (speaking ? level * 4 + beat * 3.5 : (mode == SamMode.listening ? 3.0 : 0.0));
-    browLiftL = browLift;
-    browLiftR = browLift + (mode == SamMode.thinking ? 4 : 0);
+    final faceEase = 1 - math.exp(-dt * 10);
+    final browLift = mode == SamMode.thinking ? 6.0 : (speaking ? level * 3 + beat * 1.8 : (mode == SamMode.listening ? 3.0 : 0.0));
+    browLiftL += (browLift - browLiftL) * faceEase;
+    browLiftR += (browLift + (mode == SamMode.thinking ? 4 : 0) - browLiftR) * faceEase;
 
     // head & body: lean toward the gesturing hand, nod on beats, breathe
     final rOut = rArm.active ? 1.4 : 0.0;
     final lOut = lArm.active ? 1.4 : 0.0;
     lean += ((rOut - lOut) - lean) * math.min(1, dt * 2.5);
-    headTilt = mode == SamMode.listening
-        ? 5
+    final tilt = mode == SamMode.listening
+        ? 5.0
         : mode == SamMode.thinking
-            ? -6
-            : _noise(t * 0.8, 11) * 1.4 + (speaking && !holding ? _noise(t * 1.9, 17) * 1.6 + beat * 2.5 : 0) + (speaking ? lean : 0);
-    headBob = speaking ? -level * 2.5 + beat * 2.2 : 0;
+            ? -6.0
+            : _noise(t * 0.8, 11) * 1.4 + (speaking && !holding ? _noise(t * 1.9, 17) * 1.6 + beat * 1.2 : 0) + (speaking ? lean : 0);
+    final bob = speaking ? -baseline * 1.5 + beat * 1.6 : 0.0;
+    headTilt += (tilt - headTilt) * faceEase;
+    headBob += (bob - headBob) * faceEase;
     bodyBob = math.sin(t * 1.6) * 1.6;
     bodyShiftX = speaking ? _noise(t * 0.9, 23) * 2 + lean : 0;
 
@@ -957,14 +970,14 @@ class _SamPainter extends CustomPainter {
 
   /// Side-on hand (right-arm frame: palm faces -x toward the body, thumb toward
   /// the viewer). Fingers stay together and curl as one, like a relaxed hand.
-  /// Palm fill whose top fades into the wrist and whose knuckle edge fades
-  /// into the finger roots, so the hand reads as one piece of skin.
-  void _blendedPalm(Canvas canvas, Path path, Shader shader, double top, double knuckles) {
+  /// Palm and surface details fade into the wrist and finger roots together.
+  void _blendedPalm(Canvas canvas, Path path, Shader shader, double top, double knuckles, {VoidCallback? details}) {
     final b = path.getBounds().inflate(2);
     canvas.saveLayer(b, Paint());
     canvas.drawPath(path, Paint()
       ..isAntiAlias = true
       ..shader = shader);
+    details?.call();
     final span = b.bottom - top;
     canvas.drawRect(
       b,
@@ -995,27 +1008,44 @@ class _SamPainter extends CustomPainter {
   void _profileHand(Canvas canvas, _HandState h) {
     // Middle/ring/pinky peek out behind the index finger; every finger bends
     // at all three knuckles, so a curl rolls through the finger like a real one.
-    _withTransform(canvas, tx: 3, ty: 27.5, () => _profileFinger(canvas, (h.c[1] + h.c[2] + h.c[3]) / 3, 12, 9, const [12, 8.5, 7.2], dark: true));
-    _withTransform(canvas, tx: -2, ty: 26, () => _profileFinger(canvas, h.c[0], 12.6, 8.4, const [11.5, 8, 6.8]));
+    for (final spec in _profileFingers) {
+      _withTransform(canvas, tx: spec.x, ty: spec.y,
+          () => _profileFinger(canvas, h.c[spec.finger], spec.w0, spec.w1, spec.segs, dark: spec.dark));
+    }
     // Thumb, painted under the palm block so its root is hidden inside the
     // hand and it emerges from the palm's edge with no gap.
-    final tl = 20 * (1 - 0.25 * h.th);
+    final tl = 18 * (1 - 0.25 * h.th);
     _withTransform(canvas, tx: -5, ty: 9, rotateDeg: 14 + 26 * h.th, () {
-      _limbStroke(canvas, _capsule(10.5, 8, tl), 10.5, tl);
-      _ellipse(canvas, 0, tl - 4.6, 2, 2.6, _fill(const Color(0xFFEBB4A0), 0.75));
+      _limbStroke(canvas, _capsule(8, 5.6, tl), 8, tl);
+      _ellipse(canvas, 0, tl - 4, 1.3, 2, _fill(const Color(0xFFEBB4A0), 0.55));
     });
-    // back of the hand / palm block
+    // Continue into the outer fingers' first bones, not a separate knuckle plate.
+    ({Offset root, Offset end, Offset control}) join(_ProfileFinger spec, double edge) {
+      final angle = (2 + 32 * h.c[spec.finger]) * math.pi / 180;
+      Offset project(double fraction) {
+        final y = spec.segs[0] * fraction;
+        final x = edge * _lerp(spec.w0, spec.w1, 0.45 * fraction) / 2;
+        return Offset(spec.x + x * math.cos(angle) - y * math.sin(angle), spec.y + x * math.sin(angle) + y * math.cos(angle));
+      }
+      final root = project(0), end = project(0.95);
+      return (root: root, end: end, control: root - (end - root) * 0.55);
+    }
+    final l = join(_profileFingers.last, -1), r = join(_profileFingers.first, 1);
+    final left = Path()..moveTo(-5.2, -4)..cubicTo(-8.8, 6, l.control.dx, l.control.dy, l.root.dx, l.root.dy)..lineTo(l.end.dx, l.end.dy);
+    final right = Path()..moveTo(5.2, -4)..cubicTo(8.8, 6, r.control.dx, r.control.dy, r.root.dx, r.root.dy)..lineTo(r.end.dx, r.end.dy);
+    final palm = Path.from(left)..lineTo(r.end.dx, r.end.dy)..lineTo(r.root.dx, r.root.dy)..cubicTo(r.control.dx, r.control.dy, 8.8, 6, 5.2, -4)..close();
     _blendedPalm(
       canvas,
-      _svg('M-5.2 -4 C-8.8 6 -9.6 18 -8.3 29.5 Q0.6 31.5 9.3 29.5 C10.6 18 8.8 6 5.2 -4 Z'),
-      const LinearGradient(colors: _limbColors, stops: _limbStops).createShader(const Rect.fromLTWH(-10, 0, 20, 1)),
+      palm,
+      const LinearGradient(colors: _limbColors, stops: _limbStops).createShader(const Rect.fromLTWH(-8, 0, 16, 1)),
       -4,
-      28,
+      29,
+      details: () {
+        final edge = _fadedEdge(-4, opacity: 0.8);
+        canvas.drawPath(right, edge);
+        canvas.drawPath(left, edge);
+      },
     );
-    final edge = _fadedEdge(-4, opacity: 0.8);
-    canvas.drawPath(_svg('M5.2 -4 C8.8 6 10.6 18 9.3 29.5'), edge);
-    canvas.drawPath(_svg('M-5.2 -4 C-8.8 6 -9.6 18 -8.3 29.5'), edge);
-    canvas.drawPath(_svg('M3 6 Q6 17 5 25'), _stroke(_skinShade, 2.2, cap: StrokeCap.round, opacity: 0.18));
   }
 
   /// Paints a finger's bones as one piece: every bone's outline first, then
@@ -1024,9 +1054,9 @@ class _SamPainter extends CustomPainter {
   static const _palmFingerColors = [_skinDeep, _skinShade, _palm, _skinLight, _skinShade];
 
   void _fingerBones(Canvas canvas, List<(Matrix4, Path, double, double)> bones, {bool dark = false, bool palmSide = false}) {
-    final edge = _stroke(_handEdge, 2.2, join: StrokeJoin.round, cap: StrokeCap.round);
+    final edge = _stroke(_handEdge, 1.1, join: StrokeJoin.round, cap: StrokeCap.round);
     // The finger root is tucked under the palm: its outline fades in as the finger emerges.
-    final rootEdge = _stroke(_handEdge, 2.2, join: StrokeJoin.round, cap: StrokeCap.round)
+    final rootEdge = _stroke(_handEdge, 1.1, join: StrokeJoin.round, cap: StrokeCap.round)
       ..shader = LinearGradient(
         begin: Alignment.topCenter,
         end: Alignment.bottomCenter,
@@ -1046,7 +1076,7 @@ class _SamPainter extends CustomPainter {
         ..shader = LinearGradient(colors: dark ? _limbDarkColors : _palmFingerColors, stops: _limbStops).createShader(Rect.fromLTWH(-b.$3 / 2, 0, b.$3, math.max(b.$4, 1)))) : _limb(b.$3, b.$4));
       canvas.restore();
     }
-    final crease = _stroke(_handEdge, 0.8, cap: StrokeCap.round, opacity: 0.35);
+    final crease = _stroke(_handEdge, 0.55, cap: StrokeCap.round, opacity: 0.24);
     for (var i = 1; i < bones.length; i++) {
       final b = bones[i];
       final r = b.$3 / 2 - 1.2;
@@ -1071,7 +1101,7 @@ class _SamPainter extends CustomPainter {
     if (!dark) {
       canvas.save();
       canvas.transform(m.storage);
-      _ellipse(canvas, widths[3] / 2 - 1.7, segs[2] - 4, 1.5, 2.6, _fill(const Color(0xFFEBB4A0), 0.75));
+      _ellipse(canvas, widths[3] / 2 - 1.2, segs[2] - 3, 1, 2, _fill(const Color(0xFFEBB4A0), 0.55));
       canvas.restore();
     }
   }
@@ -1100,7 +1130,7 @@ class _SamPainter extends CustomPainter {
       if (i == 2) nailCo = co;
     }
     _fingerBones(canvas, bones, palmSide: palmSide);
-    if (!palmSide && nailCo > 0.35) _ellipse(canvas, 0, y - 5 * nailCo, 2.2, 3 * nailCo, _fill(const Color(0xFFEBB4A0), 0.8));
+    if (!palmSide && nailCo > 0.35) _ellipse(canvas, 0, y - 5 * nailCo, 1.3, 2.5 * nailCo, _fill(const Color(0xFFEBB4A0), 0.65));
   }
 
   void _frontHand(Canvas canvas, _HandState h, bool palmSide) {
@@ -1114,14 +1144,14 @@ class _SamPainter extends CustomPainter {
     }
     // The thumb sits beside the index finger (x < 0), like a real hand.
     final tl = 19 * (1 - 0.5 * h.th);
-    _withTransform(canvas, tx: -9.5, ty: 10, rotateDeg: 22 + 42 * (1 - h.th), () {
-      _limbStroke(canvas, _capsule(10, 7.6, tl + 3), 10, tl + 3);
+    _withTransform(canvas, tx: -8, ty: 10, rotateDeg: 22 + 42 * (1 - h.th), () {
+      _limbStroke(canvas, _capsule(8, 5.6, tl + 3), 8, tl + 3);
     });
     // Palms are lighter than the back of the hand; both are shaded as a rounded form.
-    const box = Rect.fromLTWH(-14, -4, 28, 34);
+    const box = Rect.fromLTWH(-12, -4, 24, 34);
     _blendedPalm(
       canvas,
-      _svg('M-5 -4 C-8.5 1 -13.5 11 -13.8 20 C-14 24.5 -13.4 27 -12.4 28.5 Q0 31.5 12.4 28.5 C13.4 27 14 24.5 13.8 20 C13.5 11 8.5 1 5 -4 Z'),
+      _svg('M-5 -4 C-8.5 1 -11.5 11 -11.8 20 C-12 24.5 -11.4 27 -10.6 28.5 Q0 31 10.6 28.5 C11.4 27 12 24.5 11.8 20 C11.5 11 8.5 1 5 -4 Z'),
       (palmSide
               ? const RadialGradient(center: Alignment(0, 0.1), radius: 0.75, colors: [_palm, _skinLight, _skinShade], stops: [0, 0.72, 1])
               : const RadialGradient(center: Alignment(-0.2, -0.3), radius: 0.8, colors: [_skinLight, _skin, _skinShade], stops: [0, 0.6, 1]))
@@ -1130,21 +1160,21 @@ class _SamPainter extends CustomPainter {
       27,
     );
     final edge = _fadedEdge(-4);
-    canvas.drawPath(_svg('M-5 -4 C-8.5 1 -13.5 11 -13.8 20 L-13.9 25'), edge);
-    canvas.drawPath(_svg('M5 -4 C8.5 1 13.5 11 13.8 20 L13.9 25'), edge);
+    canvas.drawPath(_svg('M-5 -4 C-8.5 1 -11.5 11 -11.8 20 L-11.9 25'), edge);
+    canvas.drawPath(_svg('M5 -4 C8.5 1 11.5 11 11.8 20 L11.9 25'), edge);
     if (palmSide) {
       // soft, shallow creases (real palm lines are subtle)
-      canvas.drawPath(_svg('M-10 10 Q-2 15 9 8'), _stroke(_handEdge, 0.9, cap: StrokeCap.round, opacity: 0.4));
-      canvas.drawPath(_svg('M-11 17.5 Q-1 21 11 15.5'), _stroke(_handEdge, 0.8, cap: StrokeCap.round, opacity: 0.32));
-      canvas.drawPath(_svg('M5 3 Q-2 13 1.5 24'), _stroke(_handEdge, 0.8, cap: StrokeCap.round, opacity: 0.28));
+      canvas.drawPath(_svg('M-8.5 10 Q-1.7 15 7.7 8'), _stroke(_handEdge, 0.9, cap: StrokeCap.round, opacity: 0.4));
+      canvas.drawPath(_svg('M-9.4 17.5 Q-0.9 21 9.4 15.5'), _stroke(_handEdge, 0.8, cap: StrokeCap.round, opacity: 0.32));
+      canvas.drawPath(_svg('M4.3 3 Q-1.7 13 1.3 24'), _stroke(_handEdge, 0.8, cap: StrokeCap.round, opacity: 0.28));
     } else {
       // tendons and knuckles on the back of the hand
       final tendon = _stroke(_skinShade, 1.5, cap: StrokeCap.round, opacity: 0.16);
-      canvas.drawPath(_svg('M-6 4 L-9.5 22'), tendon);
-      canvas.drawPath(_svg('M-1 3 L-3 23'), tendon);
-      canvas.drawPath(_svg('M4.5 4 L3.5 23'), tendon);
+      canvas.drawPath(_svg('M-5.1 4 L-8.1 22'), tendon);
+      canvas.drawPath(_svg('M-0.9 3 L-2.6 23'), tendon);
+      canvas.drawPath(_svg('M3.8 4 L3 23'), tendon);
       final knuckle = _stroke(_skinShade, 1, cap: StrokeCap.round, opacity: 0.35);
-      for (final k in const ['M-13.4 25.5 Q-10.2 23 -7 25.5', 'M-6.6 25.5 Q-3.4 23 -0.2 25.5', 'M0.2 25.5 Q3.4 23 6.6 25.5', 'M7 25.5 Q10.2 23 13.4 25.5']) {
+      for (final k in const ['M-11.6 25.5 Q-8.7 23 -5.8 25.5', 'M-5.8 25.5 Q-2.9 23 0 25.5', 'M0 25.5 Q2.9 23 5.8 25.5', 'M5.8 25.5 Q8.7 23 11.6 25.5']) {
         canvas.drawPath(_svg(k), knuckle);
       }
     }
@@ -1307,10 +1337,10 @@ class _SamPainter extends CustomPainter {
           ..quadraticBezierTo(mx, my + smile, mx + 19, my - 1),
         _stroke(_lip, 4.6, cap: StrokeCap.round),
       );
-    } else {
-      canvas.drawPath(shape, _fill(const Color(0xFF74202F)));
-      canvas.drawPath(shape, _stroke(_lip, 3.6, join: StrokeJoin.round));
+      return;
     }
+    canvas.drawPath(shape, _fill(const Color(0xFF74202F)));
+    canvas.drawPath(shape, _stroke(_lip, 3.6, join: StrokeJoin.round));
 
     canvas.save();
     canvas.clipPath(shape);
