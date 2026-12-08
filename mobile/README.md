@@ -685,18 +685,90 @@ by `flutter doctor -v`; the operator must review/accept Android licenses.
 
 ### Apple signing
 
-Install full supported Xcode and required CocoaPods tooling, then open
-`ios/Runner.xcworkspace`. Select the Apple developer team for Runner, register the
-Bundle ID, and configure signing in Xcode. No team ID or certificates are
-invented/committed here. Then:
+The iOS project uses Swift Package Manager for its current native plugins,
+including Firebase. Open `ios/Runner.xcworkspace` in full supported Xcode and let
+package resolution finish. CocoaPods is needed only if a plugin requires the
+legacy integration; a generic CocoaPods warning from `flutter doctor` does not
+by itself mean this Swift Package Manager build cannot compile.
+
+First validate compilation without Apple signing or uploading:
+
+```bash
+flutter build ios --release --no-codesign --no-pub --dart-define=API_BASE_URL=https://academix.now
+```
+
+This produces an **unsigned** device app, not an installable TestFlight release.
+For local startup testing, select a concrete simulator from `flutter devices`
+and run `flutter run -d <device-id> --dart-define=API_BASE_URL=https://academix.now`.
+Simulator startup does not replace real-iPhone testing of microphone/camera
+permissions, secure session restoration, notifications, attachments or Sam audio.
+Keep enough free disk space for simulator data and Xcode's generated build cache.
+
+Before archiving, confirm Runner's intended minimum iOS version, Apple developer
+team, registered Bundle ID and distribution provisioning. An existing team
+setting or development certificate does not establish App Store distribution
+readiness. Do not invent signing identities or commit private signing material.
+Automatic archive signing may request an iOS App Development provisioning
+profile. If Xcode reports that the team has no registered devices, connect and
+register an authorized test iPhone/iPad through Xcode, or configure an App Store
+distribution signing profile explicitly. TestFlight itself does not require
+registering testers' device IDs. Do not revoke existing certificates to resolve
+a missing profile.
+
+Once signing is configured:
 
 ```bash
 flutter build ipa --release --dart-define=API_BASE_URL=https://academix.now
 ```
 
+For a manual distribution archive, set `APPLE_TEAM_ID` to the paid developer
+team and `APP_STORE_PROFILE` to the installed App Store profile's name. Configure
+Flutter first, then scope the provisioning profile to application bundles:
+
+```bash
+flutter build ios --release --config-only --no-codesign --no-pub \
+  --build-name=1.0.0 --build-number=1 \
+  --dart-define=API_BASE_URL=https://academix.now
+xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner \
+  -configuration Release -destination 'generic/platform=iOS' \
+  -archivePath build/ios/archive/Runner.xcarchive archive \
+  CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+  'CODE_SIGN_IDENTITY=Apple Distribution' \
+  'PROVISIONING_PROFILE_SPECIFIER=$(ACADEMIX_PROFILE_$(WRAPPER_EXTENSION))' \
+  "ACADEMIX_PROFILE_app=$APP_STORE_PROFILE"
+```
+
+Choose unused version/build numbers before each upload. Do not pass an
+unconditional `PROVISIONING_PROFILE_SPECIFIER` to the workspace: Swift Package
+Manager resource bundles cannot use an app provisioning profile. Export the
+archive with Xcode Organizer or `xcodebuild -exportArchive`, using
+`method=app-store-connect`, `destination=export` and the matching manual signing
+profile. Local export does not upload the build or make it installable directly
+on a test device. A valid certificate/private-key pair must be present in the
+login keychain, and any macOS signing-access prompt must be approved locally.
+
 Upload the signed archive through Xcode Organizer/Transporter to App Store
 Connect and start **TestFlight** testing. Native iOS compilation/signing cannot
 be verified with Command Line Tools alone.
+
+For push notifications, retain the canonical `Runner/GoogleService-Info.plist`
+for `now.academix.app`, enable the registered app's push capability and configure
+its APNs authentication key in Firebase. Do not infer APNs delivery from a
+successful build or from Android FCM delivery. Verify foreground/background
+delivery and notification taps on a real iPhone.
+
+Home Sam and AI Tutor share the Flutter UI and animation on both platforms.
+Android's localhost MP3 streaming relay is intentionally Android-only; iOS uses
+the existing whole-clip playback path. Verify iPhone playback and Stop before
+claiming the same streaming latency as Android.
+
+In App Store Connect, verify the app record and unused version/build number,
+agreements, export compliance, App Privacy, age rating, privacy/support URLs and
+reviewer access before submitting. Review the bundled SDK privacy manifests in
+the archive; their presence does not complete the app's privacy disclosures.
+Account-deletion and school-record retention decisions below still require
+owner approval. External TestFlight testing may require Apple's beta review;
+neither an unsigned build nor a local archive establishes approval.
 
 ### Branding, permissions and verification
 
