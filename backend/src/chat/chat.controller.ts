@@ -82,7 +82,7 @@ export class ChatController {
   async stream(@Req() req: any, @Body() payload: ChatPayload, @Res() response: Response) {
     const actorId = requireChatIdentity(req, payload.studentId, payload.conversationId);
     if (payload.prepareVoice === true && req.user?.role === 'student') {
-      return this.streamWithVoice(req, response, actorId, { enabled: true, speed: 1.15, singleShortReply: true },
+      return this.streamWithVoice(req, response, actorId, { enabled: true, speed: 1, singleShortReply: true },
         (hooks) => this.handleChat(req, payload, (text) => hooks.onDelta(text), hooks));
     }
     return this.streamResponse(response, (publish) => this.handleChat(req, payload,

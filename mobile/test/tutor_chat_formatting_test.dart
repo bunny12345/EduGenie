@@ -78,19 +78,13 @@ class _VoiceTutor extends TalkToSamNotifier {
   ({double level, double bright})? sampleVoice() => null;
 
   @override
-  Future<void> startRecording() async {
-    state = state.copyWith(recording: true);
-  }
-
-  @override
-  Future<void> stopRecordingForReview() async {
-    state = state.copyWith(recording: false, transcript: 'Explain plants');
-  }
-
-  @override
-  Future<void> sendTranscript() async {
-    sent = state.transcript;
-    state = state.copyWith(transcript: '');
+  Future<void> toggleRecording() async {
+    if (state.recording) {
+      sent = 'Explain plants';
+      state = state.copyWith(recording: false);
+    } else {
+      state = state.copyWith(recording: true);
+    }
   }
 }
 
@@ -355,7 +349,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('Sam lets a student review and edit a recording before sending', (
+  testWidgets('Sam has one mic for recording and sending without review controls', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(320, 680);
@@ -385,22 +379,17 @@ void main() {
     );
     await tester.pump();
     await tester.pump();
-    await tester.ensureVisible(find.text('Record'));
-    await tester.tap(find.text('Record'));
+    expect(find.text('Review your question'), findsNothing);
+    expect(find.text('Record'), findsNothing);
+    expect(find.text('Send'), findsNothing);
+    await tester.ensureVisible(find.byTooltip('Ask by voice'));
+    await tester.tap(find.byTooltip('Ask by voice'));
     await tester.pump();
-    await tester.tap(find.text('Finish'));
-    await tester.pump();
-    expect(find.text('Explain plants'), findsOneWidget);
-    await tester.enterText(
-      find.widgetWithText(TextField, 'Review your question'),
-      'Explain roots',
-    );
-    await tester.ensureVisible(find.text('Send'));
-    await tester.tap(find.text('Send'));
+    await tester.tap(find.byTooltip('Stop and send'));
     await tester.pump();
     expect(
       (container.read(talkToSamProvider.notifier) as _VoiceTutor).sent,
-      'Explain roots',
+      'Explain plants',
     );
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());

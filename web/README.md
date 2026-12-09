@@ -241,6 +241,12 @@ Run the Home tests above together with `src/chatStreaming.test.js`.
 
 ## Sam voice startup
 
+Unit Tutor's 0.6–1.8x speed control changes active playback immediately and is
+used for pending audio, later segments and message Play Voice. Unit clips and
+server-prepared openings are synthesized at 1x; the selected rate is applied
+only at playback, not twice. Browser speech fallback restarts the current segment
+at the selected rate. Home Sam keeps its existing separate controls.
+
 Unit Sam also synthesizes a short first segment, prefetching the remainder while
 it plays. Short replies need one TTS request; longer replies use at most two.
 Website Unit Sam now opts into server-side opening preparation during answer
@@ -393,9 +399,12 @@ The student tutor's Stop button cancels the current request immediately.
 Backend model cancellation depends on the server detecting the disconnect;
 network intermediaries can delay or hide it.
 
-In the full-screen unit tutor, Sam records only after Record is pressed.
-Finish transcribes the recording for editing; Send submits it, and Stop
-interrupts a pending reply or voice. Home Quick Sam is unchanged.
+Full-screen Unit Sam uses one mic like Home Sam: tap to record, then tap again
+to transcribe and send immediately, without a review field or separate Send.
+During transcription/reply/playback, the same control stops the pending work.
+Closing Sam or changing Unit prevents stale recordings from being sent. Explain
+Back voice still uses its existing evaluation flow; the main typed chat remains.
+Home Quick Sam is unchanged.
 
 The teacher dashboard makes one initial roster request; the same filter effect
 continues to refresh it when search or class selection changes.

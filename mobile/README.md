@@ -38,6 +38,12 @@ Run `flutter test --no-pub test/student_page_retention_test.dart`.
 
 ### Student Unit Tutor streaming
 
+The Unit Tutor speed slider controls Sam's shared 0.6–1.8x playback rate,
+including active voice, pending audio, queued segments and message Play Voice.
+Speech and server-prepared openings are synthesized at 1x so speed is applied
+only once, at playback. The waveform clock follows the selected rate. Home
+Quick Sam retains its separate speed controls.
+
 When entering AI Tutor without a preselected unit, the subject menu opens once
 the student's registered subjects are available. Choosing a subject opens its
 unit menu after that subject's list resolves, without automatically choosing a
@@ -211,9 +217,11 @@ The student unit tutor's Stop button cancels the current request and unlocks
 the input immediately. The backend also cancels model requests when it detects
 the disconnect; intermediaries can delay or hide that disconnect.
 
-In the unit tutor's full-screen Sam, students tap Record and then Finish.
-The transcription appears for review and editing before Send; recording does
-not start or stop automatically. Stop interrupts a pending reply or voice.
+Full-screen Unit Sam uses one mic like Home Sam: tap to record, then tap again
+to transcribe and send immediately, without review or a separate Send button.
+During transcription/reply/playback, the mic stops the pending work. Closing Sam
+or changing Unit prevents stale recordings from being sent. Explain Back voice
+retains its evaluation flow and the main typed chat remains available.
 Home Quick Sam keeps its existing voice flow.
 
 The student AI Tutor's attachment button offers Take Photo and Choose from
@@ -447,8 +455,9 @@ two, with sequential playback and caption progress across both. Stop cancels
 regional preparation and unused synthesis in both Sam experiences. Regional
 scripts still undergo complete meaning/hint-safety verification before any audio.
 English keeps its 2,200-character voice limit; overlong regional Unit scripts
-are rejected without truncation. Models, prompts, voices, speed controls and
-manual Record/Finish/review/Send remain unchanged. No extra chat-model calls are
+are rejected without truncation. Models, prompts, voices and speed controls
+are unchanged by this startup pipeline. Unit Sam now uses the two-tap mic flow
+described above. No extra chat-model calls are
 added, though a longer Unit reply can incur a small additional TTS request overhead.
 Deploy the backend voice changes before rebuilding the app. Controlled tests prove
 early playback and cancellation, not a production latency improvement; verify

@@ -1,5 +1,64 @@
 # AcademiX Backend Prototype
 
+## OpenAI model migration
+
+The backend defaults to `gpt-6-luna` for chat and `gpt-transcribe` for
+recorded voice input. `OPENAI_CHAT_MODEL` and `OPENAI_STT_MODEL` still override
+those defaults. Luna requests use `reasoning_effort: none` and
+`max_completion_tokens`; other configured chat models retain their existing
+request parameters. Before deploying, evaluate representative synthetic tutor,
+homework-safety, grading, image and transcription cases for quality, latency
+and cost. Check deployment overrides separately; changing defaults does not
+change an existing override or deploy the backend.
+
+Sam's audio output still defaults to `gpt-4o-mini-tts`, which OpenAI plans to
+shut down on January 6, 2027.
+
+### ElevenLabs voice
+
+Set `SAM_TTS_PROVIDER=elevenlabs` and `ELEVENLABS_API_KEY` to speak Sam's
+approved text with ElevenLabs (`eleven_v4_turbo`, voice "Jade - Upbeat and
+Natural" by default). `ELEVENLABS_VOICE_ID`, `ELEVENLABS_MODEL_ID` and
+`ELEVENLABS_BASE_URL` (for example a data-residency endpoint) are optional
+overrides. A voice chosen from the Voice Library may need to be added to the
+account's voices before the API can use it.
+
+ElevenLabs reads the supplied text rather than generating a reply, so no
+transcript check is applied. Square brackets are sent as parentheses because
+Eleven v4 treats bracketed text as delivery or sound cues, and emoji are
+removed. Speed is limited to ElevenLabs' 0.7–1.2 range. MP3 streams
+progressively; WAV requests use 24 kHz PCM wrapped as WAV. Sanskrit, Maithili,
+Manipuri and Santali are not listed for Eleven v4, so they keep using the
+OpenAI voice, as do requests that explicitly ask for a non-Sam OpenAI voice
+(such as the mobile teacher assistant's `ash`). Rate-limit and server errors are retried once; if ElevenLabs is
+still unavailable or misconfigured, that clip uses the OpenAI voice and the
+fallback is logged. Students' approved replies are sent to ElevenLabs for
+synthesis, so review the processor and privacy terms before enabling it.
+
+### Realtime voice experiment
+
+Setting `SAM_REALTIME_TTS_EXPERIMENT=true` selects `gpt-realtime-2.1-mini`
+for the OpenAI voice using the Realtime API; it does not use
+`OPENAI_TTS_MODEL`. The adapter buffers each
+response, requires the model transcript and a separate audio transcription to
+match the approved script, and withholds audio on mismatch or failure. These
+checks do not guarantee what is audible. Short clips containing names can be
+rejected when the transcription mishears the name, which shows students
+"Sam's voice is unavailable".
+
+The experiment returns compatible WAV or MP3, but playback starts only after
+the whole segment is generated and checked. MP3 encoding requires `ffmpeg` with
+`libmp3lame` (included in the backend Docker runtime; install separately for
+local evaluation). Realtime supports speeds from 0.25 to 1.5; other requested
+speeds fail explicitly. Voice generation and the separate transcription incur
+additional charges, including for discarded prefetched audio. Strict matching
+can also reject valid speech due to transcription, punctuation, numeric or
+regional-language differences. Evaluate synthetic English and regional-language
+samples, locked homework, interruptions, web/Android/iOS playback, lip-sync,
+latency and cost before considering a rollout. Keep the existing voice until a
+replacement passes that evaluation; setting `OPENAI_TTS_MODEL` to the Realtime
+model cannot work with the old speech endpoint.
+
 ## Opt-in latency diagnostics
 
 Set `PERFORMANCE_LOGGING=true` on the backend and restart it to enable one
@@ -33,6 +92,13 @@ Run `TS_NODE_TRANSPILE_ONLY=1 node --test -r ts-node/register src/shared/request
 
 ## Student Unit Tutor streaming
 
+Unit retrieval combines semantic similarity with bounded lexical matching for
+minor word typos, retaining the existing document coverage and selected-unit
+filters. Unit Sam interprets informal wording and short contextual replies before
+rejecting scope; ambiguous requests get a clarification rather than a guessed
+answer. This does not expand the source boundary or unlock homework. Home Sam's
+retrieval and prompts are unchanged.
+
 `POST /chat/stream` accepts the same authenticated payload as `POST /chat`,
 which keeps its existing JSON response for older clients and teacher flows.
 The streaming response is `application/x-ndjson`: each line is a JSON object
@@ -56,7 +122,8 @@ Voice still starts only after completion/approval; this is not audio streaming.
 Website Unit Sam additionally opts into `prepareVoice: true` for student voice
 requests. These requests receive an approved `reply` frame before the audio-bearing
 `done`, using the same approval-gated opening prefetch described below at the
-existing Unit speed (1.15). Only drafts longer than 160 plain characters prefetch
+normal synthesis speed (1). Unit clients apply the selected 0.6–1.8x playback
+rate once, including to preloaded openings and later segments. Only drafts longer than 160 plain characters prefetch
 an opening, preserving one whole TTS request for short replies. The website reuses
 matching audio and allows 512 KiB frames for this opt-in only. Ordinary Unit/mobile
 streams and teacher callers retain the original delta/done/error protocol.
@@ -523,6 +590,30 @@ models remain supported. A working real model is required for grading:
 ordinary chat retains its fallback, but autocorrection never accepts a mock or
 service-error response as a grade.
 
+Correction now uses two real-model calls: a draft followed by an independent
+subject-aware review of the same original question, student text/images,
+retrieved curriculum and private teacher criteria. The reviewer rechecks claimed
+mistakes and can replace both score and feedback; a failed review never returns
+the draft as a successful correction. Fully correct work must not receive
+invented criticism, and a question's requested method takes precedence over a
+grader's preferred method (for example, distributing multiplication first).
+
+The draft supplies up to 32 numerical equalities copied from the student work.
+The backend checks supported arithmetic exactly using reduced integer fractions:
+integers/decimals, parentheses, unary signs, and `+`, `-`, `*`, `/` (also `×`, `÷`,
+and `−`). No code evaluation or floating-point rounding is used. Unsupported or
+ambiguous notation is explicitly unverified, not marked wrong. The reviewer must
+confirm each extracted expression against the original work; numerical equality
+alone does not prove the method or conceptual answer is correct. Algebra,
+diagrams, OCR/transcription and subject reasoning still require model/teacher
+judgment; this is not a guarantee of error-free AI marking.
+
+Only these grading calls request JSON and a 4096-token output budget. The
+configured Luna model uses medium reasoning without incompatible temperature
+settings; other model overrides retain their existing parameter compatibility.
+Ordinary chat/Sam settings remain unchanged. Verification adds one AI request,
+latency and usage cost per correction.
+
 The response remains `{success, score, feedback}` on success or
 `{success: false, error}` when images cannot load, handwriting/context is
 unreadable, or the model fails to provide a valid 0-100 score and feedback.
@@ -533,7 +624,8 @@ confirmed score. No schema/RLS change is needed. Deploy this backend for both
 the website and app to gain image-based correction.
 
 Validate with `npx tsc --noEmit` and
-`node -r ts-node/register/transpile-only scripts/homework_ai_grading_test.js`.
+`TS_NODE_TRANSPILE_ONLY=1 node --test -r ts-node/register src/controllers/teacher-homework-grading.test.ts src/llm/llm-model-migration.test.ts`,
+plus `node -r ts-node/register/transpile-only scripts/homework_ai_grading_test.js`.
 Fixtures intercept all model/image networking; they verify payloads and
 failure handling, not live model handwriting-recognition accuracy.
 

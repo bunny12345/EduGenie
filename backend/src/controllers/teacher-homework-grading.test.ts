@@ -1,6 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { TeacherController } from './teacher.controller';
+import { checkHomeworkCalculation } from './homework-arithmetic';
 
 const request = { user: { role: 'teacher', sub: 'teacher-1' } };
 
@@ -15,6 +16,8 @@ function controllerFixture(
 ) {
   let insertedRows: Record<string, any>[] = [];
   let gradingMessages: Array<{ role: string; content: string }> = [];
+  const gradingCalls: Array<{ messages: Array<{ role: string; content: string }>; options: unknown }> = [];
+  let gradingReplies: Array<string | Error> = [];
   const embeddingQueries: string[] = [];
   const db = {
     client: {
@@ -72,9 +75,12 @@ function controllerFixture(
     getHomeworkById: () => null,
   };
   const llm = {
-    query: async (messages: Array<{ role: string; content: string }>) => {
+    query: async (messages: Array<{ role: string; content: string }>, options: unknown) => {
       gradingMessages = messages;
-      return '{"score":85,"feedback":"Good work."}';
+      gradingCalls.push({ messages, options });
+      const reply = gradingReplies.shift();
+      if (reply instanceof Error) throw reply;
+      return reply ?? '{"score":85,"feedback":"Good work.","calculations":[]}';
     },
   };
   const embeddings = {
@@ -98,6 +104,8 @@ function controllerFixture(
     controller: controller as TeacherController,
     insertedRows: () => insertedRows,
     gradingMessages: () => gradingMessages,
+    gradingCalls,
+    setGradingReplies: (replies: Array<string | Error>) => { gradingReplies = replies; },
     embeddingQueries: () => embeddingQueries,
   };
 }
@@ -116,6 +124,105 @@ test('teacher homework assignments persist private AI marking guidance in existi
   assert.equal(result.success, true);
   assert.equal(fixture.insertedRows()[0].tasks.meta.gradingGuidance, guidance);
   assert.equal(result.assignments[0].gradingGuidance, guidance);
+});
+
+test('exact arithmetic validates distributivity and identifies genuinely incorrect fraction steps', () => {
+  for (const [left, right, result] of [
+    ['3/5 * (35/24 + 10/1)', '55/8', '55/8'],
+    ['3/5 * 35/24', '7/8', '7/8'],
+    ['3/5 * 10', '6', '6'],
+    ['7/8 + 6', '(7*1 + 6*8)/8', '55/8'],
+    ['(7+48)/8', '55/8', '55/8'],
+    ['-0.1 + 0.3', '1/5', '1/5'],
+    ['3/5 × (35/24 + 10/1)', '55/8', '55/8'],
+  ]) {
+    const checked = checkHomeworkCalculation({ step: '(i)', left, right });
+    assert.equal(checked.status, 'equal');
+    assert.equal(checked.leftValue, result);
+    assert.equal(checked.rightValue, result);
+  }
+  const incorrect = checkHomeworkCalculation({ step: '(i)', left: '3/5 * 35/24', right: '7/6' });
+  assert.equal(incorrect.status, 'not_equal');
+  assert.equal(incorrect.leftValue, '7/8');
+  assert.equal(incorrect.rightValue, '7/6');
+});
+
+test('unsupported or unsafe numerical notation is explicitly unverified, never marked incorrect', () => {
+  for (const left of ['1/0', '2x + 1', '2(3+4)', 'Math.random()', '1; process.exit()', '(1+2', '1+'.repeat(300)]) {
+    const checked = checkHomeworkCalculation({ step: '(i)', left, right: '3' });
+    assert.equal(checked.status, 'unverified');
+    assert.ok(checked.reason);
+    assert.equal(checked.leftValue, undefined);
+  }
+});
+
+test('independent review receives exact fraction evidence and replaces incorrect distributivity feedback', async () => {
+  const fixture = controllerFixture(
+    {
+      id: 'fractions',
+      subject: 'Mathematics',
+      note: 'Use distributivity to simplify 3/5 * (35/24 + 10/1).',
+    },
+    { answers: { text: '3/5 * 35/24 + 3/5 * 10 = 7/8 + 6 = (7+48)/8 = 55/8' } },
+  );
+  fixture.setGradingReplies([
+    JSON.stringify({
+      score: 50,
+      feedback: 'The calculations are incorrect. Add inside the parentheses before multiplying.',
+      calculations: [
+        { step: '(i), first product', left: '3/5 * 35/24', right: '7/8' },
+        { step: '(i), second product', left: '3/5 * 10', right: '6' },
+        { step: '(i), sum', left: '7/8 + 6', right: '55/8' },
+      ],
+    }),
+    JSON.stringify({
+      score: 100,
+      feedback: 'You correctly distributed the multiplication and simplified both products. Your common-denominator addition gives 55/8. Keep using this method on similar rational-number questions.',
+    }),
+  ]);
+  const result = await fixture.controller.aiGradeHomework(request, 'fractions');
+  assert.equal(result.success, true);
+  assert.equal(result.score, 100);
+  assert.doesNotMatch(result.feedback, /incorrect|before multiplying/);
+  assert.equal(fixture.gradingCalls.length, 2);
+  const review = fixture.gradingCalls[1];
+  assert.match(review.messages[0].content, /independent verification reviewer/);
+  assert.match(review.messages[0].content, /do not demand adding inside the parentheses first/);
+  assert.match(review.messages[0].content, /never invent an error/);
+  assert.match(review.messages[1].content, /"status":"equal","leftValue":"55\/8","rightValue":"55\/8"/);
+  assert.match(review.messages[1].content, /STUDENT'S WRITTEN ANSWER/);
+  assert.deepEqual(review.options, {
+    imageBase64List: [], requireModelResponse: true, responseFormat: 'json', reasoningEffort: 'medium', maxOutputTokens: 4096,
+  });
+});
+
+test('failed or unreadable verification never returns the unverified draft as a successful grade', async () => {
+  for (const review of [
+    new Error('Verification model unavailable'),
+    '{"error":"The denominator is unreadable. Please review manually."}',
+    '{"score":100}',
+    '{"score":101,"feedback":"Correct."}',
+    'Not JSON',
+  ]) {
+    const fixture = controllerFixture({ id: 'hw', note: 'Explain photosynthesis.', subject: 'Science' }, { answers: { text: 'Plants use light to make food.' } });
+    fixture.setGradingReplies(['{"score":100,"feedback":"Correct.","calculations":[]}', review]);
+    const result = await fixture.controller.aiGradeHomework(request, 'hw');
+    assert.equal(result.success, false);
+    assert.ok(result.error);
+    assert.equal(result.score, undefined);
+    assert.equal(fixture.gradingCalls.length, 2);
+  }
+});
+
+test('invalid calculation evidence cannot bypass the verification stage', async () => {
+  for (const calculations of [undefined, [{ step: '(i)', left: 1, right: '2' }], Array(33).fill({ step: '(i)', left: '1', right: '1' })]) {
+    const fixture = controllerFixture({ id: 'hw', note: 'Calculate 1 + 1.', subject: 'Math' }, { answers: { text: '1 + 1 = 2' } });
+    fixture.setGradingReplies([JSON.stringify({ score: 100, feedback: 'Correct.', calculations })]);
+    const result = await fixture.controller.aiGradeHomework(request, 'hw');
+    assert.equal(result.success, false);
+    assert.match(result.error, /calculation evidence/);
+    assert.equal(fixture.gradingCalls.length, 1);
+  }
 });
 
 test('undated teacher homework starts when assigned and is due exactly 24 hours later', async () => {

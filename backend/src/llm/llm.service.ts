@@ -65,13 +65,15 @@ export class LlmService {
     ollamaMessages: Array<{ role: string; content: string; images?: string[] }>,
     responseFormat?: 'json',
     signal?: AbortSignal,
+    maxOutputTokens?: number,
   ): Promise<{ reply?: string; error?: string }> {
     if (!hasImage) {
       const plain = await this.requestOllamaChat({
         model: this.ollamaModel,
         messages,
         stream: false,
-        ...(responseFormat ? { format: responseFormat } : {})
+        ...(responseFormat ? { format: responseFormat } : {}),
+        ...(maxOutputTokens ? { options: { num_predict: maxOutputTokens, ...(responseFormat ? { temperature: 0 } : {}) } } : {}),
       }, signal);
       if (plain.ok && plain.reply) return { reply: plain.reply };
       return { error: plain.errorText || `status ${plain.status || 'unknown'}` };
@@ -91,7 +93,8 @@ export class LlmService {
         model,
         messages: ollamaMessages,
         stream: false,
-        ...(responseFormat ? { format: responseFormat } : {})
+        ...(responseFormat ? { format: responseFormat } : {}),
+        ...(maxOutputTokens ? { options: { num_predict: maxOutputTokens, ...(responseFormat ? { temperature: 0 } : {}) } } : {}),
       }, signal);
 
       if (res.ok && res.reply) {
@@ -108,9 +111,21 @@ export class LlmService {
     this.llmUrl = process.env.LLM_URL || 'http://localhost:11434';
     this.ollamaModel = process.env.OLLAMA_MODEL || 'llama3';
     this.ollamaVisionModel = process.env.OLLAMA_VISION_MODEL || this.ollamaModel;
-    this.openAiModel = process.env.OPENAI_CHAT_MODEL || 'gpt-4o-mini';
+    this.openAiModel = process.env.OPENAI_CHAT_MODEL || 'gpt-6-luna';
     this.ollamaOnly = this.isTruthy(process.env.OLLAMA_ONLY)
       || String(process.env.LLM_PROVIDER || '').trim().toLowerCase() === 'ollama';
+  }
+
+  private requestOpenAiChat(body: Record<string, unknown>, signal?: AbortSignal) {
+    return fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
+      },
+      signal,
+      body: JSON.stringify(body),
+    });
   }
 
   /**
@@ -122,7 +137,7 @@ export class LlmService {
    */
   async query(
     promptOrMessages: string | Array<{ role: string; content: string }>,
-    opts?: { imageBase64?: string; imageBase64List?: string[]; requireModelResponse?: boolean; responseFormat?: 'json'; signal?: AbortSignal; onDelta?: (text: string) => Promise<void>; onDraft?: (text: string) => Promise<void> }
+    opts?: { imageBase64?: string; imageBase64List?: string[]; requireModelResponse?: boolean; responseFormat?: 'json'; reasoningEffort?: 'medium'; maxOutputTokens?: number; signal?: AbortSignal; onDelta?: (text: string) => Promise<void>; onDraft?: (text: string) => Promise<void> }
   ): Promise<string> {
     opts?.signal?.throwIfAborted();
     // Normalize to messages array for all providers
@@ -155,7 +170,7 @@ export class LlmService {
 
     // Strict mode: Ollama only, no OpenAI or mock fallback.
     if (this.ollamaOnly) {
-      const strictRes = await this.queryOllamaWithFallback(messages, hasImage, ollamaMessages, opts?.responseFormat, opts?.signal);
+      const strictRes = await this.queryOllamaWithFallback(messages, hasImage, ollamaMessages, opts?.responseFormat, opts?.signal, opts?.maxOutputTokens);
       if (strictRes.reply) return strictRes.reply;
       if (strictRes.error) console.warn('Ollama strict mode request failed', strictRes.error);
       if (opts?.requireModelResponse) throw new Error('AI correction is unavailable. The configured AI model could not read the submission.');
@@ -192,22 +207,18 @@ export class LlmService {
             }),
           ];
         }
-        const res = await fetch('https://api.openai.com/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${process.env.OPENAI_API_KEY}`
-          },
-          signal: opts?.signal,
-          body: JSON.stringify({
-            model: this.openAiModel,
-            messages: openAiMessages,
-            temperature: opts?.responseFormat ? 0 : 0.7,
-            max_tokens: 512,
-            ...((opts?.onDelta || opts?.onDraft) && !opts.responseFormat ? { stream: true, stream_options: { include_usage: true } } : {}),
-            ...(opts?.responseFormat ? { response_format: { type: 'json_object' } } : {})
-          })
-        });
+        const res = await this.requestOpenAiChat({
+          model: this.openAiModel,
+          messages: openAiMessages,
+          ...(this.openAiModel === 'gpt-6-luna' && opts?.reasoningEffort
+            ? {}
+            : { temperature: opts?.responseFormat ? 0 : 0.7 }),
+          ...(this.openAiModel === 'gpt-6-luna'
+            ? { reasoning_effort: opts?.reasoningEffort || 'none', max_completion_tokens: opts?.maxOutputTokens || 512 }
+            : { max_tokens: opts?.maxOutputTokens || 512 }),
+          ...((opts?.onDelta || opts?.onDraft) && !opts.responseFormat ? { stream: true, stream_options: { include_usage: true } } : {}),
+          ...(opts?.responseFormat ? { response_format: { type: 'json_object' } } : {})
+        }, opts?.signal);
         if (res.ok) {
           if ((opts?.onDelta || opts?.onDraft) && !opts.responseFormat) {
             if (!(res.body instanceof Readable)) throw new Error('Sam returned an invalid response stream. Please retry.');
@@ -237,7 +248,7 @@ export class LlmService {
 
     // ── 2. Ollama ─────────────────────────────────────────────────────────────
     if (this.isTruthy(process.env.USE_OLLAMA) || String(process.env.LLM_PROVIDER || '').trim().toLowerCase() === 'ollama') {
-      const ollamaRes = await this.queryOllamaWithFallback(messages, hasImage, ollamaMessages, opts?.responseFormat, opts?.signal);
+      const ollamaRes = await this.queryOllamaWithFallback(messages, hasImage, ollamaMessages, opts?.responseFormat, opts?.signal, opts?.maxOutputTokens);
       if (ollamaRes.reply) return ollamaRes.reply;
       if (ollamaRes.error) console.warn('Ollama request error', ollamaRes.error);
     }

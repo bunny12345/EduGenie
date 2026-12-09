@@ -425,6 +425,136 @@ test('streamed and whole Sam voice share the same TTS request and only the strea
   }
 });
 
+test('voice transcription uses the new model while preserving the existing upload and override', async () => {
+  const f = fixture();
+  const oldKey = process.env.OPENAI_API_KEY;
+  const oldModel = process.env.OPENAI_STT_MODEL;
+  process.env.OPENAI_API_KEY = 'fixture-key';
+  delete process.env.OPENAI_STT_MODEL;
+  const bodies: string[] = [];
+  f.chat['requestOpenAiTranscription'] = async (_key, boundary, body) => {
+    assert.match(boundary, /^----AcademiXBoundary/);
+    bodies.push(body.toString('utf8'));
+    return new NodeFetchResponse(JSON.stringify({ text: '  Hello Sam  ' }));
+  };
+  try {
+    assert.deepEqual(await f.chat.transcribeAudio(Buffer.from('audio').toString('base64'), 'audio/mp4'), { success: true, text: 'Hello Sam' });
+    assert.match(bodies[0], /name="model"\r\n\r\ngpt-transcribe\r\n/);
+    assert.match(bodies[0], /filename="student-voice\.m4a"/);
+    assert.match(bodies[0], /Content-Type: audio\/mp4\r\n\r\naudio/);
+    process.env.OPENAI_STT_MODEL = 'custom-transcribe';
+    await f.chat.transcribeAudio(Buffer.from('audio').toString('base64'));
+    assert.match(bodies[1], /name="model"\r\n\r\ncustom-transcribe\r\n/);
+  } finally {
+    if (oldKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = oldKey;
+    if (oldModel === undefined) delete process.env.OPENAI_STT_MODEL;
+    else process.env.OPENAI_STT_MODEL = oldModel;
+  }
+});
+
+test('experimental voice withholds audio unless independent transcription matches and remains opt-in', async () => {
+  const f = fixture();
+  const oldKey = process.env.OPENAI_API_KEY;
+  const oldFlag = process.env.SAM_REALTIME_TTS_EXPERIMENT;
+  process.env.OPENAI_API_KEY = 'fixture-key';
+  process.env.SAM_REALTIME_TTS_EXPERIMENT = 'true';
+  let transcript = 'Leaves use sunlight.';
+  f.chat['generateRealtimeSpeech'] = async () => Buffer.alloc(48000);
+  f.chat.transcribeAudio = async (_base64, mime) => {
+    assert.equal(mime, 'audio/wav');
+    return { success: true, text: transcript };
+  };
+  try {
+    const audio = await f.chat.generateLocalTtsAudio('Leaves use sunlight.', 'en-US', 'shimmer', 1, 'wav');
+    assert.equal(audio?.mimeType, 'audio/wav');
+    assert.equal(Buffer.from(audio!.audioBase64, 'base64').toString('ascii', 0, 4), 'RIFF');
+    const stream = await f.chat.streamLocalTtsAudio('Leaves use sunlight.', 'en-US', 'shimmer', 1);
+    assert.equal(stream?.mimeType, 'audio/mpeg');
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream!.body) chunks.push(Buffer.from(chunk));
+    assert(Buffer.concat(chunks).length > 0);
+    transcript = 'Leaves use sunlight. The answer is 42.';
+    assert.equal(await f.chat.generateLocalTtsAudio('Leaves use sunlight.', 'en-US', 'shimmer', 1, 'wav'), null);
+    assert.equal(await f.chat.streamLocalTtsAudio('Leaves use sunlight.', 'en-US', 'shimmer', 1), null);
+    delete process.env.SAM_REALTIME_TTS_EXPERIMENT;
+    let legacyCalled = false;
+    f.chat['requestOpenAiSpeech'] = async () => {
+      legacyCalled = true;
+      return new NodeFetchResponse(Buffer.from('legacy'));
+    };
+    assert(await f.chat.generateLocalTtsAudio('Leaves use sunlight.', 'en-US', 'shimmer', 1, 'wav'));
+    assert(legacyCalled);
+  } finally {
+    if (oldKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = oldKey;
+    if (oldFlag === undefined) delete process.env.SAM_REALTIME_TTS_EXPERIMENT;
+    else process.env.SAM_REALTIME_TTS_EXPERIMENT = oldFlag;
+  }
+});
+
+test('ElevenLabs voice is opt-in, sanitises cues, and falls back to OpenAI when unavailable or unsupported', async () => {
+  const f = fixture();
+  const saved = ['OPENAI_API_KEY', 'SAM_TTS_PROVIDER', 'ELEVENLABS_API_KEY', 'ELEVENLABS_VOICE_ID'].map((key) => [key, process.env[key]] as const);
+  process.env.OPENAI_API_KEY = 'fixture-key';
+  process.env.SAM_TTS_PROVIDER = 'elevenlabs';
+  process.env.ELEVENLABS_API_KEY = 'eleven-fixture-key';
+  delete process.env.ELEVENLABS_VOICE_ID;
+  const calls: { voiceId: string; options: { text: string; languageCode: string; speed: number; format: string } }[] = [];
+  let statuses: number[] = [];
+  f.chat['requestElevenLabsSpeech'] = async (config: { voiceId: string }, options: { text: string; languageCode: string; speed: number; format: string }) => {
+    calls.push({ voiceId: config.voiceId, options });
+    const status = statuses.shift() ?? 200;
+    if (status !== 200) return new NodeFetchResponse('{"detail":"unavailable"}', { status });
+    return new NodeFetchResponse(options.format === 'pcm' ? Buffer.alloc(4800) : Readable.from([Buffer.from([1]), Buffer.from([2])]));
+  };
+  let openAiCalls = 0;
+  f.chat['requestOpenAiSpeech'] = async () => {
+    openAiCalls += 1;
+    return new NodeFetchResponse(Buffer.from('openai'));
+  };
+  try {
+    const stream = await f.chat.streamLocalTtsAudio('Fill in the [laughs] blank 😊', 'en-US', 'shimmer', 1.5);
+    const streamed: number[] = [];
+    for await (const chunk of stream!.body) streamed.push(...chunk);
+    assert.deepEqual(streamed, [1, 2]);
+    assert.deepEqual(calls[0], { voiceId: 'g7LVvkPWALzPxOQbF6OE', options: { text: 'Fill in the (laughs) blank', languageCode: 'en', speed: 1.2, format: 'mp3', signal: undefined } });
+
+    const wav = await f.chat.generateLocalTtsAudio('Leaves use sunlight.', 'hi-IN', 'shimmer', 0.5, 'wav', 'Science', true);
+    assert.equal(wav?.provider, 'elevenlabs-tts');
+    assert.equal(Buffer.from(wav!.audioBase64, 'base64').toString('ascii', 0, 4), 'RIFF');
+    assert.equal(calls[1].options.languageCode, 'hi');
+    assert.equal(calls[1].options.speed, 0.7);
+    assert.equal(openAiCalls, 0);
+
+    const sanskrit = await f.chat.generateLocalTtsAudio('Leaves use sunlight.', 'sa-IN', 'shimmer', 1, 'mp3', 'Sanskrit', true);
+    assert.equal(sanskrit?.provider, 'openai-tts');
+    assert.equal(calls.length, 2);
+    const teacher = await f.chat.generateLocalTtsAudio('Leaves use sunlight.', 'en-US', 'ash', 1, 'mp3');
+    assert.equal(teacher?.voice, 'ash');
+    assert.equal(teacher?.provider, 'openai-tts');
+    assert.equal((await f.chat.generateLocalTtsAudio('Leaves use sunlight.', 'en-US', undefined, 1, 'mp3'))?.provider, 'elevenlabs-tts');
+    assert.equal(calls.length, 3);
+
+    statuses = [429, 503];
+    assert.equal((await f.chat.generateLocalTtsAudio('Leaves use sunlight.', 'en-US', 'shimmer', 1, 'mp3'))?.provider, 'openai-tts');
+    assert.equal(calls.length, 5);
+    statuses = [401];
+    assert.equal((await f.chat.generateLocalTtsAudio('Leaves use sunlight.', 'en-US', 'shimmer', 1, 'mp3'))?.provider, 'openai-tts');
+    assert.equal(calls.length, 6);
+    assert.equal(openAiCalls, 4);
+
+    delete process.env.SAM_TTS_PROVIDER;
+    assert.equal((await f.chat.generateLocalTtsAudio('Leaves use sunlight.', 'en-US', 'shimmer', 1, 'mp3'))?.provider, 'openai-tts');
+    assert.equal(calls.length, 6);
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
 test('Home Sam streams only unlocked answers and withholds the out-of-scope marker', async () => {
   for (const mode of ['unlocked', 'locked', 'out-of-scope']) {
     const f = fixture({ unsafeReply: mode === 'locked', outOfScopeReply: mode === 'out-of-scope' });
@@ -500,7 +630,7 @@ test('Home and Tutor Sam prepare audio during generation without publishing draf
     f.chat.generateLocalTtsAudio = async (text, language, voice, speed, format, subject, prepared, signal) => {
       synthesisCalls++;
       voiceSignal = signal;
-      assert.deepEqual([text, language, voice, speed, format, subject, prepared], [opening, 'en-US', 'shimmer', portal === 'tutor' ? 1.15 : 1, 'mp3', 'Science', true]);
+      assert.deepEqual([text, language, voice, speed, format, subject, prepared], [opening, 'en-US', 'shimmer', 1, 'mp3', 'Science', true]);
       voiceStarted.resolve();
       await voiceDone.promise;
       signal?.throwIfAborted();
@@ -655,6 +785,49 @@ test('cached material is reranked for each question and refreshed after curricul
   await f.chat.handleMessage(f.studentId, 'Explain roots again', { lessonId: 'lesson' });
   assert.match(f.prompts[f.prompts.length - 2][0].content, /Plant systems/);
   assert.equal(f.reads.filter((table) => table === 'lesson_chunks').length, 2);
+});
+
+test('Unit retrieval finds misspelled concepts even without useful chunk embeddings', async () => {
+  for (const question of ['Explain photosynhesis', 'What is photosyntheiss?', 'Tell me about photosynthesiz', 'photosynthessis']) {
+    const f = fixture();
+    f.tables.homework = [];
+    f.tables.lesson_chunks = [
+      ...Array.from({ length: 24 }, (_, index) => ({
+        id: `other-${index}`, lesson_id: 'lesson', document_id: 'textbook',
+        chunk_text: `Roots absorb water from soil, section ${index}.`,
+      })),
+      { id: 'target', lesson_id: 'lesson', document_id: 'textbook',
+        chunk_text: 'Photosynthesis uses sunlight to make food in leaves.' },
+    ];
+    f.llm.query = async (messages) => {
+      assert(Array.isArray(messages));
+      const source = messages[0].content.split('--- LESSON MATERIALS')[1] || '';
+      assert.match(source, /Photosynthesis uses sunlight/, question);
+      assert.match(messages[0].content, /Minor spelling mistakes/);
+      assert.match(messages[0].content, /If multiple meanings are plausible, ask one short clarifying question/);
+      assert.match(messages[0].content, /Keep the selected Unit teaching boundary and every locked-homework restriction/);
+      assert.equal(messages.at(-1)?.content, question);
+      return 'Photosynthesis lets leaves use sunlight to make food. What provides the energy?';
+    };
+    const result = await f.chat.handleMessage(f.studentId, question, { lessonId: 'lesson' });
+    assert.match(result.reply, /Photosynthesis/);
+    assert.equal(f.embeddingTexts[0], question, 'the original student question is not rewritten or stored differently');
+  }
+});
+
+test('Unit typo retrieval stays within the selected subject and preserves locked-homework review', async () => {
+  const f = fixture({ unsafeReply: true });
+  f.tables.lesson_chunks = [
+    { id: 'target', lesson_id: 'lesson', document_id: 'textbook',
+      chunk_text: 'Photosynthesis uses sunlight to make food in leaves.' },
+  ];
+  await f.chat.handleMessage(f.studentId, 'Explain photosynhesis', { lessonId: 'lesson', lessonSubject: 'Science' });
+  assert.match(f.prompts[0][0].content, /Photosynthesis uses sunlight/);
+  assert.match(f.prompts[0][0].content, /Minor spelling mistakes/);
+  assert.match(f.prompts[0][0].content, /LOCKED/);
+  assert(f.prompts.some((messages) => messages[0].content.includes('HOMEWORK ANSWER-LEAK REVIEW')));
+  assert(f.requestOptions.every((options) => !options?.onDelta));
+  assert(f.filters.some((filter) => filter.table === 'lesson_chunks' && filter.key === 'lesson_id' && filter.value === 'lesson'));
 });
 
 test('warm teacher material cannot bypass a revoked unit ownership check', async () => {

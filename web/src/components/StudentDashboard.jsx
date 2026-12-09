@@ -610,12 +610,12 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
   const [chatReadAloudId, setChatReadAloudId] = useState('');
   const [chatReadAloudSupported, setChatReadAloudSupported] = useState(false);
   const [chatReadAloudSpeed, setChatReadAloudSpeed] = useState(1);
+  const chatReadAloudSpeedRef = useRef(1);
   const [chatVoicePlayId, setChatVoicePlayId] = useState('');
   const [chatVoiceLoadingId, setChatVoiceLoadingId] = useState('');
   const [talkToSamOpen, setTalkToSamOpen] = useState(false);
   const [talkToSamRecording, setTalkToSamRecording] = useState(false);
   const [talkToSamBusy, setTalkToSamBusy] = useState(false);
-  const [talkToSamTranscript, setTalkToSamTranscript] = useState('');
   const [talkToSamError, setTalkToSamError] = useState('');
   const [talkToSamSpeaking, setTalkToSamSpeaking] = useState(false);
   // True only while Sam's voice is actually audible (not while the reply is still being generated).
@@ -635,10 +635,12 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
   const talkMediaStreamRef = React.useRef(null);
   const talkAudioChunksRef = React.useRef([]);
   const talkMimeTypeRef = React.useRef('audio/webm');
+  const talkRecordingConversationRef = React.useRef('');
   const samInputRevisionRef = React.useRef(0);
   const samSpeechRevisionRef = React.useRef(0);
   const samSpeechAbortRef = React.useRef(null);
   const samFinishAudioRef = React.useRef(null);
+  const samBrowserSpeechRef = React.useRef(null);
   const samSpeechProgressRef = React.useRef({ completed: 0, current: 0, total: 0 });
   const currentReadAloudRef = React.useRef({ messageId: '', text: '', languageCode: '' });
   const speechSessionRef = React.useRef(0);
@@ -1724,9 +1726,14 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
   }
 
   useEffect(() => {
+    chatReadAloudSpeedRef.current = clampSpeed(chatReadAloudSpeed);
     if (localAudioRef.current) {
-      localAudioRef.current.playbackRate = clampSpeed(chatReadAloudSpeed);
+      localAudioRef.current.playbackRate = chatReadAloudSpeedRef.current;
     }
+    if (talkToSamAudioRef.current) {
+      talkToSamAudioRef.current.playbackRate = chatReadAloudSpeedRef.current;
+    }
+    samBrowserSpeechRef.current?.(chatReadAloudSpeedRef.current);
     if (chatReadAloudId && currentReadAloudRef.current?.messageId) {
       restartCurrentBrowserReadAloud(chatReadAloudSpeed).catch(() => {});
     }
@@ -1847,7 +1854,7 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
 
       let cached = localVoiceCacheRef.current[cacheKey];
       if (!cached) {
-        const tts = await generateLocalTtsAudio(cleanText, language, studentId, undefined, chatReadAloudSpeed, subject);
+        const tts = await generateLocalTtsAudio(cleanText, language, studentId, undefined, 1, subject);
         const audioBase64 = String(tts?.audioBase64 || '').trim();
         if (!audioBase64) throw new Error('Local TTS returned empty audio.');
         cached = {
@@ -1864,7 +1871,7 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
       const url = URL.createObjectURL(blob);
       const audio = new Audio(url);
       audio.preload = 'auto';
-      audio.playbackRate = clampSpeed(chatReadAloudSpeed);
+      audio.playbackRate = chatReadAloudSpeedRef.current;
       audio.onended = () => {
         if (localAudioRef.current === audio) {
           stopLocalVoicePlayback();
@@ -1881,7 +1888,7 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
       setChatVoicePlayId(id);
       await audio.play();
       if (localAudioRef.current === audio) {
-        localAudioRef.current.playbackRate = clampSpeed(chatReadAloudSpeed);
+        localAudioRef.current.playbackRate = chatReadAloudSpeedRef.current;
       }
     } catch (e) {
       stopLocalVoicePlayback();
@@ -2656,6 +2663,7 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
   async function onStartTalkToSamRecording() {
     if (talkToSamRecording || talkToSamBusy || chatRequestAbortRef.current || !samSessionActiveRef.current) return;
     const revision = ++samInputRevisionRef.current;
+    const conversationId = getCurrentTutorConversationId();
     stopTalkToSamSpeaking();
     setTalkToSamError('');
     // Don't let a message's voice audio bleed into the mic recording.
@@ -2671,6 +2679,11 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
       const stream = await window.navigator.mediaDevices.getUserMedia({ audio: true });
       if (revision !== samInputRevisionRef.current || !samSessionActiveRef.current) {
         stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      if (conversationId !== samConversationRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        setTalkToSamError('The selected unit changed. Please record your question again.');
         return;
       }
       talkMediaStreamRef.current = stream;
@@ -2697,8 +2710,8 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
       };
       recorder.start(250); // collect data every 250ms for faster processing
       talkMediaRecorderRef.current = recorder;
+      talkRecordingConversationRef.current = conversationId;
       setTalkToSamRecording(true);
-      setTalkToSamTranscript('');
     } catch {
       if (revision === samInputRevisionRef.current) {
         talkMediaStreamRef.current?.getTracks().forEach((track) => track.stop());
@@ -2776,6 +2789,7 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
     samSpeechAbortRef.current = null;
     samFinishAudioRef.current?.();
     samFinishAudioRef.current = null;
+    samBrowserSpeechRef.current = null;
     samLevelLiveRef.current = false;
     setSamVoicePlaying(false);
     if (talkToSamAudioRef.current) {
@@ -2908,7 +2922,7 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
         const chunks = parts.length > 1 ? [parts[0], parts.slice(1).join(' ')] : parts;
         const progress = { completed: 0, current: 0, total: chunks.reduce((sum, chunk) => sum + chunk.length, 0) };
         samSpeechProgressRef.current = progress;
-        const prepare = (chunk) => prepareSamVoice(chunk, language, studentId, 'shimmer', 1.15, subject, speechPrepared, abort.signal);
+        const prepare = (chunk) => prepareSamVoice(chunk, language, studentId, 'shimmer', 1, subject, speechPrepared, abort.signal);
         let pending = language === 'en-US' && voiceStart?.text === chunks[0]
           ? Promise.resolve(voiceStart.error ? { error: new Error(voiceStart.error) } : { tts: voiceStart })
           : prepare(chunks[0]);
@@ -2922,7 +2936,7 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
             const url = samVoiceUrl(result);
             const audio = new Audio(url);
             audio.preload = 'auto';
-            audio.playbackRate = clampSpeed(chatReadAloudSpeed);
+            audio.playbackRate = chatReadAloudSpeedRef.current;
             talkToSamAudioRef.current = audio;
             talkToSamAudioUrlRef.current = url;
             await new Promise((resolve, reject) => {
@@ -2939,16 +2953,27 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
             talkToSamAudioRef.current?.pause();
             if (language !== 'en-US' || !window.speechSynthesis) throw error;
             await new Promise((resolve, reject) => {
-              const utterance = new window.SpeechSynthesisUtterance(chunks[i]);
-              utterance.lang = 'en-US';
-              utterance.rate = clampSpeed(chatReadAloudSpeed) * 1.1;
-              utterance.pitch = 1.3;
-              utterance.onstart = () => { if (valid()) setSamVoicePlaying(true); };
-              utterance.onend = resolve;
-              utterance.onerror = () => reject(new Error('Sam speech playback failed'));
+              let utterance;
+              const speak = (rate) => {
+                if (!valid()) return;
+                if (utterance) {
+                  utterance.onend = null;
+                  utterance.onerror = null;
+                  utterance.onstart = null;
+                }
+                window.speechSynthesis.cancel();
+                utterance = new window.SpeechSynthesisUtterance(chunks[i]);
+                utterance.lang = 'en-US';
+                utterance.rate = rate;
+                utterance.pitch = 1.3;
+                utterance.onstart = () => { if (valid()) setSamVoicePlaying(true); };
+                utterance.onend = resolve;
+                utterance.onerror = () => reject(new Error('Sam speech playback failed'));
+                window.speechSynthesis.speak(utterance);
+              };
+              samBrowserSpeechRef.current = speak;
               samFinishAudioRef.current = resolve;
-              window.speechSynthesis.cancel();
-              window.speechSynthesis.speak(utterance);
+              speak(chatReadAloudSpeedRef.current);
             });
           } finally {
             if (valid()) {
@@ -2962,6 +2987,7 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
               talkToSamAudioUrlRef.current = '';
               talkToSamAudioRef.current = null;
               samFinishAudioRef.current = null;
+              samBrowserSpeechRef.current = null;
               samLevelLiveRef.current = false;
               setSamVoicePlaying(false);
               progress.completed += chunks[i].length;
@@ -2997,34 +3023,40 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
     return result;
   }
 
-  // Finish recording and prepare an editable transcript.
+  // Finish recording and send only while the original session and Unit are still active.
   async function onStopTalkToSamRecording() {
     const recorder = talkMediaRecorderRef.current;
     if (!recorder || recorder.state === 'inactive') return;
 
     const revision = samInputRevisionRef.current;
-    const conversationId = getCurrentTutorConversationId();
+    const conversationId = talkRecordingConversationRef.current;
     const stream = talkMediaStreamRef.current;
     setTalkToSamBusy(true);
 
     try {
-      const audioBlob = await new Promise((resolve) => {
-        recorder.onstop = () => {
-          const blob = new Blob(talkAudioChunksRef.current, { type: talkMimeTypeRef.current || 'audio/webm' });
-          resolve(blob);
-        };
-        recorder.stop();
-      });
-
-      if (stream) {
-        stream.getTracks().forEach((track) => {
+      let audioBlob;
+      try {
+        audioBlob = await new Promise((resolve, reject) => {
+          recorder.onstop = () => {
+            const blob = new Blob(talkAudioChunksRef.current, { type: talkMimeTypeRef.current || 'audio/webm' });
+            resolve(blob);
+          };
+          recorder.onerror = () => reject(new Error('Microphone recording failed. Please try again.'));
+          recorder.stop();
+        });
+      } finally {
+        stream?.getTracks().forEach((track) => {
           try { track.stop(); } catch { /* ignore */ }
         });
+        if (talkMediaStreamRef.current === stream) talkMediaStreamRef.current = null;
+        if (talkMediaRecorderRef.current === recorder) talkMediaRecorderRef.current = null;
+        if (revision === samInputRevisionRef.current) setTalkToSamRecording(false);
       }
-      if (talkMediaStreamRef.current === stream) talkMediaStreamRef.current = null;
-      if (talkMediaRecorderRef.current === recorder) talkMediaRecorderRef.current = null;
       if (revision !== samInputRevisionRef.current || !samSessionActiveRef.current) return;
-      setTalkToSamRecording(false);
+      if (conversationId !== samConversationRef.current) {
+        setTalkToSamError('The selected unit changed. Please record your question again.');
+        return;
+      }
 
       const base64 = await blobToBase64(audioBlob);
       if (revision !== samInputRevisionRef.current || !samSessionActiveRef.current) return;
@@ -3050,27 +3082,19 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
         return;
       }
 
-      setTalkToSamTranscript(recognized);
+      if (explainBackActive) {
+        setTalkToSamOpen(false);
+        samSessionActiveRef.current = false;
+        setSamSessionActive(false);
+        setExplainBackInput(recognized);
+        await onSubmitExplainBack(recognized);
+      } else {
+        await onSamSendMessage(recognized);
+      }
     } catch (e) {
       if (revision === samInputRevisionRef.current) setTalkToSamError(e?.message || 'Voice input failed. Please try again.');
     } finally {
       if (revision === samInputRevisionRef.current) setTalkToSamBusy(false);
-    }
-  }
-
-  async function onSendSamTranscript() {
-    const text = talkToSamTranscript.trim();
-    if (!text || talkToSamBusy || talkToSamRecording || chatRequestAbortRef.current) return;
-    stopTalkToSamSpeaking();
-    setTalkToSamTranscript('');
-    if (explainBackActive) {
-      setTalkToSamOpen(false);
-      samSessionActiveRef.current = false;
-      setSamSessionActive(false);
-      setExplainBackInput(text);
-      await onSubmitExplainBack(text);
-    } else {
-      await onSamSendMessage(text);
     }
   }
 
@@ -3088,7 +3112,6 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
     if (!wasOpen && (chatVoicePlayId || chatVoiceLoadingId)) return;
     setTalkToSamOpen((prev) => !prev);
     setTalkToSamError('');
-    setTalkToSamTranscript('');
 
     if (wasOpen) {
       samInputRevisionRef.current += 1;
@@ -3134,11 +3157,14 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
     }
   }
 
-  // Mic toggle — press to start, then finish to review the transcription.
+  // One mic records, sends the recording, or stops a pending response.
   async function onTalkToSamPrimaryAction() {
-    if (talkToSamBusy) return;
     if (talkToSamRecording) {
       await onStopTalkToSamRecording();
+      return;
+    }
+    if (talkToSamBusy || chatRequestAbortRef.current || talkToSamSpeaking) {
+      onStopSamResponse();
       return;
     }
     await onStartTalkToSamRecording();
@@ -3929,61 +3955,37 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
                   ))}
                 </div>
                 <span className="eg-talk-sam-status-label">
-                  {talkToSamRecording ? '🎙️ Recording... tap Finish when you are done'
+                  {talkToSamRecording ? '🎙️ Listening... tap the mic again to send'
                     : samVoicePlaying ? '🔊 Sam is talking...'
                     : (talkToSamBusy || chatLoading || talkToSamSpeaking) ? '💭 Sam is thinking...'
                     : samSessionActive ? '✨ Sam is ready'
                     : '🎤 Start a conversation'}
                 </span>
               </div>
-              <label className="eg-talk-sam-transcript">
-                <span className="eg-talk-sam-transcript-label">Review your question</span>
-                <textarea
-                  className="eg-talk-sam-transcript-input"
-                  value={talkToSamTranscript}
-                  onChange={(event) => setTalkToSamTranscript(event.target.value)}
-                  disabled={talkToSamRecording || talkToSamBusy || chatLoading}
-                  placeholder="Record or type a question"
-                  rows={2}
-                />
-              </label>
               {talkToSamError && (
                 <div className="eg-talk-sam-error-wrap">
                   <p className="eg-talk-sam-error">{talkToSamError}</p>
-                  <button
-                    type="button"
-                    className="eg-talk-sam-retry-btn"
-                    onClick={() => { setTalkToSamError(''); onStartTalkToSamRecording(); }}
-                    disabled={talkToSamBusy || talkToSamRecording}
-                  >
-                     Try Again
-                  </button>
                 </div>
               )}
               <div className="eg-talk-sam-input-area">
                 <p className="eg-talk-sam-hint">
                   {talkToSamRecording
-                    ? 'Tap Finish when you are ready to review'
-                    : 'Record, review, then send your question'}
+                    ? 'Tap the mic again to send your question'
+                    : 'Tap the mic to ask by voice'}
                 </p>
-                <div className="eg-talk-sam-review-actions">
                   <button
                     type="button"
-                    className={`eg-talk-sam-voice-btn-large ${talkToSamRecording ? 'recording' : ''}`}
+                    className={`eg-quick-sam-mic ${talkToSamRecording ? 'on' : ''}`}
                     onClick={onTalkToSamPrimaryAction}
-                    disabled={talkToSamBusy || chatLoading}
+                    aria-label={talkToSamRecording ? 'Stop and send' : talkToSamBusy || chatLoading ? 'Stop Sam replying' : talkToSamSpeaking ? 'Stop Sam speaking' : 'Ask by voice'}
+                    title={talkToSamRecording ? 'Stop and send' : talkToSamBusy || chatLoading ? 'Stop Sam replying' : talkToSamSpeaking ? 'Stop Sam speaking' : 'Ask by voice'}
                   >
-                    {talkToSamRecording ? 'Finish' : 'Record'}
+                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      {talkToSamRecording || talkToSamBusy || chatLoading || talkToSamSpeaking
+                        ? <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none" />
+                        : <><path d="M12 1a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" /><path d="M19 10v1a7 7 0 0 1-14 0v-1" /><line x1="12" y1="19" x2="12" y2="23" /><line x1="8" y1="23" x2="16" y2="23" /></>}
+                    </svg>
                   </button>
-                  <button
-                    type="button"
-                    className="eg-talk-sam-voice-btn-large"
-                    onClick={talkToSamBusy || chatLoading || talkToSamSpeaking ? onStopSamResponse : onSendSamTranscript}
-                    disabled={!talkToSamBusy && !chatLoading && !talkToSamSpeaking && (talkToSamRecording || !talkToSamTranscript.trim())}
-                  >
-                    {talkToSamBusy || chatLoading || talkToSamSpeaking ? 'Stop' : 'Send'}
-                  </button>
-                </div>
               </div>
               </div>
             </div>,

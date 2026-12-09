@@ -43,6 +43,9 @@ class _Tutor extends TutorNotifier {
 class _Voice extends TalkToSamNotifier {
   @override
   TalkToSamState build() => const TalkToSamState();
+
+  @override
+  Future<void> setSpeechRate(double rate) async => state = state.copyWith(speechRate: rate);
 }
 
 Future<ProviderContainer> mount(
@@ -90,6 +93,21 @@ Future<ProviderContainer> mount(
 }
 
 void main() {
+  testWidgets('Unit Tutor speed slider controls Sam state instead of a local label', (tester) async {
+    final container = await mount(tester);
+    final slider = tester.widget<Slider>(find.byType(Slider));
+    slider.onChanged!(0.6);
+    await tester.pump();
+    expect(container.read(talkToSamProvider).speechRate, 0.6);
+    expect(tester.widget<Slider>(find.byType(Slider)).value, 0.6);
+    expect(find.text('0.6x'), findsOneWidget);
+    tester.widget<Slider>(find.byType(Slider)).onChanged!(1.8);
+    await tester.pump();
+    expect(container.read(talkToSamProvider).speechRate, 1.8);
+    expect(find.text('1.8x'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets(
     'subjects open after arriving and units open after choosing the current default subject',
     (tester) async {

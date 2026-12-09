@@ -2,7 +2,7 @@ import { BadRequestException, ForbiddenException, Injectable, Optional } from '@
 import { randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import fetch from 'node-fetch';
+import fetch, { Response } from 'node-fetch';
 import { LlmService } from '../llm/llm.service';
 import { measurePerformanceStage, startPerformanceStage } from '../shared/request-performance';
 import { SupabaseService } from '../supabase.service';
@@ -14,6 +14,8 @@ import { CurriculumMaterial, CurriculumMaterialCache } from '../shared/curriculu
 import { isSchoolworkStatusReply, SchoolworkStatusService, schoolworkStatusRequest } from './schoolwork-status.service';
 import { normalizeSubjectKey } from '../orchard/orchard.constants';
 import { SAM_WRITING_POLICY, isLanguageOnlyRequest, isLanguageSubject, speechLanguageName, spokenLanguage, teachingRequest, writtenTutorHistory, writtenTutorRequest } from './sam-languages';
+import { describeSpeechMismatch, encodeRealtimeMp3, generateRealtimePcm, pcmToWav, speechMatchesScript, spokenWords } from './realtime-sam-voice';
+import { ElevenLabsVoiceConfig, elevenLabsLanguage, elevenLabsSpeechText, elevenLabsSpeed, elevenLabsVoiceConfig, requestElevenLabsSpeech } from './elevenlabs-sam-voice';
 
 type QuickClassContext = {
   expiresAt: number;
@@ -285,6 +287,28 @@ function addContextualEmojis(reply: string) {
 
 const QUICK_OUT_OF_SCOPE = 'OUT_OF_SCOPE';
 
+const UNIT_QUERY_FILLER = new Set(['what', 'why', 'how', 'does', 'this', 'that', 'the', 'and', 'are', 'can', 'you', 'please', 'explain', 'tell', 'about', 'unit', 'lesson']);
+
+function unitMaterialWords(text: string) {
+  return new Set(String(text || '').normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || []);
+}
+
+// Single-letter typos only improve retrieval; they never authorize an answer or unlock homework.
+function nearbyUnitWord(query: string, word: string) {
+  if (query === word) return true;
+  if (Math.min(query.length, word.length) < 5 || Math.abs(query.length - word.length) > 1 ||
+      !/^\p{L}+$/u.test(query) || !/^\p{L}+$/u.test(word)) return false;
+  let i = 0;
+  while (i < query.length && query[i] === word[i]) i++;
+  if (query.length === word.length) {
+    return query.slice(i + 1) === word.slice(i + 1) ||
+      (query[i] === word[i + 1] && query[i + 1] === word[i] && query.slice(i + 2) === word.slice(i + 2));
+  }
+  return query.length > word.length
+    ? query.slice(i + 1) === word.slice(i)
+    : query.slice(i) === word.slice(i + 1);
+}
+
 @Injectable()
 export class ChatService {
   // Process-local fallback context so follow-up questions still work when DB writes fail.
@@ -322,6 +346,17 @@ export class ChatService {
       }
       return { chunks, documents };
     });
+  }
+
+  private unitChunkScore(chunk: CurriculumMaterial['chunks'][number], embedding: number[], queryWords: Set<string>) {
+    const semantic = Array.isArray(chunk.embedding) ? this.embeddings.cosine(embedding, chunk.embedding) : 0;
+    const words = unitMaterialWords(chunk.chunk_text || '');
+    let overlap = 0;
+    for (const word of queryWords) {
+      if (words.has(word)) overlap += 1;
+      else if ([...words].some((candidate) => nearbyUnitWord(word, candidate))) overlap += 0.8;
+    }
+    return semantic + (queryWords.size ? 0.35 * overlap / queryWords.size : 0);
   }
 
   private getCacheKey(studentId: string, conversationId: string) {
@@ -1144,6 +1179,7 @@ export class ChatService {
           return { data: [] };
         })),
     ]);
+    const queryWords = new Set([...unitMaterialWords(retrievalRequest)].filter((word) => !UNIT_QUERY_FILLER.has(word)));
 
     try {
       const profileRows = Array.isArray(profileResult?.data) ? profileResult.data : [];
@@ -1166,8 +1202,7 @@ export class ChatService {
             // Score all chunks by similarity, then ensure every document is represented
             const allScored = chunks
               .map((chunk: any) => {
-                const chunkEmb = Array.isArray(chunk?.embedding) ? chunk.embedding : null;
-                const score = chunkEmb ? this.embeddings.cosine(emb, chunkEmb) : 0;
+                const score = this.unitChunkScore(chunk, emb, queryWords);
                 return { chunk, score };
               })
               .sort((a: any, b: any) => b.score - a.score);
@@ -1246,8 +1281,7 @@ export class ChatService {
               const chunks = Array.isArray((chunksRes as any)?.data) ? (chunksRes as any).data : [];
               const scored = chunks
                 .map((chunk: any) => {
-                  const chunkEmb = Array.isArray(chunk?.embedding) ? chunk.embedding : null;
-                  const score = chunkEmb ? this.embeddings.cosine(emb, chunkEmb) : 0;
+                  const score = this.unitChunkScore(chunk, emb, queryWords);
                   return { chunk, score };
                 })
                 .sort((a: any, b: any) => b.score - a.score)
@@ -1421,7 +1455,16 @@ export class ChatService {
     const homeworkGuardrailSection = this.buildHomeworkGuardrailSectionText(homeworkEntries);
     const lockedHomeworkMatch = this.findLockedHomeworkMatch(homeworkEntries, conceptRequest);
 
-    const systemPrompt = SAM_WRITING_POLICY + (lockedHomeworkMatch
+    const unitIntent = (lessonId || lessonSubject)
+      ? ` UNIT QUESTION INTERPRETATION: Understand the student's intended concept using the selected Unit materials and the current conversation before deciding whether it is in scope.` +
+        ` Minor spelling mistakes, missing punctuation, informal wording and short answers to your check question do not make a covered concept out of scope.` +
+        ` If there is one clear lesson-supported interpretation, gently use the correct term and teach that concept; do not demand exact textbook wording.` +
+        ` If multiple meanings are plausible, ask one short clarifying question rather than guessing or rejecting the question.` +
+        ` Recheck the current materials rather than repeating an earlier out-of-scope refusal; that refusal is not evidence about the Unit's coverage.` +
+        ` A missing detail in the retrieved excerpts is not proof that the whole Unit excludes the concept; say what material or clarification is needed without inventing an answer.` +
+        ` Reject only clearly unrelated topics. Keep the selected Unit teaching boundary and every locked-homework restriction below; interpreting a typo never permits a direct homework answer.\n`
+      : '';
+    const systemPrompt = SAM_WRITING_POLICY + unitIntent + (lockedHomeworkMatch
       ? this.buildHomeworkConceptOnlyPrompt(lockedHomeworkMatch, { studentName, lessonTitle, lessonSubject }) +
         `\nSTRICT SOURCE RULE: Teach only from this selected lesson's material. If the concept is not covered, ask the student to select the relevant lesson; do not invent facts.\n${lessonContextSection}`
       :
@@ -2340,7 +2383,7 @@ export class ChatService {
         return {
           audioBase64: audioBuffer.toString('base64'),
           mimeType: opened.mimeType,
-          provider: 'openai-tts',
+          provider: opened.provider,
           voice: opened.voice,
           text: opened.text,
           targetLanguage: opened.targetLanguage,
@@ -2373,6 +2416,77 @@ export class ChatService {
       headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
+  }
+
+  private requestOpenAiTranscription(apiKey: string, boundary: string, body: Buffer, signal?: AbortSignal) {
+    return fetch('https://api.openai.com/v1/audio/transcriptions', {
+      method: 'POST',
+      signal,
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': `multipart/form-data; boundary=${boundary}`,
+      },
+      body,
+    });
+  }
+
+  private async requestRealtimeSpeech(
+    apiKey: string, text: string, voice: string, speed: number, instructions: string, format: string, signal?: AbortSignal,
+  ) {
+    const pcm = await this.generateRealtimeSpeech({ apiKey, text, voice, speed, instructions, signal });
+    const wav = pcmToWav(pcm);
+    const verification = await this.transcribeAudio(wav.toString('base64'), 'audio/wav', signal);
+    signal?.throwIfAborted();
+    if (!verification.success || !verification.text || !speechMatchesScript(text, verification.text)) {
+      // Diagnostics omit the spoken text unless SAM_VOICE_DEBUG=true is set temporarily.
+      const reason = !verification.success ? 'transcription-failed' : !verification.text ? 'empty-transcript' : 'script-mismatch';
+      const debug = String(process.env.SAM_VOICE_DEBUG || '').trim().toLowerCase() === 'true'
+        ? describeSpeechMismatch(text, verification.text || '') : undefined;
+      console.warn('Sam voice verification failed', { reason, scriptWords: spokenWords(text).length, heardWords: spokenWords(verification.text || '').length, audioSeconds: Math.round(pcm.length / 480) / 100, ...(debug ? { debug } : {}) });
+      throw new Error('Sam could not verify the generated audio against the approved script.');
+    }
+    return new Response(format === 'wav' ? wav : await encodeRealtimeMp3(pcm, signal));
+  }
+
+  private generateRealtimeSpeech(options: Parameters<typeof generateRealtimePcm>[0]) {
+    return generateRealtimePcm(options);
+  }
+
+  private requestElevenLabsSpeech(config: ElevenLabsVoiceConfig, options: Parameters<typeof requestElevenLabsSpeech>[1]) {
+    return requestElevenLabsSpeech(config, options);
+  }
+
+  // Returns null when ElevenLabs is unavailable so the caller can use the OpenAI voice instead.
+  private async openElevenLabsAudio(config: ElevenLabsVoiceConfig, text: string, languageCode: string, speed: number, format: string, signal?: AbortSignal) {
+    const wav = format === 'wav';
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      let retry = false;
+      try {
+        const res = await this.requestElevenLabsSpeech(config, {
+          text: elevenLabsSpeechText(text), languageCode, speed: elevenLabsSpeed(speed), format: wav ? 'pcm' : 'mp3', signal,
+        });
+        if (res.ok) {
+          return {
+            response: wav ? new Response(pcmToWav(Buffer.from(await res.arrayBuffer()))) : res,
+            mimeType: wav ? 'audio/wav' : 'audio/mpeg',
+            voice: config.voiceId,
+            provider: 'elevenlabs-tts',
+          };
+        }
+        retry = res.status === 429 || res.status >= 500;
+        const detail = await res.text().catch(() => '');
+        console.warn('ElevenLabs TTS failed', res.status, detail.slice(0, 300) || 'unknown error');
+      } catch (e) {
+        signal?.throwIfAborted();
+        retry = true;
+        console.warn('ElevenLabs TTS failed', e?.message || e);
+      }
+      if (!retry || attempt === 2) break;
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      signal?.throwIfAborted();
+    }
+    console.warn('Sam TTS: using the OpenAI voice because ElevenLabs is unavailable');
+    return null;
   }
 
   private async openTtsAudio(text: string, targetLanguage?: string, voice?: string, speed?: number, format?: string, subject = '', speechPrepared = false, signal?: AbortSignal) {
@@ -2416,16 +2530,27 @@ export class ChatService {
     if (!speechPrepared) spokenText = await this.prepareSpokenExplanation(spokenText, targetLanguage, subject, signal);
     signal?.throwIfAborted();
     if (spokenText.length > 2200) throw new Error('The spoken explanation is too long for one audio segment. Please ask Sam for a shorter explanation.');
-    const res = await this.requestOpenAiSpeech(apiKey, signal, {
+    const speechInstructions = languageName === 'English' ? ttsInstructions : `${ttsInstructions} ${isLanguageSubject(subject)
+      ? `Speak in ${languageName} using clear, correct language-subject pronunciation.`
+      : `Read the English and ${languageName} wording exactly as written; do not translate the English words while speaking. Sound relaxed and conversational, not formal or recited. Pronounce both languages naturally without switching into a separate narrator voice.`}`;
+    // Only Sam's voice moves to ElevenLabs; an explicitly different OpenAI voice (such as the teacher assistant's) is kept.
+    const samVoice = !String(voice || '').trim() || String(voice).trim().toLowerCase() === 'shimmer';
+    const elevenLabs = samVoice ? elevenLabsVoiceConfig() : null;
+    const elevenLabsCode = elevenLabs ? elevenLabsLanguage(targetLanguage) : null;
+    if (elevenLabs && elevenLabsCode) {
+      const opened = await this.openElevenLabsAudio(elevenLabs, spokenText, elevenLabsCode, ttsSpeed, responseFormat, signal);
+      if (opened) return { ...opened, text: spokenText, targetLanguage: String(targetLanguage || 'en-US').trim() };
+    }
+    const realtime = String(process.env.SAM_REALTIME_TTS_EXPERIMENT || '').trim().toLowerCase() === 'true';
+    const res = realtime ? await this.requestRealtimeSpeech(apiKey, spokenText, ttsVoice, ttsSpeed, speechInstructions, responseFormat, signal)
+      : await this.requestOpenAiSpeech(apiKey, signal, {
       model: ttsModel,
       input: spokenText,
       voice: ttsVoice,
       speed: ttsSpeed,
       response_format: responseFormat,
-      ...(ttsModel.startsWith('gpt-4o-mini-tts') ? { instructions: languageName === 'English' ? ttsInstructions : `${ttsInstructions} ${isLanguageSubject(subject)
-        ? `Speak in ${languageName} using clear, correct language-subject pronunciation.`
-        : `Read the English and ${languageName} wording exactly as written; do not translate the English words while speaking. Sound relaxed and conversational, not formal or recited. Pronounce both languages naturally without switching into a separate narrator voice.`}` } : {}),
-    });
+      ...(ttsModel.startsWith('gpt-4o-mini-tts') ? { instructions: speechInstructions } : {}),
+      });
 
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
@@ -2436,15 +2561,18 @@ export class ChatService {
       response: res,
       mimeType: responseFormat === 'wav' ? 'audio/wav' : 'audio/mpeg',
       voice: ttsVoice,
+      provider: 'openai-tts',
       text: spokenText,
       targetLanguage: String(targetLanguage || 'en-US').trim(),
     };
   }
 
-  async transcribeAudio(audioBase64: string, mimeType?: string): Promise<{ success: boolean; text?: string; error?: string }> {
+  async transcribeAudio(audioBase64: string, mimeType?: string, signal?: AbortSignal): Promise<{ success: boolean; text?: string; error?: string }> {
+    signal?.throwIfAborted();
     const source = String(audioBase64 || '').trim();
     if (!source) return { success: false, error: 'No audio payload provided.' };
-    if (!process.env.OPENAI_API_KEY) return { success: false, error: 'OpenAI API key is not configured on server.' };
+    const apiKey = process.env.OPENAI_API_KEY;
+    if (!apiKey) return { success: false, error: 'OpenAI API key is not configured on server.' };
 
     const cleanBase64 = source.includes(',') ? source.split(',').pop() || '' : source;
     let audioBuffer: Buffer;
@@ -2469,7 +2597,7 @@ export class ChatService {
       'audio/ogg;codecs=opus': 'ogg',
     };
     const fileExt = extByMime[safeMime] || 'webm';
-    const model = String(process.env.OPENAI_STT_MODEL || 'gpt-4o-mini-transcribe').trim();
+    const model = String(process.env.OPENAI_STT_MODEL || 'gpt-transcribe').trim();
     const boundary = `----AcademiXBoundary${Date.now()}${Math.random().toString(16).slice(2)}`;
 
     const chunks: Buffer[] = [];
@@ -2486,14 +2614,7 @@ export class ChatService {
 
     try {
       return await measurePerformanceStage('transcription', async () => {
-        const res = await fetch('https://api.openai.com/v1/audio/transcriptions', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
-            'Content-Type': `multipart/form-data; boundary=${boundary}`,
-          },
-          body: Buffer.concat(chunks),
-        });
+        const res = await this.requestOpenAiTranscription(apiKey, boundary, Buffer.concat(chunks), signal);
 
         if (!res.ok) {
           const errText = await res.text().catch(() => '');
@@ -2507,6 +2628,7 @@ export class ChatService {
         return { success: true, text };
       });
     } catch (e) {
+      signal?.throwIfAborted();
       console.warn('OpenAI transcription error', e?.message || e);
       return { success: false, error: 'Voice transcription service is unavailable right now.' };
     }

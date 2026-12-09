@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -36,7 +37,6 @@ class _StudentAiTutorScreenState extends ConsumerState<StudentAiTutorScreen> {
   final _inputCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
   final _explainBackCtrl = TextEditingController();
-  double _speed = 1.0;
   bool _showActions = false;
 
   @override
@@ -199,16 +199,16 @@ class _StudentAiTutorScreenState extends ConsumerState<StudentAiTutorScreen> {
                       overlayShape: const RoundSliderOverlayShape(overlayRadius: 10),
                     ),
                     child: Slider(
-                      value: _speed,
+                      value: talkState.speechRate,
                       min: 0.6,
                       max: 1.8,
                       divisions: 12,
                       activeColor: AiTutorColors.userBubbleStart,
-                      onChanged: (v) => setState(() => _speed = v),
+                      onChanged: (v) => unawaited(ref.read(talkToSamProvider.notifier).setSpeechRate(v)),
                     ),
                   ),
                 ),
-                Text('${_speed.toStringAsFixed(1)}x', style: const TextStyle(color: AiTutorColors.selectText, fontSize: 10, fontWeight: FontWeight.w600)),
+                Text('${talkState.speechRate.toStringAsFixed(1)}x', style: const TextStyle(color: AiTutorColors.selectText, fontSize: 10, fontWeight: FontWeight.w600)),
               ],
             ),
           ),
@@ -224,7 +224,7 @@ class _StudentAiTutorScreenState extends ConsumerState<StudentAiTutorScreen> {
               Expanded(
                 child: tutorState.lesson == null
                     ? const _SelectLessonPrompt()
-                    : _ChatArea(tutorState: tutorState, scrollCtrl: _scrollCtrl, onFollowupTap: _send, speed: _speed),
+                    : _ChatArea(tutorState: tutorState, scrollCtrl: _scrollCtrl, onFollowupTap: _send),
               ),
               // Rendered in-flow (not overlaid on the chat like before) so this text
               // never visually collides with chat bubbles behind it — matches web,
@@ -478,9 +478,8 @@ class _ChatArea extends StatelessWidget {
   final TutorState tutorState;
   final ScrollController scrollCtrl;
   final void Function(String) onFollowupTap;
-  final double speed;
 
-  const _ChatArea({required this.tutorState, required this.scrollCtrl, required this.onFollowupTap, required this.speed});
+  const _ChatArea({required this.tutorState, required this.scrollCtrl, required this.onFollowupTap});
 
   @override
   Widget build(BuildContext context) {
@@ -505,9 +504,9 @@ class _ChatArea extends StatelessWidget {
         itemBuilder: (context, i) {
           if (i >= tutorState.messages.length) {
             return tutorState.streamingReply.isEmpty ? const _TypingBubble()
-                : _MessageBubble(message: ChatMessage.ai(tutorState.streamingReply), speed: speed, streaming: true);
+                : _MessageBubble(message: ChatMessage.ai(tutorState.streamingReply), streaming: true);
           }
-          return _MessageBubble(message: tutorState.messages[i], speed: speed);
+          return _MessageBubble(message: tutorState.messages[i]);
         },
       ),
     );
@@ -544,11 +543,10 @@ class _TypingBubble extends StatelessWidget {
 
 class _MessageBubble extends ConsumerWidget {
   final ChatMessage message;
-  final double speed;
 
   final bool streaming;
 
-  const _MessageBubble({required this.message, required this.speed, this.streaming = false});
+  const _MessageBubble({required this.message, this.streaming = false});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -1616,8 +1614,8 @@ class _SamCaptionState extends ConsumerState<_SamCaption> {
 }
 
 /// Bottom panel of the full-screen Sam view: the reply caption (scrolls with
-/// her voice), status line, transcript, errors and the mic controls.
-class _TalkToSamPanel extends ConsumerStatefulWidget {
+/// her voice), status line, errors and the single mic control.
+class _TalkToSamPanel extends ConsumerWidget {
   final TalkToSamState talkState;
   final bool tutorSending;
   final String fallbackCaption;
@@ -1625,41 +1623,13 @@ class _TalkToSamPanel extends ConsumerStatefulWidget {
   const _TalkToSamPanel({required this.talkState, required this.tutorSending, required this.fallbackCaption});
 
   @override
-  ConsumerState<_TalkToSamPanel> createState() => _TalkToSamPanelState();
-}
-
-class _TalkToSamPanelState extends ConsumerState<_TalkToSamPanel> {
-  late final TextEditingController _transcript;
-
-  @override
-  void initState() {
-    super.initState();
-    _transcript = TextEditingController(text: widget.talkState.transcript);
-  }
-
-  @override
-  void didUpdateWidget(covariant _TalkToSamPanel oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (_transcript.text != widget.talkState.transcript) {
-      _transcript.value = TextEditingValue(
-        text: widget.talkState.transcript,
-        selection: TextSelection.collapsed(offset: widget.talkState.transcript.length),
-      );
-    }
-  }
-
-  @override
-  void dispose() {
-    _transcript.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final talkState = widget.talkState;
-    final thinking = talkState.busy || talkState.speaking || widget.tutorSending;
+  Widget build(BuildContext context, WidgetRef ref) {
+    final thinking = talkState.busy || talkState.speaking || tutorSending;
+    final micAction = talkState.recording ? 'Stop and send'
+        : talkState.busy || tutorSending ? 'Stop Sam replying'
+        : talkState.speaking ? 'Stop Sam speaking' : 'Ask by voice';
     final statusLabel = talkState.recording
-        ? '🎙️ Recording... tap Finish when you are done'
+        ? '🎙️ Listening... tap the mic again to send'
         : talkState.voicePlaying
             ? '🔊 Sam is talking...'
             : thinking
@@ -1681,8 +1651,8 @@ class _TalkToSamPanelState extends ConsumerState<_TalkToSamPanel> {
         : talkState.voicePlaying
             ? const Color(0xFF96FFBE)
             : Colors.white70;
-    final caption = widget.tutorSending ? widget.fallbackCaption
-        : talkState.caption.isNotEmpty ? talkState.caption : widget.fallbackCaption;
+    final caption = tutorSending ? fallbackCaption
+        : talkState.caption.isNotEmpty ? talkState.caption : fallbackCaption;
 
     return Container(
       padding: const EdgeInsets.all(12),
@@ -1722,72 +1692,24 @@ class _TalkToSamPanelState extends ConsumerState<_TalkToSamPanel> {
             ],
           ),
           const SizedBox(height: 8),
-          TextField(
-            controller: _transcript,
-            onChanged: (text) => ref.read(talkToSamProvider.notifier).updateTranscript(text),
-            enabled: !talkState.recording && !talkState.busy && !widget.tutorSending,
-            minLines: 1,
-            maxLines: 3,
-            style: const TextStyle(color: Colors.white, fontSize: 13),
-            decoration: const InputDecoration(
-              labelText: 'Review your question',
-              hintText: 'Record or type a question',
-              labelStyle: TextStyle(color: Color(0xFFDCE4FF)),
-              hintStyle: TextStyle(color: Color(0xFFAABBE0)),
-              border: OutlineInputBorder(),
-              isDense: true,
-            ),
-          ),
           if (talkState.error?.isNotEmpty == true)
             Padding(
               padding: const EdgeInsets.only(top: 8),
-              child: Row(
-                children: [
-                  Expanded(child: Text(talkState.error!, style: const TextStyle(color: Color(0xFFFFB0C0), fontSize: 12))),
-                  const SizedBox(width: 10),
-                  ElevatedButton(
-                    onPressed:
-                        (talkState.busy || talkState.recording) ? null : () => ref.read(talkToSamProvider.notifier).startRecording(),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xCC325AB4),
-                      foregroundColor: const Color(0xFFF0F6FF),
-                      side: const BorderSide(color: Color(0x8078B4FF)),
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                    ),
-                    child: const Text('Try Again', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                  ),
-                ],
-              ),
+              child: Text(talkState.error!, style: const TextStyle(color: Color(0xFFFFB0C0), fontSize: 12)),
             ),
           const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: ElevatedButton.icon(
-                  onPressed: talkState.busy || widget.tutorSending ? null : () {
-                    final sam = ref.read(talkToSamProvider.notifier);
-                    if (talkState.recording) {
-                      sam.stopRecordingForReview();
-                    } else {
-                      sam.startRecording();
-                    }
-                  },
-                  icon: Icon(talkState.recording ? Icons.stop_rounded : Icons.mic_rounded),
-                  label: Text(talkState.recording ? 'Finish' : 'Record'),
-                ),
+          Center(
+            child: IconButton.filled(
+              tooltip: micAction,
+              onPressed: () => unawaited(ref.read(talkToSamProvider.notifier).toggleRecording()),
+              icon: Icon(talkState.recording || thinking ? Icons.stop_rounded : Icons.mic_rounded),
+              iconSize: 28,
+              padding: const EdgeInsets.all(14),
+              style: IconButton.styleFrom(
+                backgroundColor: talkState.recording ? const Color(0xFFDC5064) : const Color(0xFF5167DE),
+                foregroundColor: Colors.white,
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: ElevatedButton(
-                  onPressed: widget.tutorSending || talkState.speaking || talkState.busy
-                      ? () => ref.read(talkToSamProvider.notifier).stopResponse()
-                      : talkState.recording || talkState.transcript.trim().isEmpty
-                          ? null
-                          : () => ref.read(talkToSamProvider.notifier).sendTranscript(),
-                  child: Text(widget.tutorSending || talkState.speaking || talkState.busy ? 'Stop' : 'Send'),
-                ),
-              ),
-            ],
+            ),
           ),
         ],
       ),

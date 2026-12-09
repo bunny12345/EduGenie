@@ -8,7 +8,7 @@ const path = require('node:path');
 const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1]);
 const jpeg = Buffer.from([255, 216, 255, 224, 1]);
 const calls = [];
-let modelReply = '{"score":87,"feedback":"Good reasoning. Check the final calculation."}';
+let modelReply = '{"score":87,"feedback":"Good reasoning. Check the final calculation.","calculations":[]}';
 let modelAvailable = true;
 const originalLoad = Module._load;
 Module._load = function (request, parent, isMain) {
@@ -69,10 +69,15 @@ async function main() {
   const result = await controller.aiGradeHomework(req, 'hw');
   assert.deepEqual(result, { success: true, score: 87, feedback: 'Good reasoning. Check the final calculation.' });
   let payload = calls.find((call) => call.url.includes('openai.com')).body;
-  assert.equal(payload.response_format, undefined, 'Existing teaching/grading calls must not be forced into JSON mode');
+  assert.deepEqual(payload.response_format, { type: 'json_object' }, 'Grading requires structured evidence and verification');
+  assert.equal(payload.reasoning_effort, 'medium');
+  assert.equal(payload.max_completion_tokens, 4096);
+  const reviewPayload = calls.filter((call) => call.url.includes('openai.com'))[1].body;
+  assert.match(reviewPayload.messages[0].content, /independent verification reviewer/);
+  assert.deepEqual(reviewPayload.messages[1].content.slice(1), payload.messages[1].content.slice(1), 'Both passes must inspect the same original images');
   assert.match(payload.messages[0].content, /FIRST 1 image/);
   assert.deepEqual(payload.messages[1].content, [
-    { type: 'text', text: "Student's written answer:\nOne half.\n\nThe student submitted 1 image(s) of their work — review them closely against the assignment." },
+    { type: 'text', text: "STUDENT'S WRITTEN ANSWER:\nOne half.\n\nThe student submitted 1 image(s) of their work." },
     { type: 'image_url', image_url: { url: `data:image/png;base64,${png.toString('base64')}` } },
     { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${jpeg.toString('base64')}` } },
   ]);
@@ -120,7 +125,7 @@ async function main() {
   homework = { id: 'hw-local', latest_attachment_urls: ['/uploads/answer.jpg?cache=1'] };
   calls.length = 0;
   assert.equal((await controller.aiGradeHomework(req, homework.id)).success, true);
-  assert.equal(calls.length, 1, 'Local uploads must load from disk even with URL query parameters');
+  assert.equal(calls.length, 2, 'Local uploads must load from disk for both grading passes even with URL query parameters');
   assert.equal(calls[0].body.messages[1].content[1].image_url.url, `data:image/jpeg;base64,${jpeg.toString('base64')}`);
 
   for (const reply of [

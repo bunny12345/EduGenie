@@ -23,7 +23,6 @@ class TalkToSamState {
   final bool recording;
   final bool speaking;
   final bool busy; // transcribing / waiting for AI reply
-  final String transcript;
   final String? error;
   final bool sessionActive;
   // Which chat message's own "Play Voice" button (if any) is currently
@@ -36,19 +35,20 @@ class TalkToSamState {
   final bool voicePlaying;
   // Raw text Sam is currently speaking (shown as the scrolling caption).
   final String caption;
+  final double speechRate;
 
   const TalkToSamState({
     this.open = false,
     this.recording = false,
     this.speaking = false,
     this.busy = false,
-    this.transcript = '',
     this.error,
     this.sessionActive = false,
     this.loadingMessageId,
     this.playingMessageId,
     this.voicePlaying = false,
     this.caption = '',
+    this.speechRate = 1,
   });
 
   TalkToSamState copyWith({
@@ -56,7 +56,6 @@ class TalkToSamState {
     bool? recording,
     bool? speaking,
     bool? busy,
-    String? transcript,
     String? error,
     bool? sessionActive,
     String? loadingMessageId,
@@ -65,26 +64,27 @@ class TalkToSamState {
     bool clearPlayingMessageId = false,
     bool? voicePlaying,
     String? caption,
+    double? speechRate,
   }) =>
       TalkToSamState(
         open: open ?? this.open,
         recording: recording ?? this.recording,
         speaking: speaking ?? this.speaking,
         busy: busy ?? this.busy,
-        transcript: transcript ?? this.transcript,
         error: error,
         sessionActive: sessionActive ?? this.sessionActive,
         loadingMessageId: clearLoadingMessageId ? null : (loadingMessageId ?? this.loadingMessageId),
         playingMessageId: clearPlayingMessageId ? null : (playingMessageId ?? this.playingMessageId),
         voicePlaying: voicePlaying ?? this.voicePlaying,
         caption: caption ?? this.caption,
+        speechRate: speechRate ?? this.speechRate,
       );
 }
 
 final talkToSamAudioPlayerProvider = Provider<AudioPlayer>((ref) => AudioPlayer());
 final talkToSamRecorderProvider = Provider<AudioRecorder>((ref) => AudioRecorder());
 
-/// "Talk to Sam" records on demand and lets the student review before sending.
+/// "Talk to Sam" records on the first mic tap and sends on the second.
 /// Recording uses `record`'s cross-platform PCM16 stream (wrapped as WAV
 /// before upload); playback uses `audioplayers` with in-memory bytes.
 class TalkToSamNotifier extends Notifier<TalkToSamState> {
@@ -100,6 +100,7 @@ class TalkToSamNotifier extends Notifier<TalkToSamState> {
   Completer<void>? _audioDone;
   StreamSubscription<Uint8List>? _recordingSub;
   final List<int> _pcmBuffer = [];
+  ({String subject, String? lessonId})? _recordingContext;
 
   // Queued speech requests — mirrors web's `samSpeakQueueRef`: if `speak()`
   // is called while audio is already playing (e.g. a message's own "Play
@@ -175,7 +176,27 @@ class TalkToSamNotifier extends Notifier<TalkToSamState> {
     if (env == null) return null;
     if (_player.state != PlayerState.playing || !_anchorClock.isRunning) return (level: 0, bright: 0.4);
     final sinceAnchor = math.min(_anchorClock.elapsedMilliseconds, 400);
-    return env.at(_anchorPosition + Duration(milliseconds: sinceAnchor));
+    return env.at(_anchorPosition + Duration(milliseconds: (sinceAnchor * state.speechRate).round()));
+  }
+
+  Future<void> setSpeechRate(double rate) async {
+    if (!rate.isFinite || rate < 0.6 || rate > 1.8) {
+      throw ArgumentError.value(rate, 'rate');
+    }
+    final oldRate = state.speechRate;
+    if (_anchorClock.isRunning) {
+      _anchorPosition += Duration(milliseconds: (math.min(_anchorClock.elapsedMilliseconds, 400) * oldRate).round());
+      _anchorClock.reset();
+    }
+    state = state.copyWith(speechRate: rate, error: state.error);
+    try {
+      await _player.setPlaybackRate(rate);
+    } catch (error, stack) {
+      debugPrint('Sam speed change failed: $error\n$stack');
+      if (ref.mounted && state.speechRate == rate) {
+        state = state.copyWith(speechRate: oldRate, error: 'Unable to change Sam’s speed. Please try again.');
+      }
+    }
   }
 
   Future<void> togglePopup() async {
@@ -186,10 +207,10 @@ class TalkToSamNotifier extends Notifier<TalkToSamState> {
       ref.read(tutorProvider.notifier).stopSending();
       await _stopRecordingSilently();
       _speakQueue.clear();
-      state = const TalkToSamState();
+      state = TalkToSamState(speechRate: state.speechRate);
       return;
     }
-    state = state.copyWith(open: true, sessionActive: true, error: '', transcript: '');
+    state = state.copyWith(open: true, sessionActive: true, error: '');
     final lessonTitle = ref.read(tutorProvider).lesson?.title ?? '';
     final greeting = lessonTitle.isNotEmpty
         ? "Hey! Ready to continue with $lessonTitle? Ask me anything or just say teach me and I'll start!"
@@ -261,7 +282,7 @@ class TalkToSamNotifier extends Notifier<TalkToSamState> {
       _totalCharacters = chunks.fold(0, (sum, chunk) => sum + chunk.length);
       final streaming = ref.read(samVoiceStreamServerProvider);
       Future<SamVoice> prepare(String chunk) => prepareSamVoice(service, streaming, chunk, studentId,
-        targetLanguage: language, speed: 1.15, subject: subject, speechPrepared: speechPrepared, cancel: cancel);
+        targetLanguage: language, speed: 1, subject: subject, speechPrepared: speechPrepared, cancel: cancel);
       var pending = language == 'en-US' && voiceStart?['text'] == chunks.first
           ? Future<SamVoice>.value((
               tts: voiceStart,
@@ -307,6 +328,8 @@ class TalkToSamNotifier extends Notifier<TalkToSamState> {
         if (playbackError != null) throw playbackError!;
         // Streamed MP3 has no waveform to analyse; the avatar uses procedural lip-sync.
         _envelope = source is BytesSource && source.mimeType == 'audio/wav' ? VoiceEnvelope.fromWav(source.bytes) : null;
+        await _player.setPlaybackRate(state.speechRate);
+        if (!valid()) return;
         await _player.resume();
         if (i == 0) diagnostics.finish(startupTimer, stage: PerformanceStage.samVoiceStartup, outcome: PerformanceOutcome.success);
         await completer.future;
@@ -372,6 +395,7 @@ class TalkToSamNotifier extends Notifier<TalkToSamState> {
   Future<void> startRecording() async {
     if (!state.sessionActive || state.recording || state.busy || ref.read(tutorProvider).sending) return;
     final revision = ++_inputRevision;
+    final tutor = ref.read(tutorProvider);
     stopSpeaking();
     state = state.copyWith(busy: true, error: '');
     try {
@@ -398,7 +422,16 @@ class TalkToSamNotifier extends Notifier<TalkToSamState> {
         await _stopRecordingSilently();
         return;
       }
-      state = state.copyWith(recording: true, busy: false, error: '', transcript: '');
+      final current = ref.read(tutorProvider);
+      if (current.subject != tutor.subject || current.lesson?.id != tutor.lesson?.id) {
+        await _stopRecordingSilently();
+        if (ref.mounted && revision == _inputRevision) {
+          state = state.copyWith(busy: false, error: 'The selected unit changed. Please record your question again.');
+        }
+        return;
+      }
+      _recordingContext = (subject: tutor.subject, lessonId: tutor.lesson?.id);
+      state = state.copyWith(recording: true, busy: false, error: '');
       _recordingSub = stream.listen(_pcmBuffer.addAll);
     } catch (e) {
       if (ref.mounted && revision == _inputRevision) {
@@ -407,29 +440,42 @@ class TalkToSamNotifier extends Notifier<TalkToSamState> {
     }
   }
 
-  Future<void> stopRecordingForReview() async {
+  Future<void> toggleRecording() async {
+    if (state.recording) {
+      await stopRecordingAndSend();
+    } else if (state.busy || state.speaking || ref.read(tutorProvider).sending) {
+      stopResponse();
+    } else {
+      await startRecording();
+    }
+  }
+
+  Future<void> stopRecordingAndSend() async {
     if (!state.recording) return;
     final revision = _inputRevision;
+    final context = _recordingContext;
+    _recordingContext = null;
     state = state.copyWith(recording: false, busy: true);
-    await _stopRecordingSilently();
-    if (!ref.mounted || revision != _inputRevision) return;
-
-    final pcmBytes = Uint8List.fromList(_pcmBuffer);
-    _pcmBuffer.clear();
-    if (pcmBytes.isEmpty) {
-      state = state.copyWith(busy: false, error: 'I could not catch that. Try again!');
-      return;
-    }
-
-    final studentId = ref.read(sessionProvider).value?.userId ?? '';
-    if (studentId.isEmpty) {
-      state = state.copyWith(busy: false);
-      return;
-    }
-
     try {
+      await _stopRecordingSilently(throwOnError: true);
+      if (!ref.mounted || revision != _inputRevision || !state.sessionActive) return;
+      final pcmBytes = Uint8List.fromList(_pcmBuffer);
+      _pcmBuffer.clear();
+      if (pcmBytes.isEmpty) {
+        state = state.copyWith(busy: false, error: 'I could not catch that. Try again!');
+        return;
+      }
+      final studentId = ref.read(sessionProvider).value?.userId ?? '';
+      if (studentId.isEmpty) {
+        state = state.copyWith(busy: false, error: 'Your session is unavailable. Please sign in again.');
+        return;
+      }
       final wavBytes = wrapPcm16AsWav(pcmBytes, sampleRate: 16000, numChannels: 1);
       final tutor = ref.read(tutorProvider);
+      if (context == null || context.subject != tutor.subject || context.lessonId != tutor.lesson?.id) {
+        state = state.copyWith(busy: false, error: 'The selected unit changed. Please record your question again.');
+        return;
+      }
       final res = await ref.read(chatApiServiceProvider).transcribeTutorAudio(studentId, {
         'audioBase64': base64Encode(wavBytes),
         'mimeType': 'audio/wav',
@@ -439,7 +485,7 @@ class TalkToSamNotifier extends Notifier<TalkToSamState> {
       });
       if (!ref.mounted || revision != _inputRevision || !state.sessionActive) return;
       if (ref.read(tutorProvider).subject != tutor.subject || ref.read(tutorProvider).lesson?.id != tutor.lesson?.id) {
-        state = state.copyWith(busy: false);
+        state = state.copyWith(busy: false, error: 'The selected unit changed. Please record your question again.');
         return;
       }
       final text = (res['text'] as String? ?? '').trim();
@@ -447,24 +493,22 @@ class TalkToSamNotifier extends Notifier<TalkToSamState> {
         state = state.copyWith(busy: false, error: 'I could not catch that. Try again!');
         return;
       }
-      state = state.copyWith(busy: false, transcript: text);
-    } catch (e) {
+      state = state.copyWith(busy: false);
+      await sendVoiceQuestion(text);
+    } catch (error, stack) {
+      debugPrint('Sam voice input failed: $error\n$stack');
       if (ref.mounted && revision == _inputRevision) {
         state = state.copyWith(busy: false, error: 'Voice input failed. Please try again.');
       }
     }
   }
 
-  void updateTranscript(String text) {
-    state = state.copyWith(transcript: text);
-  }
-
-  Future<void> sendTranscript() async {
-    final text = state.transcript.trim();
+  Future<void> sendVoiceQuestion(String question) async {
+    final text = question.trim();
     if (text.isEmpty || state.busy || state.recording || ref.read(tutorProvider).sending) return;
     final revision = ++_inputRevision;
     stopSpeaking();
-    state = state.copyWith(transcript: '', caption: '');
+    state = state.copyWith(caption: '');
     if (ref.read(tutorProvider).explainBackActive) {
       state = state.copyWith(open: false, sessionActive: false);
       await ref.read(tutorProvider.notifier).submitExplainBack(text);
@@ -490,14 +534,16 @@ class TalkToSamNotifier extends Notifier<TalkToSamState> {
     state = state.copyWith(busy: false);
   }
 
-  Future<void> _stopRecordingSilently() async {
+  Future<void> _stopRecordingSilently({bool throwOnError = false}) async {
     try {
       await _recorder?.stop();
-    } catch (_) {
-      /* ignore */
+    } catch (error, stack) {
+      debugPrint('Sam recording stop failed: $error\n$stack');
+      if (throwOnError) rethrow;
+    } finally {
+      await _recordingSub?.cancel();
+      _recordingSub = null;
     }
-    await _recordingSub?.cancel();
-    _recordingSub = null;
   }
 }
 

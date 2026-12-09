@@ -140,6 +140,19 @@ cmd_db_bootstrap() {
 }
 
 make_env() {
+  local experiment="${SAM_REALTIME_TTS_EXPERIMENT:-false}"
+  case "$experiment" in
+    true|false) ;;
+    *) echo "SAM_REALTIME_TTS_EXPERIMENT must be true or false." >&2; return 1 ;;
+  esac
+  local tts_provider="${SAM_TTS_PROVIDER:-openai}"
+  case "$tts_provider" in
+    openai) ;;
+    elevenlabs)
+      grep -q '^ELEVENLABS_API_KEY=.' "$REPO/backend/.env" 2>/dev/null \
+        || { echo "SAM_TTS_PROVIDER=elevenlabs needs ELEVENLABS_API_KEY in backend/.env." >&2; return 1; } ;;
+    *) echo "SAM_TTS_PROVIDER must be openai or elevenlabs." >&2; return 1 ;;
+  esac
   mkdir -p "$CONF"
   local keys service jwt
   keys="$(supabase projects api-keys --project-ref "$DEV_REF" --reveal --output json)"
@@ -162,7 +175,17 @@ make_env() {
       echo "PUSH_SCHEDULER_DISABLED=true"
       # Only the approved shared AI settings are copied; production database, mail,
       # SMS, push and owner credentials are deliberately NOT copied.
-      grep -E '^(OPENAI_API_KEY|OPENAI_CHAT_MODEL|OPENAI_EMBEDDING_MODEL|LLM_PROVIDER)=' "$REPO/backend/.env" || true
+      # The dev host has no Ollama, so a local LLM_PROVIDER/OPENAI_CHAT_MODEL is not copied; dev follows production's OpenAI settings.
+      grep -E '^(OPENAI_API_KEY|OPENAI_EMBEDDING_MODEL)=' "$REPO/backend/.env" || true
+      echo "LLM_PROVIDER=openai"
+      echo "OPENAI_TTS_INSTRUCTIONS=Use a youthful, bright, light female voice with a naturally higher register. Sound like a friendly teenage tutor: warm, lively and encouraging, without sounding squeaky or exaggerated. Speak clearly at the requested speed, with gentle, natural expression."
+      if [ "$experiment" = true ]; then
+        echo "SAM_REALTIME_TTS_EXPERIMENT=true"
+      fi
+      if [ "$tts_provider" = elevenlabs ]; then
+        echo "SAM_TTS_PROVIDER=elevenlabs"
+        grep -E '^(ELEVENLABS_API_KEY|ELEVENLABS_VOICE_ID|ELEVENLABS_MODEL_ID|ELEVENLABS_BASE_URL)=' "$REPO/backend/.env" || true
+      fi
     } > "$ENV_FILE"
   )
   chmod 600 "$ENV_FILE"

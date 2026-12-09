@@ -13,9 +13,11 @@ releasing to production. It uses **fake data only**; no production data is copie
 | Backups / DR / auto scaling | **none, by design** | planned (see `docs/scaling-disaster-recovery-plan.md`) |
 
 Data and credentials are isolated: separate database, service key, session-signing
-secret, SSH key and security group. The dev backend gets **only** the OpenAI
-settings from `backend/.env` (shared by your decision, so AI usage is billed to
-the same account). Email, SMS, push and owner credentials are **not** copied, so
+secret, SSH key and security group. The dev backend gets **only** the OpenAI API
+key and embedding setting from `backend/.env` (shared by your decision, so AI
+usage is billed to the same account); it always uses OpenAI with the backend's
+default chat model, as production does, so a local Ollama setting is not copied.
+Email, SMS, push and owner credentials are **not** copied, so
 dev cannot message real people. Consequences: OTP/email verification and push
 notifications do not work in dev, which is why accounts are seeded directly.
 
@@ -125,6 +127,42 @@ the debug APK is dev-only. iOS/TestFlight automation is not included.
 Run this from the branch you want to test. The website is built against the dev API
 and dev database; the script **refuses** to continue if the build contains the
 production Supabase project id. **Never use `infra/aws/deploy.sh`**: it targets production.
+
+### Testing the new Sam voice on the dev website
+
+If the dev host is stopped, start it using the procedure above. From `infra/dev`,
+deploy the backend with the experiment enabled:
+
+```bash
+SAM_REALTIME_TTS_EXPERIMENT=true ./dev.sh deploy backend
+```
+
+This selects GPT-Realtime 2.1 mini for voice output. It changes only the dev
+backend; an already deployed dev website does not need a rebuild. Every dev
+deploy requests the same brighter, youthful speaking style as production; the
+actual OpenAI voice remains `shimmer` and may vary by model.
+
+Sign in at `https://dev.academix.now` with a seeded student account. Use a short
+English prompt in Quick Sam, then try Unit Tutor and a regional-language reply.
+Check that Sam reads the approved reply, lip movement follows playback, and
+Stop prevents queued audio from restarting. The new path can start more slowly
+because it checks the entire clip before playback. Use fake data only.
+
+To restore the standard dev settings and voice, run
+`SAM_REALTIME_TTS_EXPERIMENT=false ./dev.sh deploy backend`. This does not
+change any production settings or mobile builds.
+
+To test the ElevenLabs voice, add `ELEVENLABS_API_KEY` (and optionally
+`ELEVENLABS_VOICE_ID`) to your local, untracked `backend/.env`, then run:
+
+```bash
+SAM_TTS_PROVIDER=elevenlabs ./dev.sh deploy backend
+```
+
+Only the ElevenLabs settings are copied to dev in addition to the usual AI
+settings. Every deploy rewrites the dev environment, so include the variable
+each time you want ElevenLabs; deploying without it returns dev to the OpenAI
+voice.
 
 ### Test accounts (fake)
 

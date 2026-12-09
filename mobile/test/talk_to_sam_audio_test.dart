@@ -29,8 +29,15 @@ class _Player implements AudioPlayer {
   final positions = StreamController<Duration>.broadcast();
   final durations = StreamController<Duration>.broadcast();
   final sources = <Source>[];
+  final rates = <double>[];
   int plays = 0;
   bool failSource = false;
+  bool failRate = false;
+  @override
+  Future<void> setPlaybackRate(double rate) async {
+    if (failRate) throw StateError('rate change failed');
+    rates.add(rate);
+  }
   @override
   Stream<PlayerState> get onPlayerStateChanged => const Stream.empty();
   @override
@@ -63,15 +70,20 @@ class _Player implements AudioPlayer {
 class _Recorder implements AudioRecorder {
   final samples = StreamController<Uint8List>.broadcast();
   int starts = 0;
+  bool permission = true;
+  bool failStop = false;
   @override
-  Future<bool> hasPermission({bool request = true}) async => true;
+  Future<bool> hasPermission({bool request = true}) async => permission;
   @override
   Future<Stream<Uint8List>> startStream(RecordConfig config) async {
     starts++;
     return samples.stream;
   }
   @override
-  Future<String?> stop() async => null;
+  Future<String?> stop() async {
+    if (failStop) throw StateError('recording stop failed');
+    return null;
+  }
   @override
   Future<void> dispose() => samples.close();
   @override
@@ -79,11 +91,19 @@ class _Recorder implements AudioRecorder {
 }
 
 class _Tutor extends TutorNotifier {
+  final explanations = <String>[];
   @override
   TutorState build() {
     super.build();
     return const TutorState(subject: 'Science', lesson: CurriculumLesson(id: 'unit', title: 'Plants', subject: 'Science'));
   }
+
+  void changeUnit() => state = const TutorState(subject: 'Science', lesson: CurriculumLesson(id: 'other', title: 'Energy', subject: 'Science'));
+
+  void enableExplainBack() => state = TutorState(subject: state.subject, lesson: state.lesson, explainBackActive: true);
+
+  @override
+  Future<void> submitExplainBack(String explanation) async => explanations.add(explanation);
 }
 
 class _Chat extends ChatApiService {
@@ -93,6 +113,7 @@ class _Chat extends ChatApiService {
   final subjects = <String>[];
   final texts = <String>[];
   final preparedFlags = <bool>[];
+  final speeds = <double>[];
   final cancelTokens = <CancelToken?>[];
   final scripts = <String>[];
   Completer<Map<String, dynamic>>? pendingScript;
@@ -152,6 +173,7 @@ class _Chat extends ChatApiService {
     subjects.add(subject);
     texts.add(text);
     preparedFlags.add(speechPrepared);
+    speeds.add(speed);
     cancelTokens.add(cancelToken);
     requests.add(result);
     return result.future;
@@ -209,6 +231,7 @@ void main() {
     await container.read(sessionProvider.future);
     container.listen(examAccessProvider, (_, _) {});
     await container.read(examAccessProvider.future);
+    container.listen(tutorProvider, (_, _) {});
     notifier = container.read(talkToSamProvider.notifier);
   });
   tearDown(() {
@@ -226,8 +249,7 @@ void main() {
       final rest = List.filled(20, 'Keep thinking about the concept.').join(' ');
       final text = mode == 'short' ? 'An approved hint.' : 'An approved hint \u{1f355}. $rest';
       final result = {'reply': text, 'speechLanguage': 'en-US', 'speechSubject': 'Science'};
-      notifier.updateTranscript('Explain plants');
-      final send = notifier.sendTranscript();
+      final send = notifier.sendVoiceQuestion('Explain plants');
       expect(chat.voiceOptions, [true]);
       chat.approvedReplies.single!(result);
       expect(container.read(tutorProvider).approvedReply, text);
@@ -333,6 +355,34 @@ void main() {
     expect(notifier.voiceProgress.value, 1);
     expect(container.read(talkToSamProvider).speaking, isFalse);
     expect(timingLogs, hasLength(1));
+  });
+
+  test('Tutor speed changes affect pending audio, active playback and later segments once', () async {
+    final speaking = notifier.speak('First small step. ${List.filled(20, 'Keep learning about plants.').join(' ')}');
+    await notifier.setSpeechRate(0.6);
+    chat.requests.first.complete(_tts());
+    await _flush();
+    expect(player.rates.last, 0.6);
+    expect(player.plays, 1);
+    await notifier.setSpeechRate(1.8);
+    expect(player.rates.last, 1.8);
+    player.complete.add(null);
+    await _flush();
+    chat.requests.last.complete(_tts());
+    await _flush();
+    expect(player.rates.last, 1.8);
+    expect(chat.speeds, [1, 1], reason: 'speed is applied by playback, not synthesis as well');
+    expect(player.plays, 2);
+    player.complete.add(null);
+    await speaking;
+  });
+
+  test('Tutor speed errors stay visible and keep the previous selection', () async {
+    await notifier.setSpeechRate(0.8);
+    player.failRate = true;
+    await notifier.setSpeechRate(1.4);
+    expect(container.read(talkToSamProvider).speechRate, 0.8);
+    expect(container.read(talkToSamProvider).error, contains('Unable to change Sam'));
   });
 
   test('regional Tutor prepares the whole approved explanation once and cancels unused audio on Stop', () async {
@@ -444,7 +494,7 @@ void main() {
     expect(container.read(talkToSamProvider).speaking, isFalse);
   });
 
-  test('recording is manual, transcript is reviewed, and Stop blocks a late reply', () async {
+  test('the mic records on first tap, sends on second tap and stops a late reply', () async {
     await notifier.togglePopup();
     chat.requests.single.complete(_tts());
     await _flush();
@@ -452,7 +502,7 @@ void main() {
     await _flush();
     expect(recorder.starts, 0);
 
-    await notifier.startRecording();
+    await notifier.toggleRecording();
     recorder.samples.add(Uint8List.fromList([255, 127, 255, 127]));
     await Future<void>.delayed(const Duration(milliseconds: 700));
     recorder.samples.add(Uint8List.fromList([0, 0, 0, 0]));
@@ -461,19 +511,14 @@ void main() {
     await _flush();
     expect(container.read(talkToSamProvider).recording, isTrue);
     expect(chat.transcription.isCompleted, isFalse);
-    final finish = notifier.stopRecordingForReview();
+    final finish = notifier.toggleRecording();
     await _flush();
     chat.transcription.complete({'text': 'Explain plants'});
-    await finish;
-    expect(container.read(talkToSamProvider).transcript, 'Explain plants');
-    expect(chat.sent, isEmpty);
-
-    notifier.updateTranscript('Explain plant roots');
-    final send = notifier.sendTranscript();
-    expect(chat.sent, ['Explain plant roots']);
-    notifier.stopResponse();
+    await _flush();
+    expect(chat.sent, ['Explain plants']);
+    await notifier.toggleRecording();
     chat.replies.single.complete({'reply': 'Late answer'});
-    await send;
+    await finish;
     expect(chat.requests.length, 1);
     expect(container.read(tutorProvider).messages.any((m) => m.text == 'Late answer'), isFalse);
     expect(container.read(tutorProvider).sending, isFalse);
@@ -486,12 +531,67 @@ void main() {
     await notifier.startRecording();
     recorder.samples.add(Uint8List.fromList([0, 0]));
     await _flush();
-    final finish = notifier.stopRecordingForReview();
+    final finish = notifier.toggleRecording();
     await _flush();
     await notifier.togglePopup();
     chat.transcription.complete({'text': 'Old question'});
     await finish;
-    expect(container.read(talkToSamProvider).transcript, isEmpty);
+    expect(container.read(talkToSamProvider).recording, isFalse);
     expect(chat.sent, isEmpty);
+  });
+
+  for (final mode in ['empty-audio', 'empty-text', 'stop-transcription', 'change-unit', 'change-unit-after-transcription', 'recorder-error']) {
+    test('the mic never sends for $mode and remains retryable', () async {
+      await notifier.togglePopup();
+      notifier.stopSpeaking();
+      chat.requests.single.complete(_tts());
+      await _flush();
+      await notifier.toggleRecording();
+      if (mode != 'empty-audio') {
+        recorder.samples.add(Uint8List.fromList([0, 1, 0, 1]));
+        await _flush();
+      }
+      if (mode == 'change-unit') (container.read(tutorProvider.notifier) as _Tutor).changeUnit();
+      if (mode == 'recorder-error') recorder.failStop = true;
+      final finish = notifier.toggleRecording();
+      await _flush();
+      if (mode == 'stop-transcription') await notifier.toggleRecording();
+      if (mode == 'change-unit-after-transcription') (container.read(tutorProvider.notifier) as _Tutor).changeUnit();
+      chat.transcription.complete({'text': mode == 'empty-text' ? '' : 'Explain plants'});
+      await finish;
+      expect(chat.sent, isEmpty);
+      expect(container.read(talkToSamProvider).recording, isFalse);
+      expect(container.read(talkToSamProvider).busy, isFalse);
+      if (mode != 'stop-transcription') expect(container.read(talkToSamProvider).error, isNotEmpty);
+    });
+  }
+
+  test('the mic shows permission denial without starting recording', () async {
+    await notifier.togglePopup();
+    notifier.stopSpeaking();
+    chat.requests.single.complete(_tts());
+    recorder.permission = false;
+    await notifier.toggleRecording();
+    expect(recorder.starts, 0);
+    expect(container.read(talkToSamProvider).error, contains('Microphone permission denied'));
+    expect(chat.sent, isEmpty);
+  });
+
+  test('the second mic tap sends Explain Back to its existing evaluation flow', () async {
+    await notifier.togglePopup();
+    notifier.stopSpeaking();
+    chat.requests.single.complete(_tts());
+    final tutor = container.read(tutorProvider.notifier) as _Tutor;
+    tutor.enableExplainBack();
+    await notifier.toggleRecording();
+    recorder.samples.add(Uint8List.fromList([0, 1]));
+    await _flush();
+    final finish = notifier.toggleRecording();
+    await _flush();
+    chat.transcription.complete({'text': 'Plants use sunlight'});
+    await finish;
+    expect(tutor.explanations, ['Plants use sunlight']);
+    expect(chat.sent, isEmpty);
+    expect(container.read(talkToSamProvider).open, isFalse);
   });
 }
