@@ -340,6 +340,11 @@ a suggested score and corrections for teacher review; Submit is still required
 to publish the grade. Missing/unreadable images, AI service failures and invalid
 grading responses show errors rather than guessed grades. Deploy the updated
 backend for image recognition in both the website and Flutter app.
+Server-side exam-marking profiles check language spelling/punctuation/grammar,
+essential mathematical working, subject facts/reasoning and visible diagrams.
+Feedback lists distinct evidenced errors concisely; deductions follow the task
+and teacher criteria, not arbitrary step counts or artistic neatness. These
+marking updates require backend deployment only; the review/Submit flow is unchanged.
 
 ## Strict mock exams
 

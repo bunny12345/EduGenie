@@ -225,6 +225,96 @@ test('invalid calculation evidence cannot bypass the verification stage', async 
   }
 });
 
+test('language correction checks original mechanics and local corrections in both grading passes', async () => {
+  for (const subject of ['English', 'Telugu', 'French', 'Hindi literature']) {
+    const answer = 'my freind went home she was tierd';
+    const fixture = controllerFixture(
+      { id: 'language', subject, class_name: 'Class 7', note: 'Write two complete sentences about a friend.' },
+      { answers: { text: answer } },
+    );
+    const result = await fixture.controller.aiGradeHomework(request, 'language');
+    assert.equal(result.success, true);
+    assert.equal(fixture.gradingCalls.length, 2);
+    for (const { messages } of fixture.gradingCalls) {
+      assert.match(messages[0].content, /Use the language profile as the starting point/);
+      assert.match(messages[0].content, /Learner class: "Class 7"/);
+      assert.match(messages[0].content, /commas, full stops\/sentence endings/);
+      assert.match(messages[0].content, /Quote each distinct observed error briefly and give its local correction/);
+      assert.match(messages[0].content, /do not impose English rules on another language/);
+      assert.match(messages[0].content, /Accept legitimate regional spelling and usage variants/);
+      assert.match(messages[0].content, /ALL distinct evidenced errors/);
+      assert.doesNotMatch(messages[0].content, /feedback in 3-6 concise sentences/);
+      assert(messages[1].content.includes(answer));
+    }
+    assert.match(fixture.gradingCalls[1].messages[0].content, /actively look for missed spelling, punctuation and grammar/);
+    assert.deepEqual(fixture.insertedRows(), [], 'AI correction must remain a suggestion, not publish a grade');
+  }
+});
+
+test('quantitative marking requires essential working without an arbitrary step count or repeated deductions', async () => {
+  const fixture = controllerFixture(
+    { id: 'method', subject: 'Mathematics', note: 'Solve 2x + 3 = 11, showing your working.' },
+    { answers: { text: 'x = 4' } },
+  );
+  await fixture.controller.aiGradeHomework(request, 'method');
+  for (const { messages } of fixture.gradingCalls) {
+    assert.match(messages[0].content, /Use the mathematics profile as the starting point/);
+    assert.match(messages[0].content, /a final answer alone does not earn method marks/);
+    assert.match(messages[0].content, /never demand a fixed step count/);
+    assert.match(messages[0].content, /follow-through credit/);
+    assert.match(messages[0].content, /count each underlying mistake once/);
+    assert.match(messages[1].content, /x = 4/);
+  }
+});
+
+test('subject profiles adapt to science, social studies and new subjects without inventing requirements', async () => {
+  for (const [subject, profile] of [
+    ['Physics', 'science'], ['Environmental Studies', 'science'],
+    ['Social Science', 'social'], ['Geography', 'social'], ['Political Science', 'social'],
+    ['Robotics and Design', undefined], ['Computer Science', undefined], ['General', undefined],
+  ]) {
+    const fixture = controllerFixture(
+      { id: 'subject', subject, note: 'Explain the process described in the supplied source. Give one reason.' },
+      { answers: { text: 'The process changes the input because the conditions change.' } },
+    );
+    await fixture.controller.aiGradeHomework(request, 'subject');
+    for (const { messages } of fixture.gradingCalls) {
+      if (profile) assert(messages[0].content.includes(`Use the ${profile} profile as the starting point.`));
+      else assert.match(messages[0].content, /This subject has no fixed profile/);
+      assert.match(messages[0].content, /Choose the appropriate profile for EACH question or subtask/);
+      assert.match(messages[0].content, /not permission to add requirements absent from the task/);
+      assert.match(messages[0].content, /source evidence/);
+      assert.match(messages[0].content, /experimental procedure, variables/);
+      assert.match(messages[0].content, /if the expected criteria cannot be established reliably, request manual review/);
+    }
+  }
+});
+
+test('visual marking sends the same original diagrams to both passes and limits deductions to evidenced criteria', async () => {
+  const fixture = controllerFixture(
+    { id: 'diagram', subject: 'Biology', note: 'Draw a plant cell and label its cell wall and nucleus.',
+      tasks: { meta: { attachmentUrls: ['https://fixture.invalid/question.png'] } } },
+    { attachment_urls: ['https://fixture.invalid/answer.png'] },
+  );
+  Object.defineProperty(fixture.controller, 'fetchImageAsBase64', {
+    value: async (url: string) => url.endsWith('question.png') ? 'question-image' : 'student-diagram',
+  });
+  await fixture.controller.aiGradeHomework(request, 'diagram');
+  assert.equal(fixture.gradingCalls.length, 2);
+  for (const { messages, options } of fixture.gradingCalls) {
+    assert.match(messages[0].content, /label-line endpoints, arrows\/directions/);
+    assert.match(messages[0].content, /axes, scale, plotted values, units/);
+    assert.match(messages[0].content, /not artistic talent or handwriting style/);
+    assert.match(messages[0].content, /never require a diagram the task did not ask for/);
+    assert.match(messages[0].content, /Do not claim to see a diagram from a text description alone/);
+    assert.match(messages[0].content, /cropped or illegible.*request manual review/);
+    assert.deepEqual(options, {
+      imageBase64List: ['question-image', 'student-diagram'],
+      requireModelResponse: true, responseFormat: 'json', reasoningEffort: 'medium', maxOutputTokens: 4096,
+    });
+  }
+});
+
 test('undated teacher homework starts when assigned and is due exactly 24 hours later', async () => {
   const fixture = controllerFixture();
   const before = Date.now();

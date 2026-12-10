@@ -362,6 +362,11 @@ saved guidance. When no unit is linked, the backend searches the teacher's
 uploaded curriculum for that subject; a unit title alone does not provide
 textbook content. The guidance is not included in student-facing homework
 responses, and the teacher still reviews and submits the suggested grade.
+Backend exam-marking profiles additionally check language spelling, punctuation
+and grammar; essential mathematical working; subject facts and reasoning; and
+visible diagram labels, structure and scales where relevant. Feedback groups
+distinct evidenced errors into concise points, with proportional deductions.
+These marking-profile updates need backend deployment only, not an app rebuild.
 The teacher Homework tab groups the form into details, optional resources and
 schedule, with a separate recent-assignments section and a history shortcut.
 For new assignments with both schedule fields blank, the shared backend sets

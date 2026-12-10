@@ -608,6 +608,25 @@ the draft as a successful correction. Fully correct work must not receive
 invented criticism, and a question's requested method takes precedence over a
 grader's preferred method (for example, distributing multiplication first).
 
+Both passes apply task-specific exam-marking profiles: language/literature checks
+spelling, commas, sentence endings, grammar, script-specific conventions and
+meaning, with short quoted errors and local corrections; mathematics checks
+essential working and each shown step without requiring an arbitrary step count.
+Science checks concepts, evidence, experiments and quantitative reasoning; social
+subjects check facts, chronology, explanations and source evidence. Mixed tasks
+combine profiles. New/custom subjects infer appropriate criteria from the actual
+questions, teacher criteria and curriculum rather than requiring registration in
+a subject list. Learner class is used when recorded on the assignment.
+
+Visible diagrams, maps and graphs are assessed for correctness, required parts,
+labels, connections, scale and clarity where relevant, not artistic talent.
+Unreadable or cropped evidence requires manual review; the model must not claim
+to inspect a diagram from text alone. Deductions follow supplied marking criteria,
+remain proportional to the task, preserve method/partial credit, and do not count
+the same underlying error repeatedly. Optional improvements are not deductions.
+Feedback stays concise using short numbered points for distinct errors (grouping
+repeats), rather than omitting errors to fit a fixed sentence limit.
+
 The draft supplies up to 32 numerical equalities copied from the student work.
 The backend checks supported arithmetic exactly using reduced integer fractions:
 integers/decimals, parentheses, unary signs, and `+`, `-`, `*`, `/` (also `×`, `÷`,
@@ -632,6 +651,8 @@ Teacher assignment image caches refresh when notes or URLs change.
 Autocorrect is review-only; the existing grade endpoint publishes the teacher's
 confirmed score. No schema/RLS change is needed. Deploy this backend for both
 the website and app to gain image-based correction.
+The enhanced marking profiles also apply server-side to existing assignments and
+installed clients, without changing their saved private guidance or API contract.
 
 Validate with `npx tsc --noEmit` and
 `TS_NODE_TRANSPILE_ONLY=1 node --test -r ts-node/register src/controllers/teacher-homework-grading.test.ts src/llm/llm-model-migration.test.ts`,
