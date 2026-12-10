@@ -159,7 +159,7 @@ test('unmeasured speech keeps the lips moving without invented phrase-length sil
   const voice = () => measurement;
   try {
     const { rerender, unmount } = render(<SamAvatar mode="speaking" getLevel={voice} />);
-    const interior = screen.getByRole('img').querySelector('g[clip-path="url(#eg-sam-mouth-clip)"]');
+    const interior = screen.getByRole('img').querySelector('g[clip-path$="-mouth-clip)"]');
     const shapes = new Set();
     let closedMs = 0;
     let longestClosedMs = 0;
@@ -192,7 +192,7 @@ test('mouth details follow measured speech and disappear during silence', () => 
   let level = 0;
   try {
     const { rerender, unmount } = render(<SamAvatar mode="speaking" getLevel={() => ({ level, bright: 0.4 })} />);
-    const interior = screen.getByRole('img').querySelector('g[clip-path="url(#eg-sam-mouth-clip)"]');
+    const interior = screen.getByRole('img').querySelector('g[clip-path$="-mouth-clip)"]');
     act(() => jest.advanceTimersByTime(160));
     expect(interior.style.opacity).toBe('0');
     level = 0.35;
@@ -241,7 +241,7 @@ test('head reactions ease between listening and thinking instead of snapping', (
   jest.useFakeTimers();
   try {
     const { rerender, unmount } = render(<SamAvatar mode="listening" />);
-    const head = screen.getByRole('img').querySelector('g[clip-path="url(#eg-sam-mouth-clip)"]').parentElement.parentElement;
+    const head = screen.getByRole('img').querySelector('g[clip-path$="-mouth-clip)"]').parentElement.parentElement;
     const rotation = () => Number(head.getAttribute('transform').match(/rotate\(([-.\d]+)/)[1]);
     act(() => jest.advanceTimersByTime(1000));
     const listeningTilt = rotation();
@@ -255,6 +255,74 @@ test('head reactions ease between listening and thinking instead of snapping', (
     unmount();
   } finally {
     jest.useRealTimers();
+  }
+});
+
+test('simultaneous Home and Unit Sams keep every SVG paint and animated mouth clip isolated', () => {
+  jest.useFakeTimers();
+  try {
+    const { rerender, unmount } = render(
+      <>
+        <SamAvatar mode="idle" shirtColor="#23318f" />
+        <SamAvatar mode="speaking" shirtColor="#4167ae" getLevel={() => ({ level: 0.35, bright: 0.4 })} />
+      </>
+    );
+    const avatars = screen.getAllByRole('img');
+    const checkResources = () => {
+      const ids = avatars.flatMap((svg) => [...svg.querySelectorAll('[id]')].map((el) => el.id));
+      expect(new Set(ids).size).toBe(ids.length);
+      for (const svg of avatars) {
+        for (const element of svg.querySelectorAll('*')) {
+          const targetIds = ['fill', 'stroke', 'clip-path', 'mask', 'filter']
+            .map((attribute) => element.getAttribute(attribute)?.match(/^url\(#(.+)\)$/)?.[1])
+            .filter(Boolean);
+          for (const id of targetIds) {
+            const target = svg.querySelector(`[id="${id}"]`);
+            expect(target).not.toBeNull();
+            expect(target).toBe(document.getElementById(id));
+          }
+        }
+        const interior = svg.querySelector('g[clip-path$="-mouth-clip)"]');
+        const id = interior.getAttribute('clip-path').slice(5, -1);
+        expect(document.getElementById(id).firstElementChild.getAttribute('d')).toBe(interior.previousElementSibling.getAttribute('d'));
+      }
+    };
+    act(() => jest.advanceTimersByTime(1000));
+    checkResources();
+    expect(avatars[0].querySelector('g[clip-path$="-mouth-clip)"]').style.opacity).toBe('0');
+    expect(avatars[1].querySelector('g[clip-path$="-mouth-clip)"]').style.opacity).toBe('1');
+    rerender(<><SamAvatar mode="thinking" /><SamAvatar mode="idle" /></>);
+    act(() => jest.advanceTimersByTime(1000));
+    checkResources();
+    unmount();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test('the cropped web avatar retains the app breathing amplitude and timing', () => {
+  let frame;
+  const clock = jest.spyOn(performance, 'now').mockReturnValue(0);
+  const raf = jest.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => { frame = callback; return 1; });
+  const cancel = jest.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+  try {
+    const { unmount } = render(<SamAvatar viewTop={96} viewHeight={590} />);
+    const svg = screen.getByRole('img');
+    const body = svg.lastElementChild.firstElementChild;
+    for (let seconds = 1; seconds <= 3; seconds += 1) {
+      const callback = frame;
+      const timestamp = seconds * 1000;
+      act(() => callback(timestamp));
+      const [, y] = body.getAttribute('transform').match(/translate\(([-.\d]+) ([-.\d]+)\)/).slice(1).map(Number);
+      expect(y).toBeCloseTo(Math.sin(seconds * 1.6) * 1.6, 1);
+      expect(Math.abs(y)).toBeLessThanOrEqual(1.6);
+    }
+    expect(svg).toHaveAttribute('viewBox', '0 96 520 590');
+    unmount();
+  } finally {
+    clock.mockRestore();
+    raf.mockRestore();
+    cancel.mockRestore();
   }
 });
 /* eslint-enable testing-library/no-node-access */

@@ -68,11 +68,7 @@ const SCRIPTED = new Set(['wave', 'celebrate', 'think', 'listen', 'rest']);
 const HAND_EDGE = '#b07548';
 // Limbs and fingers are shaded as cylinders (lit from the front-left) so they
 // read as round 3D forms instead of flat paper cut-outs.
-const LIMB = 'url(#eg-sam-limb)';
-const LIMB_DARK = 'url(#eg-sam-limb-dk)';
-// Upper arm, elbow and forearm share one shading band in absolute arm space,
-// so the shading flows continuously around the bend.
-const ARM = 'url(#eg-sam-arm)';
+const paint = (uid, name) => `url(#${uid}-${name})`;
 let samCount = 0;
 
 const FINGERS = [
@@ -103,8 +99,6 @@ const phal = (wTop, wBot, len, roundTop) => {
 // Fingers are painted as one piece: all bone outlines first, then all fills on
 // top, so only the silhouette is outlined (no rings at the knuckles).
 const FINGER_EDGE = { fill: 'none', stroke: HAND_EDGE, strokeWidth: 1.1, strokeLinejoin: 'round', strokeLinecap: 'round' };
-// The finger root is tucked under the palm: its outline fades in as the finger emerges.
-const ROOT_EDGE = { ...FINGER_EDGE, stroke: 'url(#eg-sam-root-edge)' };
 const creaseD = (w) => { const r = w / 2 - 1.2; return `M${-r} 0.6 Q0 2 ${r} 0.6`; };
 const CREASE = { fill: 'none', stroke: HAND_EDGE, strokeWidth: 0.55, strokeLinecap: 'round', opacity: 0.24 };
 
@@ -159,22 +153,24 @@ function shirtLines(name) {
   return [words.slice(0, best).join(' '), words.slice(best).join(' ')];
 }
 
-function newHandStore() {
-  return { root: null, flip: null, front: null, fore: null, pos: null, palm: null, palmLines: null, backLines: null, crease: null, clipU: null, clipF: null, fingers: FINGERS.map(() => ({ segs: [], outs: [], creases: [] })), thumb: {}, profile: { chains: PROFILE_FINGERS.map(() => []), outChains: PROFILE_FINGERS.map(() => []) }, shadow: {} };
+function newHandStore(uid) {
+  return { uid, root: null, flip: null, front: null, fore: null, pos: null, palm: null, palmLines: null, backLines: null, crease: null, clipU: null, clipF: null, fingers: FINGERS.map(() => ({ segs: [], outs: [], creases: [] })), thumb: {}, profile: { chains: PROFILE_FINGERS.map(() => []), outChains: PROFILE_FINGERS.map(() => []) }, shadow: {} };
 }
 
-function ProfileFinger({ spec, refs, outRefs }) {
+function ProfileFinger({ spec, refs, outRefs, uid }) {
   const { w0, w1, segs, dark } = spec;
+  const limb = paint(uid, dark ? 'limb-dk' : 'limb');
   const widths = [w0, lerp(w0, w1, 0.45), lerp(w0, w1, 0.8), w1];
   const d = (i) => phal(widths[i], widths[i + 1], segs[i], i > 0);
+  // The root's outline fades in where it emerges from the palm.
   const chain = (r, outline) => (
     <g ref={(el) => { r[0] = el; }}>
-      {outline ? <path d={d(0)} {...ROOT_EDGE} /> : <path d={d(0)} fill={dark ? LIMB_DARK : LIMB} />}
+      {outline ? <path d={d(0)} {...FINGER_EDGE} stroke={paint(uid, 'root-edge')} /> : <path d={d(0)} fill={limb} />}
       <g ref={(el) => { r[1] = el; }}>
-        {outline ? <path d={d(1)} {...FINGER_EDGE} /> : <><path d={d(1)} fill={dark ? LIMB_DARK : LIMB} /><path d={creaseD(widths[1])} {...CREASE} /></>}
+        {outline ? <path d={d(1)} {...FINGER_EDGE} /> : <><path d={d(1)} fill={limb} /><path d={creaseD(widths[1])} {...CREASE} /></>}
         <g ref={(el) => { r[2] = el; }}>
           {outline ? <path d={d(2)} {...FINGER_EDGE} /> : <>
-            <path d={d(2)} fill={dark ? LIMB_DARK : LIMB} />
+            <path d={d(2)} fill={limb} />
             <path d={creaseD(widths[2])} {...CREASE} />
             {!dark && <ellipse cx={widths[3] / 2 - 1.2} cy={segs[2] - 3} rx="1" ry="2" fill="#ebb4a0" opacity="0.55" />}
           </>}
@@ -224,21 +220,23 @@ function profilePalm(curls) {
 function Hand({ store }) {
   const pr = store.profile;
   const palm = profilePalm(HANDS.relaxed.c);
+  const fill = (name) => paint(store.uid, name);
+  const limb = fill('limb');
   return (
     <g ref={(el) => { store.root = el; }}>
       <g ref={(el) => { pr.g = el; }}>
         {/* every finger bends at all three knuckles, so a curl rolls through it like a real finger */}
-        {PROFILE_FINGERS.map((spec, k) => <ProfileFinger key={k} spec={spec} refs={pr.chains[k]} outRefs={pr.outChains[k]} />)}
+        {PROFILE_FINGERS.map((spec, k) => <ProfileFinger key={k} spec={spec} refs={pr.chains[k]} outRefs={pr.outChains[k]} uid={store.uid} />)}
         {/* thumb sits under the palm block so it emerges from the palm's edge with no gap */}
         <g ref={(el) => { pr.thumb = el; }} transform="translate(-5 9) rotate(28)">
-          <path ref={(el) => { pr.thumbPath = el; }} d={capsule(8, 5.6, 15.3)} fill={LIMB} stroke={HAND_EDGE} strokeWidth="1.1" strokeLinejoin="round" />
+          <path ref={(el) => { pr.thumbPath = el; }} d={capsule(8, 5.6, 15.3)} fill={limb} stroke={HAND_EDGE} strokeWidth="1.1" strokeLinejoin="round" />
           <ellipse ref={(el) => { pr.thumbNail = el; }} cx="0" cy="11.3" rx="1.3" ry="2" fill="#ebb4a0" opacity="0.55" />
         </g>
         {/* Palm and side contours blend into the finger bones together. */}
-        <g mask="url(#eg-sam-profile-mask)">
-          <path ref={(el) => { pr.palm = el; }} d={palm.fill} fill={LIMB} />
-          <path ref={(el) => { pr.rightEdge = el; }} d={palm.right} fill="none" stroke="url(#eg-sam-wrist-edge)" strokeWidth="1.1" strokeLinecap="round" opacity="0.8" />
-          <path ref={(el) => { pr.leftEdge = el; }} d={palm.left} fill="none" stroke="url(#eg-sam-wrist-edge)" strokeWidth="1.1" strokeLinecap="round" opacity="0.8" />
+        <g mask={fill('profile-mask')}>
+          <path ref={(el) => { pr.palm = el; }} d={palm.fill} fill={fill('profile-limb')} />
+          <path ref={(el) => { pr.rightEdge = el; }} d={palm.right} fill="none" stroke={fill('wrist-edge')} strokeWidth="1.1" strokeLinecap="round" opacity="0.8" />
+          <path ref={(el) => { pr.leftEdge = el; }} d={palm.left} fill="none" stroke={fill('wrist-edge')} strokeWidth="1.1" strokeLinecap="round" opacity="0.8" />
         </g>
       </g>
       <g ref={(el) => { store.front = el; }} opacity="0">
@@ -247,10 +245,10 @@ function Hand({ store }) {
           {FINGERS.map((f, i) => (
             <g key={i} ref={(el) => { store.fingers[i].g = el; }} transform={`translate(${f.x} 25.5)`}>
               {[0, 1, 2].map((k) => (
-                <path key={`o${k}`} ref={(el) => { store.fingers[i].outs[k] = el; }} d={phal(f.w0, f.w1, f.len / 3, k > 0)} {...(k === 0 ? ROOT_EDGE : FINGER_EDGE)} />
+                <path key={`o${k}`} ref={(el) => { store.fingers[i].outs[k] = el; }} d={phal(f.w0, f.w1, f.len / 3, k > 0)} {...FINGER_EDGE} stroke={k === 0 ? fill('root-edge') : HAND_EDGE} />
               ))}
               {[0, 1, 2].map((k) => (
-                <path key={k} ref={(el) => { store.fingers[i].segs[k] = el; }} d={phal(f.w0, f.w1, f.len / 3, k > 0)} fill={LIMB} />
+                <path key={k} ref={(el) => { store.fingers[i].segs[k] = el; }} d={phal(f.w0, f.w1, f.len / 3, k > 0)} fill={limb} />
               ))}
               {[1, 2].map((k) => (
                 <path key={`c${k}`} ref={(el) => { store.fingers[i].creases[k] = el; }} d="" {...CREASE} />
@@ -260,12 +258,12 @@ function Hand({ store }) {
           ))}
           {/* the thumb sits beside the index finger (x < 0), like a real hand */}
           <g ref={(el) => { store.thumb.g = el; }} transform="translate(-8 10)">
-            <path ref={(el) => { store.thumb.path = el; }} d={capsule(8, 5.6, 22)} fill={LIMB} stroke={HAND_EDGE} strokeWidth="1.1" strokeLinejoin="round" />
+            <path ref={(el) => { store.thumb.path = el; }} d={capsule(8, 5.6, 22)} fill={limb} stroke={HAND_EDGE} strokeWidth="1.1" strokeLinejoin="round" />
           </g>
           {/* the palm fades into the wrist at the top and into the finger roots at the knuckles */}
-          <path ref={(el) => { store.palm = el; }} d="M-5 -4 C-8.5 1 -11.5 11 -11.8 20 C-12 24.5 -11.4 27 -10.6 28.5 Q0 31 10.6 28.5 C11.4 27 12 24.5 11.8 20 C11.5 11 8.5 1 5 -4 Z" fill="url(#eg-sam-hand)" mask="url(#eg-sam-palm-mask)" />
-          <path d="M-5 -4 C-8.5 1 -11.5 11 -11.8 20 L-11.9 25" fill="none" stroke="url(#eg-sam-wrist-edge)" strokeWidth="1.1" strokeLinecap="round" />
-          <path d="M5 -4 C8.5 1 11.5 11 11.8 20 L11.9 25" fill="none" stroke="url(#eg-sam-wrist-edge)" strokeWidth="1.1" strokeLinecap="round" />
+          <path ref={(el) => { store.palm = el; }} d="M-5 -4 C-8.5 1 -11.5 11 -11.8 20 C-12 24.5 -11.4 27 -10.6 28.5 Q0 31 10.6 28.5 C11.4 27 12 24.5 11.8 20 C11.5 11 8.5 1 5 -4 Z" fill={fill('hand')} mask={fill('palm-mask')} />
+          <path d="M-5 -4 C-8.5 1 -11.5 11 -11.8 20 L-11.9 25" fill="none" stroke={fill('wrist-edge')} strokeWidth="1.1" strokeLinecap="round" />
+          <path d="M5 -4 C8.5 1 11.5 11 11.8 20 L11.9 25" fill="none" stroke={fill('wrist-edge')} strokeWidth="1.1" strokeLinecap="round" />
           {/* palm side: soft, shallow creases; back of the hand: knuckles and tendons */}
           <g ref={(el) => { store.palmLines = el; }} fill="none" stroke={HAND_EDGE} strokeLinecap="round" opacity="0">
             <path d="M-8.5 10 Q-1.7 15 7.7 8" strokeWidth="0.9" opacity="0.4" />
@@ -301,15 +299,17 @@ function ArmShadow({ store }) {
 // forearm are clipped where the bend's bisector splits them, and a rounded cap
 // fills the outside of the joint.
 function Arm({ upRef, foreRef, store, uid }) {
+  // Keep one shading band across the upper arm, elbow and forearm.
+  const armFill = paint(store.uid, 'arm');
   return (
     <g ref={upRef}>
       <clipPath id={`${uid}-u`}><rect ref={(el) => { store.clipU = el; }} x="-300" y="-600" width="600" height="600.6" transform="translate(0 88)" /></clipPath>
       <g clipPath={`url(#${uid}-u)`}>
-        <path d="M-12 0 Q-13.5 44 -9.5 90 L9.5 90 Q13.5 44 12 0 Z" fill={ARM} />
-        <circle cx="0" cy="88" r="9.6" fill={ARM} />
+        <path d="M-12 0 Q-13.5 44 -9.5 90 L9.5 90 Q13.5 44 12 0 Z" fill={armFill} />
+        <circle cx="0" cy="88" r="9.6" fill={armFill} />
       </g>
       {/* contact shadow under the sleeve hem */}
-      <path d="M-13 48 Q0 56 13 48 L12.5 68 Q0 74 -12.5 68 Z" fill="url(#eg-sam-occl)" />
+      <path d="M-13 48 Q0 56 13 48 L12.5 68 Q0 74 -12.5 68 Z" fill={paint(store.uid, 'occl')} />
       {/* short blouse sleeve */}
       <circle r="21" fill="#fff" stroke="#dfe3f5" strokeWidth="1.4" />
       <path d="M-21 -4 Q-25 28 -20 54 Q0 60 20 54 Q25 28 21 -4 Z" fill="#fff" stroke="#dfe3f5" strokeWidth="1.4" />
@@ -319,9 +319,9 @@ function Arm({ upRef, foreRef, store, uid }) {
         <g clipPath={`url(#${uid}-f)`}>
           {/* a forearm reaching toward the viewer looks shorter (foreshortening) */}
           <g ref={(el) => { store.fore = el; }}>
-            <path d="M-9.5 -2 Q-11 28 -6.4 78 L6.4 78 Q11 28 9.5 -2 Z" fill={ARM} />
+            <path d="M-9.5 -2 Q-11 28 -6.4 78 L6.4 78 Q11 28 9.5 -2 Z" fill={armFill} />
           </g>
-          <circle cx="0" cy="0" r="9.6" fill={ARM} />
+          <circle cx="0" cy="0" r="9.6" fill={armFill} />
         </g>
         {/* inner-elbow crease along the fold, deepens as the arm bends */}
         <path ref={(el) => { store.crease = el; }} d="M0 0" fill="none" stroke={SKIN_DEEP} strokeWidth="1.3" strokeLinecap="round" opacity="0" />
@@ -337,7 +337,7 @@ const VEST = 'M124 532 Q130 482 124 410 Q126 380 152 368 L186 360 L200 412 L214 
 const SKIRT = 'M124 529 Q200 537 276 529 L306 668 Q200 684 94 668 Z';
 const THOUGHT_CLOUD = 'M400 109 C407 101 420 104 422 115 C432 113 440 122 436 132 C444 139 440 150 432 153 C434 162 426 169 416 166 C411 175 400 176 394 169 C385 174 375 169 374 160 C365 161 359 152 363 143 C356 136 360 125 369 122 C368 112 378 107 387 112 C389 105 395 105 400 109 Z';
 
-export default function SamAvatar({ mode = 'idle', schoolName = '', shirtColor = '#23318f', getLevel, celebrate = false }) {
+export default function SamAvatar({ mode = 'idle', schoolName = '', shirtColor = '#23318f', getLevel, celebrate = false, viewTop = 0, viewHeight = 800 }) {
   const modeRef = useRef(mode);
   modeRef.current = mode;
   const levelRef = useRef(getLevel);
@@ -355,8 +355,8 @@ export default function SamAvatar({ mode = 'idle', schoolName = '', shirtColor =
     uidRef.current = `eg-sam-${samCount}`;
   }
   const uid = uidRef.current;
-  const rStore = useRef(newHandStore()).current;
-  const lStore = useRef(newHandStore()).current;
+  const rStore = useRef(newHandStore(uid)).current;
+  const lStore = useRef(newHandStore(uid)).current;
   const mouthFill = useRef(null); const mouthClip = useRef(null); const mouthLine = useRef(null);
   const tongue = useRef(null); const teeth = useRef(null); const mouthInterior = useRef(null);
   const eyeL = useRef(null); const eyeR = useRef(null);
@@ -464,8 +464,8 @@ export default function SamAvatar({ mode = 'idle', schoolName = '', shirtColor =
       if (frontTop > 0) {
         // Palms are lighter than the back of the hand; the turn shows which side faces us.
         const palmSide = turn < 0;
-        if (store.palm) store.palm.setAttribute('fill', palmSide ? 'url(#eg-sam-palm)' : 'url(#eg-sam-hand)');
-        const fingerFill = palmSide ? 'url(#eg-sam-limb-palm)' : LIMB;
+        if (store.palm) store.palm.setAttribute('fill', paint(uid, palmSide ? 'palm' : 'hand'));
+        const fingerFill = paint(uid, palmSide ? 'limb-palm' : 'limb');
         if (store.palmLines) store.palmLines.setAttribute('opacity', palmSide ? '1' : '0');
         if (store.backLines) store.backLines.setAttribute('opacity', palmSide ? '0' : '1');
         FINGERS.forEach((f, i) => {
@@ -771,7 +771,7 @@ export default function SamAvatar({ mode = 'idle', schoolName = '', shirtColor =
       headBob += (bob - headBob) * faceEase;
       const shiftX = !reduce && speaking ? noise(t * 0.9, 23) * 2 + lean : 0;
       setT(headRef.current, `translate(0 ${headBob.toFixed(2)}) rotate(${headTilt.toFixed(2)} 200 338)`);
-      setT(bodyRef.current, `translate(${shiftX.toFixed(2)} ${(reduce ? 0 : Math.sin(t * 1.7) * 2).toFixed(2)})`);
+      setT(bodyRef.current, `translate(${shiftX.toFixed(2)} ${(reduce ? 0 : Math.sin(t * 1.6) * 1.6).toFixed(2)})`);
 
       dots.current.forEach((el, i) => {
         if (el) el.style.opacity = mode === 'thinking'
@@ -788,39 +788,46 @@ export default function SamAvatar({ mode = 'idle', schoolName = '', shirtColor =
   const textY0 = lines.length === 2 ? 484 : 494;
 
   return (
-    <svg className="eg-sam-svg" viewBox="0 0 520 800" role="img" aria-label="Sam, your AI tutor" preserveAspectRatio="xMidYMax meet">
+    <svg className="eg-sam-svg" viewBox={`0 ${viewTop} 520 ${viewHeight}`} role="img" aria-label="Sam, your AI tutor" preserveAspectRatio="xMidYMax meet">
       <defs>
-        <clipPath id="eg-sam-mouth-clip"><path ref={mouthClip} d="M184 252 Q200 247 216 252 Q214 268 200 272 Q186 268 184 252 Z" /></clipPath>
-        <radialGradient id="eg-sam-face" cx="42%" cy="34%" r="80%">
+        <clipPath id={`${uid}-mouth-clip`}><path ref={mouthClip} d="M184 252 Q200 247 216 252 Q214 268 200 272 Q186 268 184 252 Z" /></clipPath>
+        <radialGradient id={`${uid}-face`} gradientUnits="userSpaceOnUse" cx="187.2" cy="162.04" r="146.4">
           <stop offset="0%" stopColor={SKIN_LIGHT} />
           <stop offset="100%" stopColor={SKIN} />
         </radialGradient>
-        <linearGradient id="eg-sam-vest" x1="0" y1="0" x2="0" y2="1">
+        <linearGradient id={`${uid}-vest`} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor={shirtColor} />
           <stop offset="100%" stopColor="#141f66" />
         </linearGradient>
-        <linearGradient id="eg-sam-limb" x1="0" y1="0" x2="1" y2="0">
+        <linearGradient id={`${uid}-limb`} x1="0" y1="0" x2="1" y2="0">
           <stop offset="0%" stopColor={SKIN_DEEP} />
           <stop offset="14%" stopColor={SKIN_SHADE} />
           <stop offset="38%" stopColor={SKIN_LIGHT} />
           <stop offset="66%" stopColor={SKIN} />
           <stop offset="100%" stopColor={SKIN_DEEP} />
         </linearGradient>
-        <linearGradient id="eg-sam-arm" gradientUnits="userSpaceOnUse" x1="-10" y1="0" x2="10" y2="0">
+        <linearGradient id={`${uid}-profile-limb`} gradientUnits="userSpaceOnUse" x1="-8" y1="0" x2="8" y2="0">
           <stop offset="0%" stopColor={SKIN_DEEP} />
           <stop offset="14%" stopColor={SKIN_SHADE} />
           <stop offset="38%" stopColor={SKIN_LIGHT} />
           <stop offset="66%" stopColor={SKIN} />
           <stop offset="100%" stopColor={SKIN_DEEP} />
         </linearGradient>
-        <linearGradient id="eg-sam-limb-dk" x1="0" y1="0" x2="1" y2="0">
+        <linearGradient id={`${uid}-arm`} gradientUnits="userSpaceOnUse" x1="-10" y1="0" x2="10" y2="0">
+          <stop offset="0%" stopColor={SKIN_DEEP} />
+          <stop offset="14%" stopColor={SKIN_SHADE} />
+          <stop offset="38%" stopColor={SKIN_LIGHT} />
+          <stop offset="66%" stopColor={SKIN} />
+          <stop offset="100%" stopColor={SKIN_DEEP} />
+        </linearGradient>
+        <linearGradient id={`${uid}-limb-dk`} x1="0" y1="0" x2="1" y2="0">
           <stop offset="0%" stopColor="#8a5634" />
           <stop offset="14%" stopColor={SKIN_DEEP} />
           <stop offset="38%" stopColor={SKIN_SHADE} />
           <stop offset="66%" stopColor="#c08660" />
           <stop offset="100%" stopColor="#8a5634" />
         </linearGradient>
-        <linearGradient id="eg-sam-limb-palm" x1="0" y1="0" x2="1" y2="0">
+        <linearGradient id={`${uid}-limb-palm`} x1="0" y1="0" x2="1" y2="0">
           <stop offset="0%" stopColor={SKIN_DEEP} />
           <stop offset="14%" stopColor={SKIN_SHADE} />
           <stop offset="38%" stopColor={PALM} />
@@ -828,54 +835,54 @@ export default function SamAvatar({ mode = 'idle', schoolName = '', shirtColor =
           <stop offset="100%" stopColor={SKIN_SHADE} />
         </linearGradient>
         {/* finger roots and the hand's sides fade in, so the hand reads as one piece of skin */}
-        <linearGradient id="eg-sam-root-edge" gradientUnits="userSpaceOnUse" x1="0" y1="2.5" x2="0" y2="6.5">
+        <linearGradient id={`${uid}-root-edge`} gradientUnits="userSpaceOnUse" x1="0" y1="2.5" x2="0" y2="6.5">
           <stop offset="0%" stopColor={HAND_EDGE} stopOpacity="0" />
           <stop offset="100%" stopColor={HAND_EDGE} />
         </linearGradient>
-        <linearGradient id="eg-sam-wrist-edge" gradientUnits="userSpaceOnUse" x1="0" y1="-4" x2="0" y2="7">
+        <linearGradient id={`${uid}-wrist-edge`} gradientUnits="userSpaceOnUse" x1="0" y1="-4" x2="0" y2="7">
           <stop offset="0%" stopColor={HAND_EDGE} stopOpacity="0" />
           <stop offset="100%" stopColor={HAND_EDGE} />
         </linearGradient>
-        <linearGradient id="eg-sam-palm-fade" gradientUnits="userSpaceOnUse" x1="0" y1="-4" x2="0" y2="30">
-          <stop offset="0%" stopColor="#000" />
+        <linearGradient id={`${uid}-palm-fade`} gradientUnits="userSpaceOnUse" x1="0" y1="-4" x2="0" y2="30">
+          <stop offset="0%" stopColor="#fff" stopOpacity="0" />
           <stop offset={`${(3.5 / 34) * 100}%`} stopColor="#fff" />
           <stop offset={`${(31 / 34) * 100}%`} stopColor="#fff" />
-          <stop offset="100%" stopColor="#000" />
+          <stop offset="100%" stopColor="#fff" stopOpacity="0" />
         </linearGradient>
-        <mask id="eg-sam-palm-mask" maskUnits="userSpaceOnUse" x="-20" y="-6" width="40" height="42">
-          <rect x="-20" y="-6" width="40" height="42" fill="url(#eg-sam-palm-fade)" />
+        <mask id={`${uid}-palm-mask`} style={{ maskType: 'alpha' }} maskUnits="userSpaceOnUse" x="-20" y="-6" width="40" height="42">
+          <rect x="-20" y="-6" width="40" height="42" fill={paint(uid, 'palm-fade')} />
         </mask>
-        <linearGradient id="eg-sam-profile-fade" gradientUnits="userSpaceOnUse" x1="0" y1="-4" x2="0" y2="35">
-          <stop offset="0%" stopColor="#000" />
+        <linearGradient id={`${uid}-profile-fade`} gradientUnits="userSpaceOnUse" x1="0" y1="-4" x2="0" y2="35">
+          <stop offset="0%" stopColor="#fff" stopOpacity="0" />
           <stop offset={`${(3.5 / 39) * 100}%`} stopColor="#fff" />
           <stop offset={`${(33 / 39) * 100}%`} stopColor="#fff" />
-          <stop offset={`${(36 / 39) * 100}%`} stopColor="#000" />
-          <stop offset="100%" stopColor="#000" />
+          <stop offset={`${(36 / 39) * 100}%`} stopColor="#fff" stopOpacity="0" />
+          <stop offset="100%" stopColor="#fff" stopOpacity="0" />
         </linearGradient>
-        <mask id="eg-sam-profile-mask" maskUnits="userSpaceOnUse" x="-20" y="-6" width="40" height="42">
-          <rect x="-20" y="-6" width="40" height="42" fill="url(#eg-sam-profile-fade)" />
+        <mask id={`${uid}-profile-mask`} style={{ maskType: 'alpha' }} maskUnits="userSpaceOnUse" x="-20" y="-6" width="40" height="42">
+          <rect x="-20" y="-6" width="40" height="42" fill={paint(uid, 'profile-fade')} />
         </mask>
-        <radialGradient id="eg-sam-hand" cx="40%" cy="35%" r="80%">
+        <radialGradient id={`${uid}-hand`} gradientUnits="userSpaceOnUse" cx="-2.4" cy="7.9" r="19.2">
           <stop offset="0%" stopColor={SKIN_LIGHT} />
           <stop offset="60%" stopColor={SKIN} />
           <stop offset="100%" stopColor={SKIN_SHADE} />
         </radialGradient>
-        <radialGradient id="eg-sam-palm" cx="50%" cy="55%" r="75%">
+        <radialGradient id={`${uid}-palm`} gradientUnits="userSpaceOnUse" cx="0" cy="14.7" r="18">
           <stop offset="0%" stopColor={PALM} />
           <stop offset="72%" stopColor={SKIN_LIGHT} />
           <stop offset="100%" stopColor={SKIN_SHADE} />
         </radialGradient>
-        <linearGradient id="eg-sam-occl" x1="0" y1="0" x2="0" y2="1">
+        <linearGradient id={`${uid}-occl`} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor={SKIN_DEEP} stopOpacity="0.55" />
           <stop offset="100%" stopColor={SKIN_DEEP} stopOpacity="0" />
         </linearGradient>
-        <filter id="eg-sam-soft" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="6" /></filter>
-        <clipPath id="eg-sam-torso">
+        <filter id={`${uid}-soft`} x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="6" /></filter>
+        <clipPath id={`${uid}-torso`}>
           <path d="M136 480 Q118 446 106 410 Q106 372 150 360 L250 360 Q294 372 294 410 Q282 446 264 480 Z" />
           <path d={VEST} />
           <path d={SKIRT} />
         </clipPath>
-        <radialGradient id="eg-sam-iris" cx="50%" cy="40%" r="70%">
+        <radialGradient id={`${uid}-iris`} cx="50%" cy="40%" r="70%">
           <stop offset="0%" stopColor="#b07a3c" />
           <stop offset="60%" stopColor="#6b4220" />
           <stop offset="100%" stopColor="#3a2312" />
@@ -910,7 +917,7 @@ export default function SamAvatar({ mode = 'idle', schoolName = '', shirtColor =
           ))}
 
           {/* uniform vest */}
-          <path d={VEST} fill="url(#eg-sam-vest)" stroke="#101a58" strokeWidth="1.5" />
+          <path d={VEST} fill={paint(uid, 'vest')} stroke="#101a58" strokeWidth="1.5" />
           <path d="M124 532 Q200 540 276 532" fill="none" stroke="#f2c94c" strokeWidth="2.5" strokeLinecap="round" />
           <path d="M186 360 L200 412 L214 360" fill="none" stroke="#f2c94c" strokeWidth="2.5" strokeLinejoin="round" />
 
@@ -947,8 +954,8 @@ export default function SamAvatar({ mode = 'idle', schoolName = '', shirtColor =
           ) : null}
 
           {/* arms (shadows on the body first, then the arms themselves) */}
-          <g clipPath="url(#eg-sam-torso)">
-            <g transform="translate(7 11)" fill="#050a2c" filter="url(#eg-sam-soft)">
+          <g clipPath={paint(uid, 'torso')}>
+            <g transform="translate(7 11)" fill="#050a2c" filter={paint(uid, 'soft')}>
               <ArmShadow store={lStore} />
               <ArmShadow store={rStore} />
             </g>
@@ -975,7 +982,7 @@ export default function SamAvatar({ mode = 'idle', schoolName = '', shirtColor =
             <ellipse cx="279" cy="204" rx="10" ry="14" fill={SKIN} stroke={SKIN_SHADE} strokeWidth="1.2" />
 
             {/* face */}
-            <path d="M120 190 C120 122 158 92 200 92 C242 92 280 122 280 190 C280 242 252 290 200 298 C148 290 120 242 120 190 Z" fill="url(#eg-sam-face)" stroke={SKIN_SHADE} strokeWidth="1.4" />
+            <path d="M120 190 C120 122 158 92 200 92 C242 92 280 122 280 190 C280 242 252 290 200 298 C148 290 120 242 120 190 Z" fill={paint(uid, 'face')} stroke={SKIN_SHADE} strokeWidth="1.4" />
 
             {/* cheeks */}
             <ellipse cx="146" cy="234" rx="15" ry="9" fill="#e0766e" opacity="0.38" />
@@ -990,7 +997,7 @@ export default function SamAvatar({ mode = 'idle', schoolName = '', shirtColor =
               <g key={key} ref={eyeRef}>
                 <ellipse cx={cx} cy="198" rx="17" ry="20" fill="#fff" stroke="#c9a28a" strokeWidth="1.2" />
                 <g ref={irisRef}>
-                  <circle cx={cx} cy="200" r="12.5" fill="url(#eg-sam-iris)" />
+                  <circle cx={cx} cy="200" r="12.5" fill={paint(uid, 'iris')} />
                   <circle cx={cx} cy="200" r="6.4" fill="#150c07" />
                   <circle cx={cx + 4.8} cy="194" r="4.2" fill="#fff" />
                   <circle cx={cx - 4.2} cy="206" r="2.2" fill="#fff" opacity="0.85" />
@@ -1007,7 +1014,7 @@ export default function SamAvatar({ mode = 'idle', schoolName = '', shirtColor =
             {/* mouth */}
             <path ref={mouthLine} d="M181 251 Q200 259 219 251" fill="none" stroke={LIP} strokeWidth="4.6" strokeLinecap="round" />
             <path ref={mouthFill} d="M184 252 Q200 247 216 252 Q214 268 200 272 Q186 268 184 252 Z" fill="#74202f" stroke={LIP} strokeWidth="3.6" strokeLinejoin="round" style={{ opacity: 0 }} />
-            <g ref={mouthInterior} clipPath="url(#eg-sam-mouth-clip)" style={{ opacity: 0 }}>
+            <g ref={mouthInterior} clipPath={paint(uid, 'mouth-clip')} style={{ opacity: 0 }}>
               <ellipse ref={tongue} cx="200" cy="266" rx="11" ry="4" fill="#f0808f" />
               <rect ref={teeth} x="184" y="249" width="32" height="5" rx="2" fill="#fff" />
             </g>

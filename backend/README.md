@@ -99,6 +99,16 @@ rejecting scope; ambiguous requests get a clarification rather than a guessed
 answer. This does not expand the source boundary or unlock homework. Home Sam's
 retrieval and prompts are unchanged.
 
+Home and Unit Sam match locked homework using substantive question words, not
+generic wording such as "what is" or incomplete instructions. A topic embedded
+inside a longer assignment does not by itself identify that assignment.
+Title-only redirects require an explicit homework/assignment/worksheet reference.
+Questions naming the selected Unit stay in that Unit rather than being redirected
+because another subject's assignment repeats the same question.
+Old homework routing notices remain visible in chat but are excluded from teaching
+and review context. All locked assignments still undergo answer-leak review before
+text or audio is released; specific homework matches remain concept-only.
+
 `POST /chat/stream` accepts the same authenticated payload as `POST /chat`,
 which keeps its existing JSON response for older clients and teacher flows.
 The streaming response is `application/x-ndjson`: each line is a JSON object

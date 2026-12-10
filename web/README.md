@@ -197,6 +197,12 @@ All poses share individually tapered fingers, slimmer palms/thumbs, and softer
 joint outlines, with blended wrist and knuckle edges in both hand views.
 The side-view palm follows the outer finger joints and blends along their first
 bones, rather than ending in a separate flat knuckle plate.
+Web Home and Unit Sam use the app's cropped `520 × 590` view starting at y=96,
+its breathing amplitude/timing, and circular face/palm shading. Profile palm
+lighting stays anchored in hand coordinates as fingers curl. Each web avatar
+owns its SVG gradients, masks and animated mouth clip, so simultaneous Sam
+instances cannot interfere with one another. Browser/Flutter rasterization
+and font rendering can still differ slightly.
 Speech reactions use eased head/brow movement, quieter hand accents, and a
 one-time greeting wave. Teeth/tongue are visible only with an open mouth.
 Speech gestures start only after audible speech, at most once per phrase and

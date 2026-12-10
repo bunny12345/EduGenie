@@ -1123,6 +1123,88 @@ test('Unit Sam only lists linked homework and redirects the rest to the right Un
   assert.equal(f.growth(), 0, 'a status lookup is not Unit mastery activity');
 });
 
+test('unrelated homework cannot hijack Rational Numbers teaching in Home or Unit Sam', async () => {
+  const explanation = 'A rational number can be written as p/q, where p and q are integers and q is not zero.';
+  const redirect = 'That homework belongs outside the selected Unit. Select Telugu and the matching Unit in AI Tutor, or ask Sam on Home for a hint.';
+  const assignments = [
+    { title: 'Telugu worksheet', note: 'What is a' },
+    { title: 'What is', note: 'Translate a poem into Telugu' },
+    { title: 'Rational Numbers', note: 'Translate "What is rational numbers?" into Telugu' },
+  ];
+  for (const unitMode of [true, false]) {
+    for (const assignment of assignments) {
+      const f = fixture({ reply: explanation });
+      f.auth.listClassTeachers = async () => [{ id: 'maths-teacher', name: 'Mathematics teacher', subject: 'Mathematics' }];
+      f.tables.lessons = [{ id: 'lesson', title: 'Rational Numbers', subject: 'Mathematics' }];
+      f.tables.lesson_chunks = [{ id: 'rational-chunk', lesson_id: 'lesson', document_id: 'textbook', chunk_text: explanation, embedding: [1, 0] }];
+      f.tables.homework = [{ id: 'telugu-homework', subject: 'Telugu', ...assignment }];
+      const recentMessages = [
+        { role: 'user', content: 'What is rational numbers?' },
+        { role: 'assistant', content: redirect },
+      ];
+      f.tables.messages = [{ role: 'ai', message: redirect }];
+      const result = unitMode
+        ? await f.chat.handleMessage(f.studentId, 'What is rational numbers?', {
+            lessonId: 'lesson', lessonSubject: 'Mathematics', conversationId: f.conversationId, recentMessages,
+          })
+        : await f.chat.handleQuickMessage(f.studentId, 'What is rational numbers?', { recentMessages });
+      assert.equal(result.reply, explanation);
+      assert(result.followups.length > 0);
+      assert.doesNotMatch(f.prompts[0][0].content, /Do NOT solve this specific problem/);
+      assert(!JSON.stringify(f.prompts).includes(redirect), 'old routing notices must not poison teaching or homework review');
+      const review = f.prompts.find((prompt) => prompt[0].content.includes('HOMEWORK ANSWER-LEAK REVIEW'));
+      assert(review, 'unrelated matches must not bypass the locked-homework safety review');
+      const payload = JSON.parse(review[1].content);
+      assert.equal(payload.knownAssignedHomework, null);
+      assert.equal(payload.assignments[0].homeworkId, 'telugu-homework');
+    }
+  }
+});
+
+test('specific locked questions still get concept-only teaching in Home and Unit Sam', async () => {
+  for (const unitMode of [false, true]) {
+    for (const question of ['What is photosynthesis?', 'Simplify 3/5 * (35/24 + 10/1)']) {
+      const hint = 'Think about the first idea in your unit. Which step could you try yourself?';
+      const f = fixture({ reply: hint });
+      f.tables.homework = [{ id: 'locked-homework', subject: 'Science', title: 'Current worksheet', note: question }];
+      const result = unitMode
+        ? await f.chat.handleMessage(f.studentId, question, { lessonId: 'lesson', conversationId: f.conversationId })
+        : await f.chat.handleQuickMessage(f.studentId, question);
+      assert.equal(result.reply, hint);
+      assert.match(f.prompts[0][0].content, /Do NOT solve this specific problem/);
+      const review = f.prompts.find((prompt) => prompt[0].content.includes('HOMEWORK ANSWER-LEAK REVIEW'));
+      assert(review);
+      assert.equal(JSON.parse(review[1].content).knownAssignedHomework.questionText, question);
+    }
+  }
+});
+
+test('a selected Unit question takes precedence over a duplicate question in another subject', async () => {
+  const hint = 'Think about how a rational number is represented in your unit. What do you notice about the denominator?';
+  const question = 'What is rational numbers?';
+  const f = fixture({ reply: hint });
+  f.tables.lessons = [{ id: 'lesson', title: 'Rational Numbers', subject: 'Mathematics' }];
+  f.tables.lesson_chunks = [{ id: 'rational-chunk', lesson_id: 'lesson', document_id: 'textbook',
+    chunk_text: 'A rational number can be written as p/q, where p and q are integers and q is not zero.', embedding: [1, 0] }];
+  f.tables.homework = [
+    { id: 'telugu-homework', subject: 'Telugu', title: 'Telugu worksheet', note: question },
+    { id: 'maths-homework', subject: 'Mathematics', title: 'Rational Numbers worksheet', note: question,
+      tasks: { meta: { lessonIds: ['lesson'] } } },
+  ];
+  const result = await f.chat.handleMessage(f.studentId, question, {
+    lessonId: 'lesson', lessonSubject: 'Mathematics', conversationId: f.conversationId,
+  });
+  assert.equal(result.reply, hint);
+  assert.match(f.prompts[0][0].content, /lesson "Rational Numbers"/);
+  assert.match(f.prompts[0][0].content, /Do NOT solve this specific problem/);
+  const review = f.prompts.find((prompt) => prompt[0].content.includes('HOMEWORK ANSWER-LEAK REVIEW'));
+  assert(review);
+  const payload = JSON.parse(review[1].content);
+  assert.deepEqual(payload.assignments.map((entry: { homeworkId: string }) => entry.homeworkId),
+    ['telugu-homework', 'maths-homework']);
+  assert.equal(payload.knownAssignedHomework.title, 'Rational Numbers worksheet');
+});
+
 test('Unit Sam redirects an identified worksheet from another Unit without teaching it', async () => {
   const f = fixture();
   f.tables.homework = [{

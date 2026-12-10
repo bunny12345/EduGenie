@@ -538,7 +538,7 @@ export default function QuickSamBubble({ studentId, schoolName = '', greetingNam
 
           <div className="eg-sam-live-stage">
             <div className="eg-sam-live-glow" aria-hidden="true" />
-            <SamAvatar mode={mode} schoolName={schoolName} getLevel={getMouthLevel} />
+            <SamAvatar mode={mode} schoolName={schoolName} getLevel={getMouthLevel} viewTop={96} viewHeight={590} />
           </div>
 
           <div className="eg-sam-live-panel eg-quick-sam-panel">

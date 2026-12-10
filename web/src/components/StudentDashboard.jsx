@@ -3934,6 +3934,8 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
                   mode={samVoicePlaying ? 'speaking' : talkToSamRecording ? 'listening' : (talkToSamBusy || chatLoading || talkToSamSpeaking) ? 'thinking' : 'idle'}
                   schoolName={schoolName}
                   getLevel={getSamMouthLevel}
+                  viewTop={96}
+                  viewHeight={590}
                 />
               </div>
 

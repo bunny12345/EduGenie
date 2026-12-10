@@ -466,9 +466,13 @@ export class ChatService {
 
   private toContextMessages(turns: ChatTurn[]): ChatContextMessage[] {
     return this.normalizeTurns(turns)
-      .filter((t) => !isSchoolworkStatusReply(t.content))
+      .filter((t) => !this.isTutorContextNotice(t.content))
       .map((t) => ({ role: t.role, content: t.content }))
       .slice(-20);
+  }
+
+  private isTutorContextNotice(text: string): boolean {
+    return isSchoolworkStatusReply(text) || text.startsWith('That homework belongs outside the selected Unit.');
   }
 
   private extractImagePayload(dataUrl?: string): ChatImagePayload | null {
@@ -836,12 +840,10 @@ export class ChatService {
       .trim();
   }
 
-  private tokenOverlapRatio(needle: string, haystack: string): number {
-    const needleTokens = needle.split(' ').filter((t) => t.length > 1);
-    if (!needleTokens.length) return 0;
-    const haystackSet = new Set(haystack.split(' ').filter(Boolean));
-    const matched = needleTokens.filter((t) => haystackSet.has(t)).length;
-    return matched / needleTokens.length;
+  private homeworkMatchWords(text: string): Set<string> {
+    return new Set(text.split(' ')
+      .map((word) => word.replace(/^[./-]+|[./-]+$/g, ''))
+      .filter((word) => word && !/^(?:a|an|the|and|or|of|to|for|in|on|at|by|with|from|as|about|into|what|why|how|when|where|which|who|is|are|was|were|be|been|being|do|does|did|can|could|would|should|will|you|your|we|our|they|their|i|me|my|it|its|this|that|these|those|please|explain|describe|define|tell|teach|give|help|answer|homeworks?|assignments?|questions?|lessons?|units?)$/.test(word)));
   }
 
   // Deliberately strict/code-level (not just prompt text): the model doesn't
@@ -855,13 +857,19 @@ export class ChatService {
   ): { title: string; questionText: string } | null {
     const normalizedMessage = this.normalizeForMatch(message);
     if (normalizedMessage.length < 8) return null;
+    const messageWords = this.homeworkMatchWords(normalizedMessage);
+    if (!messageWords.size) return null;
     for (const entry of entries) {
       if (entry.unlocked || !entry.questionText) continue;
       const normalizedQuestion = this.normalizeForMatch(entry.questionText);
       if (normalizedQuestion.length < 8) continue;
-      const contained = normalizedMessage.includes(normalizedQuestion) || normalizedQuestion.includes(normalizedMessage);
-      const overlap = this.tokenOverlapRatio(normalizedQuestion, normalizedMessage);
-      if (contained || overlap >= 0.7) {
+      const questionWords = this.homeworkMatchWords(normalizedQuestion);
+      if (!questionWords.size) continue;
+      const contained = ` ${normalizedMessage} `.includes(` ${normalizedQuestion} `);
+      const overlap = [...questionWords].filter((word) => messageWords.has(word)).length / questionWords.size;
+      // A short concept inside a longer instruction is not the whole assigned task.
+      const substantiveOverlap = overlap >= 0.7 && (questionWords.size > 1 || messageWords.size === 1);
+      if (contained || substantiveOverlap) {
         return { title: entry.title, questionText: entry.questionText };
       }
     }
@@ -1408,7 +1416,7 @@ export class ChatService {
       .filter((m) => m.content && !(m.role === 'user' && m.content === message))
       .slice(-20);
 
-    const teachingHistory = recentHistory.filter((turn) => !isSchoolworkStatusReply(turn.content));
+    const teachingHistory = recentHistory.filter((turn) => !this.isTutorContextNotice(turn.content));
     const conceptRequest = retrievalRequest !== message ? retrievalRequest : teachingRequest(message, teachingHistory);
     const modelRequest = isLanguageSubject(lessonSubject) ? message : writtenTutorRequest(conceptRequest);
     const modelHistory = isLanguageSubject(lessonSubject) ? teachingHistory : writtenTutorHistory(teachingHistory);
@@ -1439,12 +1447,16 @@ export class ChatService {
     const allHomeworkEntries = homeworkRead.value;
     const titleWords = (text: string) => this.normalizeForMatch(text).replace(/[/.-]+/g, ' ').replace(/\s+/g, ' ').trim();
     const messageKey = ` ${titleWords(conceptRequest)} `;
-    const outsideUnit = lessonSubject && allHomeworkEntries.find((entry) => {
+    const referencesHomework = /\b(?:homeworks?|assignments?|worksheets?)\b/.test(messageKey);
+    const selectedUnitTitle = titleWords(lessonTitle);
+    const asksAboutSelectedUnit = !referencesHomework && selectedUnitTitle.length >= 5
+      && messageKey.includes(` ${selectedUnitTitle} `);
+    const outsideUnit = !asksAboutSelectedUnit && lessonSubject && allHomeworkEntries.find((entry) => {
       const subject = normalizeSubjectKey(entry.subject);
       if (!subject || (subject === normalizeSubjectKey(lessonSubject) && (!entry.unitIds?.length || entry.unitIds.includes(lessonId)))) return false;
       const title = titleWords(entry.title);
       return !!this.findLockedHomeworkMatch([entry], conceptRequest)
-        || (title.length >= 5 && title !== 'homework' && messageKey.includes(` ${title} `));
+        || (referencesHomework && title.length >= 5 && this.homeworkMatchWords(title).size > 0 && messageKey.includes(` ${title} `));
     });
     const unitRedirect = outsideUnit
       ? `That homework belongs outside the selected Unit. Select ${outsideUnit.subject}${outsideUnit.unitTitles?.length ? ` → ${outsideUnit.unitTitles.join(' or ')}` : ' and the matching Unit'} in AI Tutor, or ask Sam on Home for a hint.`
@@ -1812,7 +1824,7 @@ export class ChatService {
     const history = (Array.isArray(opts?.recentMessages) ? opts!.recentMessages : [])
       .filter((m) => m && typeof m.content === 'string' && m.content.trim())
       .map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content.trim().slice(0, 2000) }))
-      .filter((m) => !isSchoolworkStatusReply(m.content))
+      .filter((m) => !this.isTutorContextNotice(m.content))
       .slice(-12);
 
     // Retrieval also considers the previous question so short follow-ups
