@@ -1747,3 +1747,93 @@ test('a named Mathematics Unit is not crowded out by stronger English excerpts w
     assert.match(result.reply, /Rational numbers can be written as p\/q/);
   }
 });
+
+function samRecordFixture(f: ReturnType<typeof fixture>, opts: { coachState?: unknown; verdict?: { correct: boolean; concept: string } | null } = {}) {
+  const unit = { key: 'id:lesson', lessonId: 'lesson', title: 'Plants', subject: 'Science', percent: 40, homeworkId: 'hw-plants',
+    homeworkTitle: 'Plant worksheet', gradedAt: 1, feedback: 'Missed the steps of photosynthesis.' };
+  const next = { ...unit, key: 'id:fractions', lessonId: 'fractions', title: 'Fractions', subject: 'Mathematics', percent: 50, homeworkId: 'hw-fractions' };
+  const record = {
+    text: '- Science: Plant worksheet (Unit: Plants) — 40%; teacher feedback: "Missed the steps of photosynthesis."\nClass leaderboard (Quarterly): rank 7 of 30 with 61%.',
+    units: [unit, next], weakUnits: [unit, next], weakSubjects: ['Science'], strongSubjects: [], coach: [],
+  };
+  const remembered: unknown[] = [];
+  const insights = {
+    studentRecordWithin: async () => record,
+    coachStateFor: () => opts.coachState ?? null,
+    evaluateCheckAnswer: async () => opts.verdict ?? null,
+    rememberCoachState: (_id: string, state: unknown) => { remembered.push(state); },
+  };
+  Object.defineProperty(f.chat, 'insights', { value: insights });
+  return { record, remembered };
+}
+
+test('Home Sam analyses strengths and weaknesses from the student record instead of a template or refusal', async () => {
+  const f = fixture({ reply: 'Your weakest Unit is Plants (40%). Leaves use sunlight to make food. What do leaves need?' });
+  f.tables.homework = [];
+  samRecordFixture(f);
+  const result = await f.chat.handleQuickMessage(f.studentId, 'How am I doing? What are my weaknesses?');
+  assert.match(result.reply, /weakest Unit is Plants/);
+  assert.match(f.prompts[0][0].content, /STUDENT RECORD RULE/);
+  assert.match(f.prompts[0][0].content, /rank 7 of 30/);
+  assert.deepEqual(result.followups[0], 'Train me on Plants');
+
+  const training = fixture();
+  training.tables.homework = [];
+  samRecordFixture(training);
+  await training.chat.handleQuickMessage(training.studentId, 'Train me on my weak areas');
+  assert.match(training.embeddingTexts[0], /Science Plants/);
+});
+
+test('Home Sam answers own-record questions even when the material check refuses them', async () => {
+  const f = fixture();
+  f.tables.homework = [];
+  samRecordFixture(f);
+  f.llm.query = async (input) => {
+    f.prompts.push(input as Array<{ role: string; content: string }>);
+    return String((input[0] as { content?: string })?.content ?? input).includes('CLASS MATERIALS') ? 'OUT_OF_SCOPE' : 'You are rank 7 of 30 with 61%.';
+  };
+  const result = await f.chat.handleQuickMessage(f.studentId, 'What is my position in class?');
+  assert.equal(result.reply.startsWith('You are rank 7 of 30'), true);
+  const offTopic = await f.chat.handleQuickMessage(f.studentId, 'Who won the football world cup?');
+  assert.match(offTopic.reply, /isn't covered in your class lessons/);
+});
+
+test('Unit Sam coaches a weak homework Unit and records verified check answers', async () => {
+  const f = fixture();
+  f.tables.homework = [];
+  const { remembered } = samRecordFixture(f, { verdict: { correct: true, concept: 'photosynthesis' } });
+  await f.chat.handleMessage(f.studentId, 'Roots absorb water', {
+    conversationId: f.conversationId, lessonId: 'lesson', lessonSubject: 'Science',
+  });
+  await f.backgroundDone.promise;
+  const prompt = f.prompts[0][0].content;
+  assert.match(prompt, /STUDENT PERFORMANCE FOR THIS UNIT/);
+  assert.match(prompt, /"Plant worksheet" scored 40%; teacher feedback: "Missed the steps of photosynthesis\."/);
+  assert.match(prompt, /WEAK UNIT/);
+  assert.match(prompt, /Mathematics → Fractions/);
+  const aiRow = f.writes.filter((write) => write.table === 'messages').flatMap((write) => write.rows).find((row) => row.role === 'ai');
+  const coach = (aiRow?.message_metadata as { samCoach?: { correct: number; homeworkId: string } })?.samCoach;
+  assert.equal(coach?.correct, 1);
+  assert.equal(coach?.homeworkId, 'hw-plants');
+  assert.equal(remembered.length, 1);
+});
+
+test('Unit Sam moves a mastered student to the next weak Unit and keeps locked homework protected', async () => {
+  const f = fixture();
+  f.tables.homework = [];
+  samRecordFixture(f, { coachState: { lessonId: 'lesson', lessonTitle: 'Plants', subject: 'Science', homeworkId: 'hw-plants', correct: 4,
+    attempts: 5, recent: [true, true, true, false, true], mastered: true, masteredAt: '2025-03-01T00:00:00.000Z', updatedAt: '2025-03-01T00:00:00.000Z' } });
+  await f.chat.handleMessage(f.studentId, 'Hi Sam', { conversationId: f.conversationId, lessonId: 'lesson', lessonSubject: 'Science' });
+  await f.backgroundDone.promise;
+  assert.match(f.prompts[0][0].content, /MASTERED with Sam on 2025-03-01/);
+  assert.match(f.prompts[0][0].content, /recommend training the next weak Unit — Mathematics → Fractions/);
+
+  const locked = fixture();
+  samRecordFixture(locked);
+  await locked.chat.handleMessage(locked.studentId, 'Describe the function of a leaf', {
+    conversationId: locked.conversationId, lessonId: 'lesson', lessonSubject: 'Science',
+  });
+  await locked.backgroundDone.promise;
+  assert.match(locked.prompts[0][0].content, /Do NOT solve this specific problem/);
+  assert.doesNotMatch(locked.prompts[0][0].content, /STUDENT PERFORMANCE FOR THIS UNIT/);
+});

@@ -11,6 +11,7 @@ import { StudentAuthService } from '../auth/student-auth.service';
 import { OrchardService } from '../orchard/orchard.service';
 import { LocalFeedService } from '../shared/local-feed.service';
 import { CurriculumMaterial, CurriculumMaterialCache } from '../shared/curriculum-material-cache';
+import { sameSubject, StudentInsightsService, type SamCoachState, type StudentRecord, WEAK_UNIT_THRESHOLD, advanceCoachState } from './student-insights.service';
 import { isSchoolworkStatusReply, SchoolworkStatusService, schoolworkStatusRequest } from './schoolwork-status.service';
 import { normalizeSubjectKey } from '../orchard/orchard.constants';
 import { SAM_WRITING_POLICY, isLanguageOnlyRequest, isLanguageSubject, speechLanguageName, spokenLanguage, teachingRequest, writtenTutorHistory, writtenTutorRequest } from './sam-languages';
@@ -287,6 +288,27 @@ function addContextualEmojis(reply: string) {
 
 const QUICK_OUT_OF_SCOPE = 'OUT_OF_SCOPE';
 
+/** Requests for Sam to analyse the student's own record and coach weak areas. */
+export function samAnalysisRequest(message: string) {
+  const text = String(message || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  return /\b(?:study plan|revision plan|what should i (?:study|revise|focus on|practi[cs]e|learn)(?: next)?|train me|coach me|help me improve|how am i (?:doing|performing)|analy[sz]e (?:me|my)|leaderboard)\b/.test(text)
+    || (/\b(?:my|me|i|am i|i'm)\b/.test(text)
+      && /\b(?:strengths?|strong(?:est)?|weak(?:ness(?:es)?|est)?|lacking|lack|struggl\w*|improve|performance|rank|position|good at|bad at)\b/.test(text));
+}
+
+/** Explicit requests to start practising weak areas, which boost retrieval toward those Units. */
+export function samTrainingRequest(message: string) {
+  const text = String(message || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  return /\b(?:train me|coach me|help me improve|teach me (?:my )?weak|work on my weak|practi[cs]e (?:my )?weak|start (?:training|practi[cs]e|practi[cs]ing)|what should i (?:study|revise|focus on|practi[cs]e|learn)|study plan|revision plan|where (?:am i|i am) (?:lacking|weak|struggling))\b/.test(text);
+}
+
+/** Questions about the student's own AcademiX data (marks, schedule, services and so on). */
+export function personalRecordRequest(message: string) {
+  const text = String(message || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  return samAnalysisRequest(text) || (/\b(?:my|me|i|am i|do i|did i|have i|mine)\b/.test(text)
+    && /\b(?:marks?|scores?|grades?|results?|rank|position|report cards?|attendance|absent|present|leaves?|timetable|schedule|periods?|streak|coins|rewards?|badges?|orchard|progress|learning power|homeworks?|mock tests?|tests?|exams?|feedback|teachers?|announcements?|fees?|transport|bus|medical|room|services?|support|tickets?|technical quer(?:y|ies)|calendar|events?)\b/.test(text));
+}
+
 const UNIT_QUERY_FILLER = new Set(['what', 'why', 'how', 'does', 'this', 'that', 'the', 'and', 'are', 'can', 'you', 'please', 'explain', 'tell', 'about', 'unit', 'lesson']);
 
 function unitMaterialWords(text: string) {
@@ -324,7 +346,8 @@ export class ChatService {
     private readonly orchard: OrchardService,
     private readonly localFeed: LocalFeedService,
     @Optional() private readonly schoolwork?: SchoolworkStatusService,
-    private readonly materials: CurriculumMaterialCache = new CurriculumMaterialCache()
+    private readonly materials: CurriculumMaterialCache = new CurriculumMaterialCache(),
+    @Optional() private readonly insights?: StudentInsightsService
   ) {}
 
   private loadLessonMaterial(actorId: string, lessonId: string): Promise<CurriculumMaterial> {
@@ -1125,7 +1148,8 @@ export class ChatService {
     let profileRow: any = null;
     this.appendCacheTurn(studentId, convId, userTurn);
 
-    const statusRequest = !uniqueImages.length ? schoolworkStatusRequest(message) : null;
+    const unitAnalysis = !!this.insights && samAnalysisRequest(message);
+    const statusRequest = !uniqueImages.length && !unitAnalysis ? schoolworkStatusRequest(message) : null;
     if (statusRequest && this.schoolwork) {
       const { reply, followups } = await this.schoolwork.reply(studentId, statusRequest, { lessonId, lessonSubject });
       opts?.signal?.throwIfAborted();
@@ -1149,6 +1173,8 @@ export class ChatService {
 
     // Observe rejections immediately while independent context reads overlap.
     const finishContext = startPerformanceStage('chat_context');
+    const recordPromise: Promise<StudentRecord | null> = this.insights && (lessonId || unitAnalysis)
+      ? this.insights.studentRecordWithin(studentId, unitAnalysis ? 12_000 : 3_500) : Promise.resolve(null);
     const historyReads = measurePerformanceStage('history_reads', () => Promise.allSettled([
       Promise.resolve(this.db.client.from('memories').select('*').eq('student_id', studentId)),
       Promise.resolve(this.db.client
@@ -1466,6 +1492,10 @@ export class ChatService {
       : allHomeworkEntries;
     const homeworkGuardrailSection = this.buildHomeworkGuardrailSectionText(homeworkEntries);
     const lockedHomeworkMatch = this.findLockedHomeworkMatch(homeworkEntries, conceptRequest);
+    const studentRecord = !lockedHomeworkMatch && !unitRedirect ? await recordPromise : null;
+    opts?.signal?.throwIfAborted();
+    const historyRows = historyResult.status === 'fulfilled' && Array.isArray(historyResult.value?.data) ? historyResult.value.data : [];
+    const coach = this.unitCoaching(studentId, studentRecord, historyRows, { lessonId, lessonTitle, lessonSubject });
 
     const unitIntent = (lessonId || lessonSubject)
       ? ` UNIT QUESTION INTERPRETATION: Understand the student's intended concept using the selected Unit materials and the current conversation before deciding whether it is in scope.` +
@@ -1541,6 +1571,7 @@ export class ChatService {
         : '') +
       memoriesSection +
       understandingSection +
+      coach.section +
       lessonContextSection +
       homeworkGuardrailSection);
 
@@ -1634,13 +1665,26 @@ export class ChatService {
         const persistedTurns: ChatTurn[] = [...baseTurns, userTurn, assistantTurn].slice(-60);
         await this.persistSnapshotHistory(studentId, convId, persistedTurns);
 
+        // Track whether the student answered Sam's previous check question correctly
+        // while coaching a Unit with weak homework marks.
+        let samCoach = coach.state;
+        if (coach.coaching && coach.weak && this.insights && !protectedReply.homework) {
+          const question = [...teachingHistory].reverse().find((turn) => turn.role === 'assistant')?.content || '';
+          const verdict = await this.insights.evaluateCheckAnswer({ question, answer: message, reply, unit: lessonTitle, subject: lessonSubject });
+          if (verdict) {
+            samCoach = advanceCoachState(coach.state, { lessonId, lessonTitle: lessonTitle || coach.weak.title, subject: lessonSubject || coach.weak.subject,
+              homeworkId: coach.weak.homeworkId }, verdict.correct, verdict.concept);
+            this.insights.rememberCoachState(studentId, samCoach);
+          }
+        }
+
         // Persist AI reply
         try {
           await this.db.client.from('messages').insert([{
             student_id: studentId,
             role: 'ai',
             message: reply,
-            message_metadata: this.buildMessageMetadata(assistantTurn),
+            message_metadata: samCoach ? { ...this.buildMessageMetadata(assistantTurn), samCoach } : this.buildMessageMetadata(assistantTurn),
             conversation_id: convId,
             embedding: await this.embeddings.embed(reply)
           }]);
@@ -1786,8 +1830,13 @@ export class ChatService {
     const text = String(message || '').trim().slice(0, 2000);
     if (!text) return { reply: '', followups: [], subjects: [] as string[] };
     const homeworkId = String(opts?.homeworkId || '').trim();
-    const statusRequest = !homeworkId ? schoolworkStatusRequest(text) : null;
+    const analysis = !homeworkId && !!this.insights && samAnalysisRequest(text);
+    const statusRequest = !homeworkId && !analysis ? schoolworkStatusRequest(text) : null;
     if (statusRequest && this.schoolwork) return this.schoolwork.reply(studentId, statusRequest);
+    const personal = !homeworkId && personalRecordRequest(text);
+    // Started early so the student's record loads alongside the class context and embedding.
+    const recordPromise: Promise<StudentRecord | null> = !homeworkId && this.insights
+      ? this.insights.studentRecordWithin(studentId, personal ? 12_000 : 3_500) : Promise.resolve(null);
     const homeworkHelp = homeworkId ? await this.loadHomeworkHelpContext(studentId, homeworkId) : null;
 
     let studentName = '';
@@ -1812,6 +1861,12 @@ export class ChatService {
     const subjectList = subjects.join(', ');
 
     if (!ctx || !ctx.chunks.length) {
+      const record = personal ? await recordPromise : null;
+      opts?.signal?.throwIfAborted();
+      if (record) {
+        const reply = await this.answerFromStudentRecord(record, text, studentName, className, opts?.signal);
+        if (reply) return { reply, followups: ['What are my strengths?', 'Where am I struggling?', 'Make me a study plan'], subjects };
+      }
       return {
         reply: subjects.length
           ? `Hi${studentName ? ` ${studentName.split(' ')[0]}` : ''}! 👋 Unit materials for ${subjectList} are not available yet. Please check back once your teachers add them.`
@@ -1831,9 +1886,17 @@ export class ChatService {
     // ("explain it again", "give an example") stay on the same topic.
     const lastUser = [...history].reverse().find((m) => m.role === 'user')?.content || '';
     const conceptRequest = teachingRequest(text, history);
+    // "Train me" / "what should I study" retrieves the student's weakest Units first.
+    const trainingRecord = !homeworkId && samTrainingRequest(text) ? await recordPromise : null;
+    opts?.signal?.throwIfAborted();
+    const focusLessons = (trainingRecord?.weakUnits || []).map((unit) => ctx!.lessons.find((lesson) =>
+      unit.lessonId ? lesson.id === unit.lessonId
+        : sameSubject(lesson.subject, unit.subject) && this.normalizeForMatch(lesson.title) === this.normalizeForMatch(unit.title)))
+      .filter((lesson): lesson is NonNullable<typeof lesson> => !!lesson).slice(0, 2);
     const retrievalText = [
       homeworkHelp ? `${homeworkHelp.subject} ${homeworkHelp.title} ${homeworkHelp.questionText}` : '',
       conceptRequest !== text ? conceptRequest : text.length < 40 && lastUser ? `${lastUser}\n${text}` : text,
+      ...focusLessons.map((lesson) => `${lesson.subject} ${lesson.title}`),
     ].filter(Boolean).join('\n');
     // Keep the homework check mandatory, but overlap its database reads with embedding.
     const homeworkEntriesPromise = Promise.allSettled([this.getHomeworkGuardrailEntries(studentId)]);
@@ -1846,6 +1909,7 @@ export class ChatService {
       const title = this.normalizeForMatch(lesson.title);
       return title.length >= 5 && conceptKey.includes(` ${title} `);
     }).map((lesson) => lesson.id));
+    focusLessons.forEach((lesson) => namedLessonIds.add(lesson.id));
     const scored = ctx.chunks
       .filter((chunk) => !homeworkHelp || lessonById.get(chunk.lesson_id)?.subject.toLowerCase() === homeworkHelp.subject.toLowerCase())
       .map((chunk) => {
@@ -1895,6 +1959,17 @@ export class ChatService {
     const speechLanguage = spokenLanguage(text, history, speechSubject);
 
     const firstName = studentName ? studentName.split(' ')[0] : '';
+    const record = !homeworkHelp && !lockedHomeworkMatch ? (trainingRecord || await recordPromise) : null;
+    opts?.signal?.throwIfAborted();
+    const recordRule = record
+      ? ` STUDENT RECORD RULE: The STUDENT RECORD below is this student's own private AcademiX data from every feature (homework marks and teacher feedback, mock tests, report cards, own leaderboard position, Progress page, My Orchard, Sam AI Tutor coaching, streak, rewards, attendance, leave, class schedule, calendar, technical queries, school services and announcements).` +
+        ` Questions about the student's own work, results, rank, strengths, weaknesses, study plan, schedule or school services are IN SCOPE: answer them from the STUDENT RECORD and never reply ${QUICK_OUT_OF_SCOPE} for them.` +
+        ` Use real numbers and name the specific subject and Unit as evidence. Never invent data; if something is missing or listed as unavailable, say so. Never reveal or estimate other students' names or marks.` +
+        ` When asked about strengths, weaknesses, where they are lacking or what to study: name up to 3 strengths and the weakest Units/subjects with evidence (low homework marks and teacher feedback count most, then mock tests, report cards and Progress),` +
+        ` then start training the weakest area immediately: teach ONE small idea from the CLASS MATERIALS and end with one check question. Suggest opening that Unit in AI Tutor, where Sam coaches it until mastered.` +
+        ` Teaching content must still come only from the CLASS MATERIALS, and every homework guardrail still applies.`
+      : '';
+    const recordSection = record ? `\n\n--- STUDENT RECORD (private to this student) ---\n${record.text}\n--- END STUDENT RECORD ---` : '';
     const systemPrompt = SAM_WRITING_POLICY + (homeworkHelp
       ? `You are Sam, a warm, encouraging school study buddy${firstName ? ` helping ${firstName}` : ''}. This is a HOMEWORK HELP session for "${homeworkHelp.title}" (${homeworkHelp.subject}).` +
         ` In student-facing replies, call curriculum lessons or chapters "units". Preserve official titles and direct quotes.` +
@@ -1918,16 +1993,21 @@ export class ChatService {
         ` STRICT SOURCE RULE: Teach ONLY what is covered by the CLASS MATERIALS below (the PDFs their teachers uploaded). They are your teaching boundary.` +
         ` First work out which subject and lesson the question belongs to, then answer from that material and briefly mention it (e.g. "From your Science lesson on Light…").` +
         ` If the question is not covered by the materials — another subject, a topic not in their lessons, general trivia, entertainment, personal or unsafe topics — do NOT answer it, not even partly and not "outside the lessons".` +
+        (record ? ` (Questions about the student's own AcademiX record follow the STUDENT RECORD RULE instead.)` : '') +
         ` In that case reply with exactly the single word ${QUICK_OUT_OF_SCOPE} and nothing else.` +
         ` Never invent facts beyond the materials; if the materials only partly cover it, answer just that part and say so.` +
         ` A simple greeting or thank-you may get a one-line warm reply plus an invitation to ask about their subjects.` +
         ` Style: short and friendly (2-5 sentences, or a few numbered steps for problems), simple words, one real-life example when it helps, 0-2 school-friendly emojis.` +
         ` End with one short check question when you have taught a concept.` +
         ` If an ASSIGNED HOMEWORK GUARDRAIL section appears below and the question matches a LOCKED item, explain the method with a different example and never give that answer.` +
+        recordRule +
         `\n\n--- CLASS SUBJECTS AND LESSONS ---\n${lessonIndex}\n--- END ---` +
         `\n\n--- CLASS MATERIALS (most relevant excerpts) ---\n${materials}\n--- END CLASS MATERIALS ---` +
+        recordSection +
         this.buildHomeworkGuardrailSectionText(homeworkEntries) +
-        `\n\nFINAL CHECK before replying: is the answer actually found in the CLASS MATERIALS above? If not (and it is not just a greeting/thanks), reply exactly ${QUICK_OUT_OF_SCOPE}. Never use general knowledge.`);
+        (record
+          ? `\n\nFINAL CHECK before replying: teaching must come from the CLASS MATERIALS and facts about the student from the STUDENT RECORD. If the question is about neither (and it is not just a greeting/thanks), reply exactly ${QUICK_OUT_OF_SCOPE}. Never use general knowledge.`
+          : `\n\nFINAL CHECK before replying: is the answer actually found in the CLASS MATERIALS above? If not (and it is not just a greeting/thanks), reply exactly ${QUICK_OUT_OF_SCOPE}. Never use general knowledge.`));
 
     const modelRequest = isLanguageSubject(speechSubject) ? text : writtenTutorRequest(conceptRequest);
     const modelHistory = isLanguageSubject(speechSubject) ? history : writtenTutorHistory(history);
@@ -1968,6 +2048,8 @@ export class ChatService {
     }));
     opts?.signal?.throwIfAborted();
     if ((!lockedHomeworkMatch || homeworkHelp) && protectedReply.reply.toUpperCase().replace(/[^A-Z]/g, '').includes('OUTOFSCOPE')) {
+      const recordReply = record && personal ? await this.answerFromStudentRecord(record, text, studentName, className, opts?.signal) : '';
+      if (recordReply) return { reply: recordReply, followups: ['What are my strengths?', 'Where am I struggling?', 'Make me a study plan'], subjects, speechLanguage, speechSubject };
       const examples = ctx.lessons.slice(0, 3).map((l) => `"${l.title}" (${l.subject})`).join(', ');
       return {
         reply: `Sorry${firstName ? ` ${firstName}` : ''}, that isn't covered in your class lessons, so I can't answer it here. 🙂 I can help with your subjects: ${subjectList}.` +
@@ -1978,13 +2060,83 @@ export class ChatService {
     }
     const reply = addContextualEmojis(protectedReply.reply);
 
+    const weakest = analysis ? record?.weakUnits[0] : undefined;
     const followups = homeworkHelpLocked || protectedReply.homework
       ? ['Give me one more small hint', 'Explain the concept as a story', 'Ask me a check question']
+      : weakest
+      ? [`Train me on ${weakest.title}`, 'Make me a study plan for this week', `Ask me a quick ${weakest.subject} question`]
       : focus
       ? ['Explain that in simpler words', 'Give me a real-life example', `Ask me a quick ${focus} question`]
       : [];
 
     return { reply, followups, subjects, speechLanguage, speechSubject };
+  }
+
+  /** Builds Unit Sam's private performance/coaching section from the student's own record. */
+  private unitCoaching(studentId: string, record: StudentRecord | null, historyRows: any[],
+    unit: { lessonId: string; lessonTitle: string; lessonSubject: string }) {
+    const none = { section: '', coaching: false, weak: undefined as StudentRecord['units'][number] | undefined, state: null as SamCoachState | null };
+    if (!record || !this.insights) return none;
+    const title = this.normalizeForMatch(unit.lessonTitle);
+    const isThisUnit = (graded: StudentRecord['units'][number]) => graded.lessonId
+      ? graded.lessonId === unit.lessonId
+      : !!title && sameSubject(graded.subject, unit.lessonSubject) && this.normalizeForMatch(graded.title) === title;
+    const latest = unit.lessonId || title ? record.units.find(isThisUnit) : undefined;
+    const weak = latest && latest.percent < WEAK_UNIT_THRESHOLD ? latest : undefined;
+    const prior = unit.lessonId ? this.insights.coachStateFor(studentId, unit.lessonId, historyRows) : null;
+    const state = weak && prior?.homeworkId === weak.homeworkId ? prior : null;
+    const coaching = !!weak && !state?.mastered;
+    const subjectKey = unit.lessonSubject.toLowerCase();
+    const subjectLines = subjectKey
+      ? record.text.split('\n').filter((line) => line.startsWith('- ') && line.toLowerCase().includes(subjectKey)
+        && !/^- teachers:/i.test(line)).slice(0, 12)
+      : [];
+    const otherWeak = record.weakUnits.filter((graded) => !isThisUnit(graded)).slice(0, 3);
+    const nextLabel = otherWeak.map((graded) => `${graded.subject} → ${graded.title} (${Math.round(graded.percent)}%)`).join('; ');
+    if (!latest && !subjectLines.length && !otherWeak.length) return { ...none, state: prior };
+
+    const lines = [
+      latest ? `Teacher-graded homework for this Unit: "${latest.homeworkTitle}" scored ${Math.round(latest.percent)}%` +
+        `${latest.feedback ? `; teacher feedback: "${latest.feedback}"` : ''}.` : 'No teacher-graded homework is linked to this Unit yet.',
+      ...subjectLines.map((line) => line.slice(2)),
+      coaching
+        ? `Coaching status: WEAK UNIT (below ${WEAK_UNIT_THRESHOLD}%). ${state ? `${state.correct} correct of ${state.attempts} checked answers so far` : 'No checked answers yet'}; mastery is tracked automatically by the system.`
+        : state?.mastered ? `Coaching status: MASTERED with Sam on ${String(state.masteredAt || '').slice(0, 10)} after the low homework mark.`
+        : latest ? 'Coaching status: this Unit is a strength based on its homework mark.' : '',
+      nextLabel ? `Other weak Units to train next: ${nextLabel}.` : 'No other weak Units are recorded.',
+    ].filter(Boolean);
+    const rules = coaching
+      ? ` COACHING RULES: This Unit is a weak area from the student's teacher-graded homework. At the start of a session (Unit onboarding, a greeting, or "what should I study"), kindly mention the homework result and the specific mistakes in the teacher feedback, then start training those exact concepts.` +
+        ` Prioritise what the teacher flagged, use exam-style questions from the uploaded materials as check questions, and keep the TEACH → CHECK → FEEDBACK loop. Raise difficulty gradually; if an answer is wrong, re-teach more simply.` +
+        ` Do not declare the Unit mastered yourself — the system confirms mastery from the student's answers.`
+      : state?.mastered
+      ? ` COACHING RULES: The student has now mastered this Unit with you after the earlier low homework mark. If you have not already congratulated them in this conversation, congratulate them warmly once.` +
+        (nextLabel ? ` Then recommend training the next weak Unit — ${nextLabel} — and tell them to select it in AI Tutor (subject → Unit). Offer one quick mixed revision question here meanwhile.` : ' Offer a quick mixed revision question to keep it fresh.')
+      : nextLabel
+      ? ` COACHING RULES: When the student finishes this Unit or asks what to study next, recommend the weak Units listed (${nextLabel}) and tell them to select them in AI Tutor (subject → Unit).`
+      : '';
+    return {
+      section: `\n\n--- STUDENT PERFORMANCE FOR THIS UNIT (private to this student; never mention other students' marks) ---\n${lines.join('\n')}\n--- END STUDENT PERFORMANCE ---` +
+        ` Use this section, with the conversation, when the student asks about strengths, weaknesses, marks or what to study. Never invent results.${rules}`,
+      coaching, weak, state: state || prior,
+    };
+  }
+
+  /** Answers a question about the student's own data when there are no class materials to teach from. */
+  private async answerFromStudentRecord(record: StudentRecord, question: string, studentName: string, className: string, signal?: AbortSignal) {
+    const firstName = studentName ? studentName.split(' ')[0] : '';
+    const raw = String(await this.llm.query([
+      { role: 'system', content: SAM_WRITING_POLICY +
+        `You are Sam, AcademiX's friendly study buddy, talking with a school student${firstName ? ` named ${firstName}` : ''}${className ? ` in ${className}` : ''}.` +
+        ` Answer ONLY questions about the student's own AcademiX record using the STUDENT RECORD below. Use real numbers and name subjects and Units as evidence.` +
+        ` For strengths, weaknesses or study plans, name up to 3 strengths, the weakest Units/subjects (homework marks and teacher feedback count most) and give a short, encouraging plan.` +
+        ` Do NOT teach, solve or answer any homework, test or textbook question here. Never invent data; say when something is not available. Never reveal or estimate other students' names or marks.` +
+        ` In student-facing replies, call curriculum lessons or chapters "units". Keep it short and warm (3-6 sentences or a short list), 0-2 school-friendly emojis.` +
+        `\n\n--- STUDENT RECORD (private to this student) ---\n${record.text}\n--- END STUDENT RECORD ---` },
+      { role: 'user', content: question },
+    ], signal ? { signal } : undefined) || '').trim();
+    signal?.throwIfAborted();
+    return raw && !raw.toUpperCase().replace(/[^A-Z]/g, '').includes('OUTOFSCOPE') ? addContextualEmojis(raw) : '';
   }
 
   private buildFollowups(message: string, lessonLabel?: string, subjectLabel?: string): string[] {

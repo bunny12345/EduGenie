@@ -894,6 +894,29 @@ account-wide results to the relevant Unit or Home Sam.
 Status replies are formatted by the backend without model generation or
 worksheet OCR. Homework help still goes through the existing answer review.
 
+### Student record analysis and weak-Unit coaching
+
+`src/chat/student-insights.service.ts` builds a read-only record of the
+signed-in student's own data: graded homework and teacher feedback, mock tests,
+report cards, their own class leaderboard rank, Progress, Orchard, rewards and
+streak, attendance, leave, timetable, calendar, support tickets and the school
+services list. It never includes other students' names or marks, or the
+teacher-only `gradingGuidance`. Sources that fail are listed as unavailable.
+Records are cached per student for 90 seconds.
+
+- Home Sam uses the record for questions such as “What are my strengths and
+  weaknesses?”, “What is my rank?” or “Train me on my weak areas”. Training
+  requests steer curriculum retrieval toward the weakest Units. Subject
+  vocabulary such as “weak acid” is not treated as a personal question.
+- Unit Sam treats a Unit as weak when its latest teacher-graded homework is
+  below 75%. Sam starts from the teacher's feedback and asks check questions.
+  The model never declares mastery by itself. A separate check verifies each
+  answer and stores the result as `samCoach` in the AI message metadata, so no
+  schema changes are needed. Mastery needs 4 correct answers, including 4 of
+  the last 5. Sam then recommends the next weak Unit in any subject. A newly
+  graded homework for that Unit restarts coaching.
+- Locked-homework protection and redirects run before the record is used.
+
 ### Assigned-homework answer protection in both Sam chats
 
 AI Tutor (`POST /chat`) and ordinary Home Sam (`POST /chat/quick`, even without an

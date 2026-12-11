@@ -10,11 +10,12 @@ import { OrchardService } from '../orchard/orchard.service';
 import { SharedModule } from '../shared/shared.module';
 import { SchoolworkStatusService } from './schoolwork-status.service';
 import { LearningScoreService } from '../progress/learning-score.service';
+import { StudentInsightsService } from './student-insights.service';
 
 @Module({
   imports: [SharedModule],
   controllers: [ChatController],
-  providers: [ChatService, LlmService, SupabaseService, EmbeddingsService, StudentAuthService, EmailService, OrchardService, LearningScoreService, SchoolworkStatusService],
+  providers: [ChatService, LlmService, SupabaseService, EmbeddingsService, StudentAuthService, EmailService, OrchardService, LearningScoreService, SchoolworkStatusService, StudentInsightsService],
   exports: [ChatService]
 })
 export class ChatModule {}
