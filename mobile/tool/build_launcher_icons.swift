@@ -80,7 +80,8 @@ for item in catalog.images {
           let scale = Double(item.scale.dropLast()) else {
         fatalError("Invalid icon size in the iOS catalog")
     }
-    try render(Int((points * scale).rounded()), to: ios.appendingPathComponent(file))
+    // iOS emblem is 25% larger than the 0.72 default so it fills the home-screen tile.
+    try render(Int((points * scale).rounded()), to: ios.appendingPathComponent(file), inset: 0.9)
 }
 let macos = root.appendingPathComponent("macos/Runner/Assets.xcassets/AppIcon.appiconset")
 for size in [16, 32, 64, 128, 256, 512, 1024] {
