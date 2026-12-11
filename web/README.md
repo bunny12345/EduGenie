@@ -2,6 +2,15 @@
 
 This project was bootstrapped with [Create React App](https://github.com/facebook/create-react-app).
 
+## Student class leaderboard
+
+Report Card includes a Leaderboard tab showing the latest fully completed class
+exam. The server ranks class totals (equal totals share a rank); the response
+includes classmates' names and positions, but never their marks or percentages.
+Only the signed-in student's percentage is shown. If a newer exam is incomplete,
+the last complete leaderboard remains visible with a notice. Results refresh
+while the page is open. Backend and web deployment are both required.
+
 ## Student page navigation performance
 
 Student pages retain successful read responses inside the current dashboard:

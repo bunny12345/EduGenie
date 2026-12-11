@@ -6,6 +6,8 @@ import { NestFactory } from '@nestjs/core';
 import { SupabaseService } from '../supabase.service';
 import { StudentAuthService } from '../auth/student-auth.service';
 import { EmailService } from '../auth/email.service';
+import { RegistrationPhoneService } from '../auth/registration-phone.service';
+import { RegistrationEmailService } from '../auth/registration-email.service';
 import { AuthGuard } from '../auth/auth.guard';
 import { ExamControlService } from '../exams/exam-control.service';
 import { LocalFeedService } from '../shared/local-feed.service';
@@ -17,6 +19,8 @@ import { ProgressPeriod, validateProgressPeriod } from '../progress/school-progr
 test('school progress routes use verified school scope and the shared reports', async (t) => {
   type Row = Record<string, unknown>;
   const tables: Record<string, Row[]> = {
+    schools: [{ id: 'school-a' }, { id: 'school-b' }],
+    teachers: [{ id: 'teacher-a', school_id: 'school-a' }],
     students: [
       { id: 'student-a', name: 'Asha', school_id: 'school-a', class_name: 'Class 8' },
       { id: 'student-b', name: 'Banu', school_id: 'school-a', class_name: 'Class 8' },
@@ -26,7 +30,7 @@ test('school progress routes use verified school scope and the shared reports', 
     ],
     report_exams: [
       { id: 'exam-a', school_id: 'school-a', class_name: 'Class 8', name: 'Term 1', max_marks: 100, created_at: '2026-07-01T00:00:00Z' },
-      { id: 'exam-pending', school_id: 'school-a', class_name: 'Class 8', name: 'Term 2', max_marks: 100 },
+      { id: 'exam-pending', school_id: 'school-a', class_name: 'Class 8', name: 'Term 2', max_marks: 100, created_at: '2026-08-01T00:00:00Z' },
       { id: 'exam-other', school_id: 'school-b', class_name: 'Class 8', name: 'Other exam', max_marks: 100 }
     ],
     report_exam_marks: [
@@ -46,7 +50,7 @@ test('school progress routes use verified school scope and the shared reports', 
       let error: { message: string } | null = null;
       const query = {
         select(columns: string) {
-          if (table === 'students' && columns !== '*') {
+          if (table === 'students' && columns !== '*' && columns !== 'id') {
             assert.equal(columns, 'id,name,class_name,school_id');
             if (rosterError) error = { message: 'Test roster unavailable' };
           }
@@ -60,8 +64,8 @@ test('school progress routes use verified school scope and the shared reports', 
           rows = rows.filter((row) => values.includes(row[key]));
           return query;
         },
-        order(key: string) {
-          rows.sort((a, b) => String(a[key] || '').localeCompare(String(b[key] || '')));
+        order(key: string, options?: { ascending?: boolean }) {
+          rows.sort((a, b) => (options?.ascending === false ? -1 : 1) * String(a[key] || '').localeCompare(String(b[key] || '')));
           return query;
         },
         range(from: number, to: number) {
@@ -91,6 +95,8 @@ test('school progress routes use verified school scope and the shared reports', 
     controllers: [SchoolController, ReportCardsController],
     providers: [
       AuthGuard, ExamControlService,
+      { provide: RegistrationPhoneService, useValue: {} },
+      { provide: RegistrationEmailService, useValue: {} },
       { provide: LocalFeedService, useValue: { listTests: () => [] } },
       { provide: SupabaseService, useValue: db },
       { provide: StudentAuthService, useValue: {
@@ -118,7 +124,7 @@ test('school progress routes use verified school scope and the shared reports', 
     ]
   })
   class TestModule {}
-  const app = await NestFactory.create(TestModule, { logger: false });
+  const app = await NestFactory.create(TestModule, { logger: false, abortOnError: false });
   await app.listen(0, '127.0.0.1');
   t.after(() => app.close());
   const base = await app.getUrl();
@@ -198,12 +204,72 @@ test('school progress routes use verified school scope and the shared reports', 
     assert.equal(school.reportCards[0].rank, 5);
     assert.equal(teacher.reportCards[0].rank, 5);
     assert.equal(student.reportCards[0].rank, null);
+    assert.equal((student as CardsResponse & { leaderboard: { ownRank: number } }).leaderboard.ownRank, 5);
     assert.equal(student.reportCards[0].total, school.reportCards[0].total);
     assert.equal(teacher.reportCards[0].total, school.reportCards[0].total);
     assert.equal(student.reportCards[0].createdAt, school.reportCards[0].createdAt);
     assert.equal(teacher.reportCards[0].createdAt, school.reportCards[0].createdAt);
     tables.students.splice(5);
     tables.report_exam_marks.splice(5);
+  });
+  await t.test('leaderboard is class-scoped, contains no peer scores and updates when results are completed or edited', async () => {
+    type LeaderboardResponse = {
+      leaderboardPending: boolean;
+      leaderboard: {
+        examId: string; ownRank: number; ownPercentage: number; classSize: number;
+        entries: Array<{ name: string; rank: number; isSelf: boolean }>;
+      };
+    };
+    const read = async () => await (await request('/progress/report-cards?schoolId=school-b&studentId=outsider', 'student')).json() as LeaderboardResponse;
+    const before = await read();
+    assert.equal(before.leaderboardPending, true);
+    assert.equal(before.leaderboard.examId, 'exam-a');
+    assert.equal(before.leaderboard.ownRank, 2);
+    assert.equal(before.leaderboard.ownPercentage, 85);
+    assert.deepEqual(before.leaderboard.entries, [
+      { name: 'Banu', rank: 1, isSelf: false },
+      { name: 'Asha', rank: 2, isSelf: true }
+    ]);
+    tables.report_exam_marks.push(
+      { exam_id: 'exam-pending', student_id: 'student-a', subject: 'Science', marks: 75 },
+      { exam_id: 'exam-pending', student_id: 'student-b', subject: 'Mathematics', marks: 80 },
+      { exam_id: 'exam-pending', student_id: 'student-b', subject: 'Science', marks: 80 }
+    );
+    const tied = await read();
+    assert.equal(tied.leaderboardPending, false);
+    assert.equal(tied.leaderboard.examId, 'exam-pending');
+    assert.equal(tied.leaderboard.ownPercentage, 80);
+    assert.deepEqual(tied.leaderboard.entries.map((entry) => entry.rank), [1, 1]);
+    tables.report_exam_marks[tables.report_exam_marks.length - 1].marks = 90;
+    assert.equal((await read()).leaderboard.ownRank, 2);
+    tables.report_exam_marks.splice(-3);
+  });
+  await t.test('leaderboard supports a complete one-student class without changing report-card rank rules', async () => {
+    const b = tables.students.splice(1, 1)[0];
+    const data = await (await request('/progress/report-cards', 'student')).json() as {
+      leaderboard: { ownRank: number; classSize: number }; reportCards: Array<{ rank: number | null }>;
+    };
+    assert.equal(data.leaderboard.ownRank, 1);
+    assert.equal(data.leaderboard.classSize, 1);
+    assert.equal(data.reportCards[0].rank, null);
+    tables.students.splice(1, 0, b);
+  });
+  await t.test('rankings read marks beyond the first database page', async () => {
+    tables.report_exam_marks.forEach((row, i) => { row.id = `z-${i}`; });
+    const extras = Array.from({ length: 510 }, (_, i) => ({
+      id: `a-${String(i).padStart(4, '0')}`, exam_id: 'exam-a', student_id: 'student-a',
+      subject: `Unused ${i}`, marks: 1
+    }));
+    tables.report_exam_marks.push(...extras);
+    ranges.length = 0;
+    const data = await (await request('/progress/report-cards', 'student')).json() as {
+      leaderboard: { ownRank: number; ownPercentage: number };
+    };
+    assert.equal(data.leaderboard.ownRank, 2);
+    assert.equal(data.leaderboard.ownPercentage, 85);
+    assert.ok(ranges.includes(500));
+    tables.report_exam_marks.splice(-extras.length);
+    tables.report_exam_marks.forEach((row) => { delete row.id; });
   });
   await t.test('reports a roster database failure rather than an empty success', async () => {
     rosterError = true;

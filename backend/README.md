@@ -1,5 +1,15 @@
 # AcademiX Backend Prototype
 
+## Student class leaderboard
+
+`GET /progress/report-cards` includes a leaderboard for the authenticated
+student's school and class. It uses the newest exam (by creation time) with all
+class subjects entered for every roster student. Equal totals share competition
+ranks. If a newer exam is incomplete, `leaderboardPending` is true and the last
+complete exam remains visible. Entries contain only name, rank and an own-entry
+flag; only the requesting student's percentage is returned. Marks are paginated
+before ranking. No schema or RLS changes are required.
+
 ## OpenAI model migration
 
 The backend defaults to `gpt-6-luna` for chat and `gpt-transcribe` for

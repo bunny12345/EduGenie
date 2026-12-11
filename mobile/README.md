@@ -6,6 +6,15 @@ sessions show a web-only/unsupported notice and can sign out, never fall through
 to the student portal. Web school administration and existing API/session
 contracts remain unchanged.
 
+## Student class leaderboard
+
+The Report Card screen has a Leaderboard tab for the latest fully completed
+class exam. Equal totals share a rank. The server returns classmates' names and
+positions without their marks or percentages; only the signed-in student's
+percentage is shown. A notice appears while a newer exam is incomplete, and the
+last complete class results remain visible. Results refresh while the screen is
+open. This requires the updated backend and a rebuilt mobile app.
+
 ## Navigation performance
 
 Student read providers retain successful data for Home, homework/tests,

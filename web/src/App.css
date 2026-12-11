@@ -9530,3 +9530,32 @@ textarea {
 .tt-editor-actions button:first-child { background: #6546d6; color: #fff; }
 .tt-error { color: #c53b54; }
 .tt-guided-field input, .tt-guided-field select { outline: 2px solid #147bb6; outline-offset: 2px; box-shadow: 0 0 8px #147bb655; }
+
+.eg-rc-view-tabs { display: flex; gap: 6px; width: fit-content; max-width: 100%; padding: 5px; margin: 0 0 20px; border-radius: 16px; background: #e9e7f8; }
+.eg-rc-view-tabs button { border: 0; border-radius: 12px; padding: 11px 20px; color: #514a78; background: transparent; font-weight: 800; cursor: pointer; }
+.eg-rc-view-tabs button[aria-selected="true"] { color: white; background: #6747d5; box-shadow: 0 5px 14px #6546d544; }
+.eg-leaderboard { max-width: 900px; overflow: hidden; border-radius: 28px; background: #fff; box-shadow: 0 14px 45px #30246d1c; }
+.eg-lb-hero { padding: 30px 32px 0; color: white; background: radial-gradient(circle at 85% 12%, #a784ff 0, transparent 38%), linear-gradient(135deg, #39358c, #6a4cd7 65%, #536bdc); }
+.eg-lb-heading { display: flex; justify-content: space-between; gap: 12px; }
+.eg-lb-heading h2 { margin: 6px 0; color: white; font-size: clamp(24px, 3vw, 36px); }
+.eg-lb-heading p { margin: 0; color: #edeaff; }
+.eg-lb-eyebrow { font-size: 11px; font-weight: 800; letter-spacing: .13em; }
+.eg-lb-trophy { font-size: 48px; }
+.eg-lb-pending { padding: 10px 12px; border-radius: 10px; background: #ffffff24; font-size: 13px; }
+.eg-lb-podium { display: flex; align-items: end; justify-content: center; gap: 8px; padding-top: 25px; }
+.eg-lb-place { display: flex; flex: 1 1 0; min-width: 0; max-width: 185px; flex-direction: column; align-items: center; text-align: center; }
+.eg-lb-avatar { display: grid; place-items: center; width: 52px; height: 52px; border: 3px solid #fff9; border-radius: 50%; background: #ffffff30; font-size: 25px; }
+.eg-lb-place-1 .eg-lb-avatar { width: 65px; height: 65px; background: #ffd86a; }
+.eg-lb-place-names { display: flex; flex-direction: column; gap: 3px; width: 100%; padding: 8px 3px; font-size: 13px; overflow-wrap: anywhere; }
+.eg-lb-block { display: flex; width: 100%; min-height: 76px; flex-direction: column; align-items: center; padding: 12px 0; border-radius: 16px 16px 0 0; background: #ffffff30; }
+.eg-lb-place-1 .eg-lb-block { min-height: 110px; background: linear-gradient(#ffd667, #ed9e44); color: #51356b; }
+.eg-lb-place-3 .eg-lb-block { min-height: 60px; }
+.eg-lb-block b { font-size: 24px; }.eg-lb-block span { font-size: 11px; font-weight: 700; }
+.eg-lb-content { padding: 24px 32px 30px; color: #292451; }
+.eg-lb-own { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.eg-lb-own > div { display: flex; flex-direction: column; gap: 5px; padding: 16px; border-radius: 16px; background: #f2efff; }
+.eg-lb-own span { color: #6d6299; font-size: 11px; font-weight: 800; letter-spacing: .06em; }.eg-lb-own strong { color: #543ab0; font-size: 24px; }.eg-lb-own small { font-size: 13px; }
+.eg-lb-list-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-top: 22px; }.eg-lb-list-heading h3 { margin: 0; }.eg-lb-list-heading span, .eg-lb-privacy { color: #746e92; font-size: 12px; }
+.eg-lb-list { display: grid; gap: 8px; list-style: none; margin: 16px 0 0; padding: 0; }.eg-lb-list li { display: flex; align-items: center; gap: 12px; padding: 12px; border: 1px solid #efedf7; border-radius: 14px; background: #faf9ff; }.eg-lb-list li.eg-lb-self { border-color: #9c88ef; background: #f1edff; }.eg-lb-list li strong { flex: 1; min-width: 0; overflow-wrap: anywhere; }.eg-lb-list em { color: #6546d6; font-size: 11px; font-style: normal; }.eg-lb-list li > b { color: #543ab0; }.eg-lb-rank { width: 40px; font-weight: 800; color: #6c5aab; }.eg-lb-initial { display: grid; flex: 0 0 36px; height: 36px; place-items: center; border-radius: 50%; color: #5e49a5; background: #e7e0ff; font-weight: 800; }
+.eg-leaderboard-message { max-width: 900px; padding: 24px; border-radius: 18px; color: #41366c; background: #f2efff; }.eg-leaderboard-message p { margin-bottom: 0; }
+@media (max-width: 600px) { .eg-lb-hero { padding: 22px 16px 0; }.eg-lb-content { padding: 20px 16px; }.eg-lb-trophy { font-size: 36px; }.eg-rc-view-tabs button { padding: 10px 13px; }.eg-lb-place-names { font-size: 11px; } }

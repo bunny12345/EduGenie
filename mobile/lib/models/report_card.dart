@@ -113,12 +113,54 @@ class RankBadgeInfo {
   const RankBadgeInfo({required this.rank, required this.examId, required this.examName});
 }
 
+class LeaderboardEntry {
+  final String name;
+  final int rank;
+  final bool isSelf;
+
+  const LeaderboardEntry({required this.name, required this.rank, required this.isSelf});
+
+  factory LeaderboardEntry.fromJson(Map<String, dynamic> json) => LeaderboardEntry(
+    name: json['name']?.toString() ?? '',
+    rank: (json['rank'] as num).toInt(),
+    isSelf: json['isSelf'] == true,
+  );
+}
+
+class ClassLeaderboard {
+  final String examName;
+  final String className;
+  final int ownRank;
+  final num ownPercentage;
+  final int classSize;
+  final List<LeaderboardEntry> entries;
+
+  const ClassLeaderboard({
+    required this.examName, required this.className, required this.ownRank,
+    required this.ownPercentage, required this.classSize, required this.entries,
+  });
+
+  factory ClassLeaderboard.fromJson(Map<String, dynamic> json) => ClassLeaderboard(
+    examName: json['examName']?.toString() ?? '',
+    className: json['className']?.toString() ?? '',
+    ownRank: (json['ownRank'] as num).toInt(),
+    ownPercentage: json['ownPercentage'] as num,
+    classSize: (json['classSize'] as num).toInt(),
+    entries: (json['entries'] as List)
+        .map((entry) => LeaderboardEntry.fromJson(Map<String, dynamic>.from(entry as Map)))
+        .toList(),
+  );
+}
+
 /// `GET /progress/report-cards` payload: released cards plus the current badge.
 class ReportCardsData {
   final List<ReportCard> cards;
   final RankBadgeInfo? badge;
+  final ClassLeaderboard? leaderboard;
+  final bool leaderboardPending;
+  final String leaderboardError;
 
-  const ReportCardsData({required this.cards, this.badge});
+  const ReportCardsData({required this.cards, this.badge, this.leaderboard, this.leaderboardPending = false, this.leaderboardError = ''});
 
   factory ReportCardsData.fromJson(Map<String, dynamic> json) {
     final b = json['badge'];
@@ -133,6 +175,11 @@ class ReportCardsData {
               examName: b['examName']?.toString() ?? '',
             )
           : null,
+      leaderboard: json['leaderboard'] is Map
+          ? ClassLeaderboard.fromJson(Map<String, dynamic>.from(json['leaderboard'] as Map))
+          : null,
+      leaderboardPending: json['leaderboardPending'] == true,
+      leaderboardError: json['leaderboardError']?.toString() ?? '',
     );
   }
 }

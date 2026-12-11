@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -10,6 +12,7 @@ import '../../widgets/rank_badge.dart';
 import '../../widgets/rank_celebration.dart';
 import '../../widgets/section_card.dart';
 import '../../widgets/student_page_refresh.dart';
+import 'student_leaderboard.dart';
 
 /// Student "Report Card" screen — replaces the old Mock Tests tile. Mirrors
 /// `web/src/components/StudentReportCard.jsx`'s paper-report-card look. A
@@ -27,8 +30,26 @@ class StudentReportCardScreen extends ConsumerStatefulWidget {
 
 class _StudentReportCardScreenState extends ConsumerState<StudentReportCardScreen> {
   String? _selectedExamId;
+  bool _showLeaderboard = false;
+  Timer? _refreshTimer;
   // Exams already celebrated this session, so a refresh can't replay one.
   final _celebrated = <String>{};
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (mounted && !ref.read(reportCardsProvider).isLoading) {
+        ref.invalidate(reportCardsProvider);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _refreshTimer?.cancel();
+    super.dispose();
+  }
 
   void _maybeCelebrate(ReportCardsData data, String name) {
     final pending = data.cards.where((c) => c.celebrationPending && !_celebrated.contains(c.examId));
@@ -69,7 +90,23 @@ class _StudentReportCardScreenState extends ConsumerState<StudentReportCardScree
       providers: [reportCardsProvider],
       child: Scaffold(
       backgroundColor: AppColors.of(context).background,
-      appBar: AppBar(title: const Text('Report Card')),
+      appBar: AppBar(
+        title: const Text('Report Card'),
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(56),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+            child: SegmentedButton<bool>(
+              segments: const [
+                ButtonSegment(value: false, label: Text('Report Card'), icon: Icon(Icons.description_outlined)),
+                ButtonSegment(value: true, label: Text('Leaderboard'), icon: Icon(Icons.emoji_events_outlined)),
+              ],
+              selected: {_showLeaderboard},
+              onSelectionChanged: (value) => setState(() => _showLeaderboard = value.first),
+            ),
+          ),
+        ),
+      ),
       body: RefreshIndicator(
         onRefresh: () async => ref.invalidate(reportCardsProvider),
         child: cardsAsync.when(
@@ -81,6 +118,12 @@ class _StudentReportCardScreenState extends ConsumerState<StudentReportCardScree
           data: (data) {
             final cards = data.cards;
             _maybeCelebrate(data, studentName);
+            if (_showLeaderboard) {
+              return ListView(
+                padding: const EdgeInsets.all(16),
+                children: [StudentLeaderboard(data: data)],
+              );
+            }
             if (cards.isEmpty) {
               return ListView(
                 padding: const EdgeInsets.all(24),

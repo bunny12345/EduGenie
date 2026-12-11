@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:mobile/models/report_card.dart';
 import 'package:mobile/screens/student/student_report_card_screen.dart';
+import 'package:mobile/screens/student/student_leaderboard.dart';
+import 'package:mobile/state/student_providers.dart';
 import 'package:mobile/widgets/rank_badge.dart';
 import 'package:mobile/widgets/rank_celebration.dart';
 
@@ -29,6 +32,72 @@ Map<String, dynamic> _cardJson({int? rank, bool pending = false}) => {
 };
 
 void main() {
+  testWidgets('report card and leaderboard tabs work on a narrow phone', (tester) async {
+    tester.view.physicalSize = const Size(320, 680);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    var rank = 1;
+    await tester.pumpWidget(ProviderScope(
+      overrides: [reportCardsProvider.overrideWith((ref) async => ReportCardsData.fromJson({
+        'leaderboardPending': true,
+        'leaderboard': {
+          'examName': 'Term 1', 'className': 'Class 8', 'ownRank': rank,
+          'ownPercentage': 80, 'classSize': 2,
+          'entries': [
+            {'name': 'Banu', 'rank': 1, 'isSelf': false},
+            {'name': 'Asha', 'rank': rank, 'isSelf': true},
+          ],
+        },
+      }))],
+      child: const MaterialApp(home: StudentReportCardScreen()),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('No report card yet'), findsOneWidget);
+    await tester.tap(find.text('Leaderboard'));
+    await tester.pumpAndSettle();
+    expect(find.text('Class Leaderboard'), findsOneWidget);
+    expect(find.text('1st of 2'), findsOneWidget);
+    rank = 2;
+    await tester.pump(const Duration(minutes: 1));
+    await tester.pumpAndSettle();
+    expect(find.text('2nd of 2'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.text('Report Card').last);
+    await tester.pumpAndSettle();
+    expect(find.text('No report card yet'), findsOneWidget);
+  });
+
+  testWidgets('leaderboard shows private own score, shared ranks and pending results', (tester) async {
+    final data = ReportCardsData.fromJson({
+      'leaderboardPending': true,
+      'leaderboard': {
+        'examName': 'Term 1', 'className': 'Class 8', 'ownRank': 4,
+        'ownPercentage': 72.5, 'classSize': 4,
+        'entries': [
+          {'name': 'Asha', 'rank': 1, 'isSelf': false},
+          {'name': 'Banu', 'rank': 1, 'isSelf': false},
+          {'name': 'Chitra', 'rank': 3, 'isSelf': false},
+          {'name': 'Dee', 'rank': 4, 'isSelf': true},
+        ],
+      },
+    });
+    await tester.binding.setSurfaceSize(const Size(400, 1400));
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: SingleChildScrollView(child: StudentLeaderboard(data: data)))));
+    expect(find.text('Class Leaderboard'), findsOneWidget);
+    expect(find.textContaining('newer exam'), findsOneWidget);
+    expect(find.text('4th of 4'), findsOneWidget);
+    expect(find.text('72.5%'), findsNWidgets(2));
+    expect(find.text('Asha'), findsWidgets);
+    expect(find.text('Banu'), findsWidgets);
+    final avatars = find.byType(CircleAvatar);
+    expect(find.descendant(of: avatars.at(0), matching: find.byIcon(Icons.workspace_premium)), findsOneWidget);
+    expect(find.descendant(of: avatars.at(1), matching: find.byIcon(Icons.emoji_events_rounded)), findsOneWidget);
+    expect(find.descendant(of: avatars.at(2), matching: find.byIcon(Icons.star_rounded)), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.binding.setSurfaceSize(null);
+  });
+
   test('ReportCardsData parses rank, toppers, celebration flag and badge', () {
     final data = ReportCardsData.fromJson({
       'reportCards': [_cardJson(rank: 1, pending: true)],

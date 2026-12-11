@@ -4,6 +4,7 @@ import { subjectTheme, gradeColor, formatMarks } from './reportCardTheme';
 import RankBadge from './RankBadge';
 import RankCelebration from './RankCelebration';
 import { useStudentPageData } from '../studentPageCache';
+import StudentLeaderboard from './StudentLeaderboard';
 
 // Student-facing Report Card page. An exam only shows up here once every
 // subject teacher of the class has entered this student's marks (enforced by
@@ -19,6 +20,7 @@ export default function StudentReportCard({ greetingName, className, fetchFn, st
   const [error, setError] = useState('');
   const [selectedId, setSelectedId] = useState('');
   const [celebration, setCelebration] = useState(null);
+  const [view, setView] = useState('report');
   // Exams already celebrated in this session, so a refresh poll can't replay one.
   const celebratedRef = useRef(new Set());
 
@@ -74,6 +76,22 @@ export default function StudentReportCard({ greetingName, className, fetchFn, st
 
       {error ? <p className="eg-loading">{error}</p> : null}
 
+      {!embedded ? (
+        <div className="eg-rc-view-tabs" role="tablist" aria-label="Results view">
+          <button type="button" role="tab" aria-selected={view === 'report'} onClick={() => setView('report')}>Report Card</button>
+          <button type="button" role="tab" aria-selected={view === 'leaderboard'} onClick={() => setView('leaderboard')}>Leaderboard</button>
+        </div>
+      ) : null}
+
+      {view === 'leaderboard' && !embedded ? (
+        <StudentLeaderboard
+          leaderboard={snapshot?.leaderboard}
+          pending={snapshot?.leaderboardPending}
+          error={snapshot?.leaderboardError}
+          loaded={loaded}
+        />
+      ) : (
+      <>
       {pending.length ? (
         <div className="eg-rc-pending">
           {pending.map((p) => (
@@ -201,6 +219,8 @@ export default function StudentReportCard({ greetingName, className, fetchFn, st
             : 'Your results appear here as soon as every subject teacher has added their marks.'}</p>
         </article>
       ) : null}
+      </>
+      )}
 
       {celebration ? (
         <RankCelebration

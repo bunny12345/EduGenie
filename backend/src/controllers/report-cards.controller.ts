@@ -78,11 +78,12 @@ export class ReportCardsController {
     return ctx.grades.some((g) => norm(g) === norm(className));
   }
 
-  private async classTeachers(schoolId: string, className: string) {
+  private async classTeachers(schoolId: string, className: string, strict = false) {
     if (!schoolId || !className) return [] as Array<{ id: string; name: string; subject: string }>;
     try {
       return await this.studentAuth.listClassTeachers(schoolId, className);
-    } catch {
+    } catch (e) {
+      if (strict) throw e;
       return [];
     }
   }
@@ -436,10 +437,11 @@ export class ReportCardsController {
   private rankExam(
     subjects: Array<{ subject: string }>,
     roster: Array<{ id: string; name: string }>,
-    examMarks: any[]
+    examMarks: any[],
+    allowSingle = false
   ) {
     const notReady = { ready: false, ranks: new Map<string, number>(), toppers: [] as Array<{ rank: number; name: string }> };
-    if (roster.length < 2 || !subjects.length) return notReady;
+    if (roster.length < (allowSingle ? 1 : 2) || !subjects.length) return notReady;
     const keys = subjects.map((s) => norm(s.subject));
     const byStudent = new Map<string, Map<string, number>>();
     for (const m of examMarks) {
@@ -481,9 +483,9 @@ export class ReportCardsController {
   private async cardsForStudent(
     studentId: string,
     profile: { className: string; schoolId: string },
-    opts: { revealAllRanks?: boolean; withCelebrations?: boolean } = {}
+    opts: { revealAllRanks?: boolean; withCelebrations?: boolean; withLeaderboard?: boolean } = {}
   ) {
-    const empty = { reportCards: [] as any[], pending: [] as any[], badge: null as any };
+    const empty = { reportCards: [] as any[], pending: [] as any[], badge: null as any, leaderboard: null as any, leaderboardPending: false, leaderboardError: '' };
     if (!profile.className) return empty;
 
     let q = this.db.client.from('report_exams').select('*');
@@ -492,14 +494,21 @@ export class ReportCardsController {
       .filter((r: any) => norm(r.class_name) === norm(profile.className));
     if (!exams.length) return empty;
 
-    const teachers = await this.classTeachers(profile.schoolId, profile.className);
+    const teachers = await this.classTeachers(profile.schoolId, profile.className, opts.withLeaderboard);
     const subjects = this.classSubjects(teachers);
     if (!subjects.length) return empty;
 
-    const allMarks = this.unwrap(
-      await this.db.client.from('report_exam_marks').select('*').in('exam_id', exams.map((e: any) => e.id))
-    );
+    const allMarks: any[] = [];
+    const pageSize = 500;
+    for (let offset = 0; ; offset += pageSize) {
+      const page = this.unwrap(await this.db.client.from('report_exam_marks')
+        .select('*').in('exam_id', exams.map((e: any) => e.id))
+        .order('id', { ascending: true }).range(offset, offset + pageSize - 1));
+      allMarks.push(...page);
+      if (page.length < pageSize) break;
+    }
     const roster = await this.roster(profile.schoolId, profile.className);
+    const leaderboardRosterValid = !!profile.schoolId && roster.some((s) => s.id === studentId);
     if (!roster.some((s: any) => s.id === studentId)) roster.push({ id: studentId, name: '' });
     const celebrated = opts.withCelebrations ? await this.celebratedExamIds(studentId) : null;
 
@@ -509,10 +518,36 @@ export class ReportCardsController {
     // it stays until the next exam's results are announced.
     let badge: any = null;
     let badgeDecided = false;
+    let leaderboard: any = null;
+    let leaderboardPending = false;
+    const leaderboardError = opts.withLeaderboard && !leaderboardRosterValid
+      ? 'Unable to verify your class roster for the leaderboard.' : '';
     for (const exam of exams) {
       const examMarks = allMarks.filter((m: any) => String(m.exam_id) === String(exam.id));
       const mine = examMarks.filter((m: any) => String(m.student_id) === studentId);
       const rankInfo = this.rankExam(subjects, roster, examMarks);
+      if (opts.withLeaderboard && leaderboardRosterValid && !leaderboard) {
+        const leaderboardRanks = roster.length === 1 ? this.rankExam(subjects, roster, examMarks, true) : rankInfo;
+        if (leaderboardRanks.ready) {
+          const ownMarks = subjects.map((s) => mine.find((m: any) => norm(m.subject) === norm(s.subject)));
+          const maxTotal = Number(exam.max_marks ?? 100) * subjects.length;
+          leaderboard = {
+            examId: String(exam.id),
+            examName: String(exam.name || ''),
+            className: String(exam.class_name || ''),
+            ownRank: leaderboardRanks.ranks.get(studentId),
+            ownPercentage: maxTotal > 0 ? round2(ownMarks.reduce((sum, m) => sum + Number(m.marks), 0) / maxTotal * 100) : 0,
+            classSize: roster.length,
+            entries: roster.map((s) => ({
+              name: s.name,
+              rank: leaderboardRanks.ranks.get(s.id),
+              isSelf: s.id === studentId
+            })).sort((a, b) => a.rank! - b.rank! || a.name.localeCompare(b.name))
+          };
+        } else {
+          leaderboardPending = true;
+        }
+      }
       const rows = subjects.map((s) => ({ s, m: mine.find((m: any) => norm(m.subject) === norm(s.subject)) }));
       const missing = rows.filter((r) => !r.m);
       if (missing.length) {
@@ -573,7 +608,7 @@ export class ReportCardsController {
         celebrationPending: !!celebrated && ownRank !== null && ownRank <= 3 && !celebrated.has(String(exam.id))
       });
     }
-    return { reportCards, pending, badge };
+    return { reportCards, pending, badge, leaderboard, leaderboardPending, leaderboardError };
   }
 
   // ── student: own released report cards ─────────────────────────────────
@@ -585,8 +620,10 @@ export class ReportCardsController {
     if (!studentId) return { success: false, error: 'Unauthorized', reportCards: [], badge: null };
     try {
       const profile = await this.studentAuth.resolveStudentProfile(studentId);
-      const { reportCards, badge } = await this.cardsForStudent(studentId, profile, { withCelebrations: true });
-      return { success: true, reportCards, badge };
+      const { reportCards, badge, leaderboard, leaderboardPending, leaderboardError } = await this.cardsForStudent(
+        studentId, profile, { withCelebrations: true, withLeaderboard: req?.user?.role === 'student' }
+      );
+      return { success: true, reportCards, badge, leaderboard, leaderboardPending, leaderboardError };
     } catch (e) {
       return { ...this.fail(e, 'Unable to load report cards.'), reportCards: [], badge: null };
     }
