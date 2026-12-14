@@ -325,6 +325,16 @@ textarea {
   padding-bottom: 28px;
 }
 
+.eg-main.eg-main-home-world,
+.eg-main.eg-main-glass-pages {
+  border-radius: 12px;
+  background:
+    radial-gradient(ellipse at 12% 12%, #b9d4ff 0%, transparent 38%),
+    radial-gradient(ellipse at 80% 10%, #e4caff 0%, transparent 38%),
+    radial-gradient(ellipse at 95% 75%, #a9e8ff 0%, transparent 38%),
+    linear-gradient(135deg, #dceaff 0%, #e9e4ff 48%, #d5efff 100%);
+}
+
 /* Full-bleed AI Tutor: the main column becomes a viewport-height flex stack so
    the tutor panel fills everything under the topbar with no dead space. */
 .eg-main.eg-main-ai {
@@ -943,6 +953,74 @@ textarea {
 
 .eg-home-glass.eg-grad-voice {
   background: rgba(255, 255, 255, 0.5) !important;
+}
+
+.eg-main-home-world .eg-topbar,
+.eg-main-home-world .eg-home-glass.cardish,
+.eg-main-glass-pages .eg-topbar,
+.eg-main-glass-pages .eg-pg-card,
+.eg-main-glass-pages .eg-games-hero,
+.eg-main-glass-pages .eg-game-card,
+.eg-main-glass-pages .eg-calendar-layout > .eg-utility-card,
+.eg-main-glass-pages .eg-rc-sheet,
+.eg-main-glass-pages .eg-rc-empty,
+.eg-main-glass-pages .eg-leaderboard,
+.eg-main-glass-pages .eg-leaderboard-message {
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.52), rgba(239, 244, 255, 0.28)) !important;
+  border: 1px solid rgba(255, 255, 255, 0.7) !important;
+  box-shadow: 0 8px 24px rgba(65, 78, 151, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.8) !important;
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
+  backdrop-filter: blur(18px) saturate(145%);
+}
+
+.eg-main-glass-pages .eg-pg-skill,
+.eg-main-glass-pages .eg-pg-subject,
+.eg-main-glass-pages .eg-cal-cell:not(.is-selected):not(.is-today):not(.eg-cal-cell-empty),
+.eg-main-glass-pages .eg-cal-upcoming-item,
+.eg-main-glass-pages .eg-rc-td:not(.eg-rc-subject),
+.eg-main-glass-pages .eg-rc-ident div,
+.eg-main-glass-pages .eg-rc-stat,
+.eg-main-glass-pages .eg-rc-remarks-box {
+  background: rgba(255, 255, 255, 0.48);
+}
+
+.eg-main-glass-pages .eg-game-card.live:hover {
+  border-color: var(--game-accent, #6d5efc) !important;
+  box-shadow: 0 14px 30px rgba(60, 50, 130, 0.16) !important;
+}
+
+.eg-main-home-world .eg-bot-quote,
+.eg-main-home-world .eg-streak-box,
+.eg-main-home-world .eg-goal-box {
+  background: rgba(255, 255, 255, 0.42);
+}
+
+.eg-main-home-world .eg-streak-box.done-today {
+  background: linear-gradient(135deg, rgba(255, 250, 240, 0.7), rgba(255, 233, 190, 0.48));
+}
+
+.eg-main-home-world .eg-streak-box.at-risk {
+  background: linear-gradient(135deg, rgba(255, 245, 242, 0.78), rgba(255, 221, 210, 0.58));
+}
+
+.eg-main-home-world .eg-academ-card,
+.eg-main-home-world .eg-service-card {
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.65), rgba(239, 244, 255, 0.35));
+  border-color: rgba(255, 255, 255, 0.75);
+  box-shadow: 0 3px 10px rgba(65, 78, 151, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+}
+
+.eg-main-home-world .eg-academ-card:hover,
+.eg-main-home-world .eg-service-card:hover,
+.eg-main-home-world .eg-service-card.is-selected {
+  background: rgba(255, 255, 255, 0.72);
+  border-color: #a7adf1;
+  box-shadow: 0 6px 18px rgba(65, 78, 151, 0.18);
+}
+
+.eg-main-home-world .eg-home-no-hw,
+.eg-main-home-world .eg-bot-quote blockquote {
+  color: #4c587b;
 }
 
 .eg-main-grid {

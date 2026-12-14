@@ -37,6 +37,38 @@ beforeEach(() => {
   api.checkInReward.mockResolvedValue({ alreadyCheckedIn: true });
 });
 
+test('Home background appears only on student Home', async () => {
+  const { container, unmount } = render(<StudentDashboard studentId="student" onLogout={() => {}} />);
+  try {
+    const main = container.querySelector('.eg-main');
+    expect(main).toHaveClass('eg-main-home-world');
+    fireEvent.click(screen.getByRole('button', { name: 'Homework', exact: true }));
+    expect(main).not.toHaveClass('eg-main-home-world');
+    fireEvent.click(screen.getByRole('button', { name: 'Home', exact: true }));
+    expect(main).toHaveClass('eg-main-home-world');
+    fireEvent.click((await screen.findByText('Science')).closest('article'));
+    expect(main).not.toHaveClass('eg-main-home-world');
+  } finally {
+    unmount();
+  }
+});
+
+test('glass theme applies only to the four requested student pages', () => {
+  const { container, unmount } = render(<StudentDashboard studentId="student" onLogout={() => {}} />);
+  try {
+    const main = container.querySelector('.eg-main');
+    const nav = within(container.querySelector('.eg-nav'));
+    for (const page of ['Progress', 'Games', 'Calendar', 'Report Card']) {
+      fireEvent.click(nav.getByRole('button', { name: page, exact: true }));
+      expect(main).toHaveClass('eg-main-glass-pages');
+    }
+    fireEvent.click(nav.getByRole('button', { name: 'Homework', exact: true }));
+    expect(main).not.toHaveClass('eg-main-glass-pages');
+  } finally {
+    unmount();
+  }
+});
+
 test('Stop discards a late reply without interrupting the next tutor request', async () => {
   const scroll = Element.prototype.scrollIntoView;
   Element.prototype.scrollIntoView = jest.fn();

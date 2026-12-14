@@ -4290,6 +4290,9 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
     </section>
   ) : null;
 
+  const showHomeWorld = activeSidebarTab === 'Home' && activeView === 'home';
+  const showGlassPages = ['Progress', 'Games', 'Calendar', 'Report Card'].includes(activeSidebarTab);
+
   return (
     <div className="eg-shell">
       <aside className="eg-sidebar">
@@ -4317,7 +4320,7 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
         </button>
       </aside>
 
-      <div className={`eg-main ${activeSidebarTab === 'AI Tutor' ? 'eg-main-ai' : ''}`}>
+      <div className={`eg-main ${activeSidebarTab === 'AI Tutor' ? 'eg-main-ai' : ''} ${showHomeWorld ? 'eg-main-home-world' : ''} ${showGlassPages ? 'eg-main-glass-pages' : ''}`}>
         {activeSidebarTab !== 'AI Tutor' && (
         <header className="eg-topbar cardish">
           <div className="eg-school-slot">
