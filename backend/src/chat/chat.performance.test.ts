@@ -30,6 +30,7 @@ import { Module } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { AuthGuard } from '../auth/auth.guard';
 import { ExamControlService } from '../exams/exam-control.service';
+import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 
 type Row = Record<string, unknown>;
 
@@ -123,7 +124,7 @@ function fixture(options: { teacher?: boolean; holdEmbedding?: boolean; holdPers
               }
               const rows = additions || tables[table] || [];
               resolve({ data: (options.teacher && table === 'lessons') ||
-                  ['lesson_class_visibility', 'lesson_documents', 'teachers'].includes(table)
+                  ['lesson_class_visibility', 'lesson_documents', 'lesson_chunks', 'teachers'].includes(table)
                 ? rows.filter(matches) : rows, error: null });
             }
           };
@@ -908,6 +909,77 @@ test('upload indexing invalidates warm unit material before the next question', 
   await f.chat.handleMessage(actorId, 'Explain flowers', { lessonId: 'lesson' });
   assert.match(f.prompts.at(-1)![0].content, /Flowers.txt.*Flowers contain/);
   assert.equal(f.materialReads.filter((table) => table === 'lesson_chunks').length, 2);
+});
+
+test('new manual and multi-unit PDFs index page-scoped diagram evidence that Sam retrieves, and deletion removes it', async (t) => {
+  const f = fixture({ teacher: true });
+  f.tables.homework = [];
+  const curriculum = curriculumFixture(f);
+  f.tables.teachers[0] = { id: f.studentId, school_id: f.studentId, subject: 'Science', grades: ['Class 8'] };
+  const pdf = await PDFDocument.create();
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  pdf.addPage().drawText('Unit 1 Plant diagram', { font, size: 28, y: 740 });
+  pdf.addPage();
+  const diagram = pdf.addPage();
+  diagram.drawText('Roots take in water from the soil.', { font, y: 700 });
+  diagram.drawRectangle({ x: 50, y: 100, width: 90, height: 100, color: rgb(0, 0.6, 0) });
+  const buffer = Buffer.from(await pdf.save());
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'academix-diagram-index-'));
+  t.after(() => {
+    for (const name of fs.readdirSync(dir)) fs.unlinkSync(path.join(dir, name));
+    fs.rmdirSync(dir);
+  });
+  let documentNumber = 0;
+  Object.defineProperty(curriculum, 'savePdfUpload', { value: (input: { data?: string }, data?: Buffer) => {
+    const fileName = `diagram-${++documentNumber}.pdf`;
+    const fullPath = path.join(dir, fileName);
+    fs.writeFileSync(fullPath, data || Buffer.from(input.data || '', 'base64'));
+    return { fullPath, fileName, relativeUrl: `/uploads/curriculum/${fileName}` };
+  } });
+  const query = f.llm.query.bind(f.llm);
+  f.llm.query = async (messages, options) => {
+    assert(Array.isArray(messages));
+    if (messages[0].content.includes('Extract educational visual evidence')) {
+      assert.match(messages[1].content, /page 3/);
+      assert.equal(options?.imageBase64List?.length, 1);
+      return '{"description":"A green rectangular plant diagram labels the roots as absorbing soil water."}';
+    }
+    if (messages[0].content.includes('MISSED unit boundaries')) return '{"verified":true}';
+    if (messages[0].content.includes('Validate textbook unit boundaries')) {
+      return '{"units":[{"page":1,"title":"Plant diagram","heading":"Unit 1 Plant diagram"}]}';
+    }
+    return query(messages, options);
+  };
+  const uploaded = await curriculum.uploadLessonDocument({
+    teacherId: f.studentId, lessonId: 'lesson', data: buffer.toString('base64'), fileName: 'manual.pdf',
+  });
+  assert.equal(uploaded.document.extraction_status, 'completed');
+  const manualVisuals = f.tables.lesson_chunks.filter((row) =>
+    row.document_id === uploaded.document.id && String(row.chunk_text).includes('green rectangular'));
+  assert.equal(manualVisuals.length, 1);
+  assert.equal(manualVisuals[0].page_number, 3);
+  await f.chat.handleMessage(f.studentId, 'Explain the plant diagram', { lessonId: 'lesson' });
+  assert.match(f.prompts.at(-1)![0].content, /green rectangular/);
+
+  const preview = await curriculum.previewMultiLessonPdf({
+    schoolId: f.studentId, teacherId: f.studentId, subject: 'Science', className: 'Class 8',
+    fileName: 'multi.pdf', data: buffer.toString('base64'),
+  });
+  const previewPath = curriculum['pdfImportPreviews'].get(preview.previewId)!.sourcePath;
+  assert(fs.existsSync(previewPath));
+  const published = await curriculum.publishMultiLessonPdf({ schoolId: f.studentId, previewId: preview.previewId, confirmed: true });
+  assert.equal(published.lessonCount, 1);
+  assert(!fs.existsSync(previewPath));
+  const importedId = published.lessons[0].id;
+  const importedVisuals = f.tables.lesson_chunks.filter((row) =>
+    row.lesson_id === importedId && String(row.chunk_text).includes('green rectangular'));
+  assert.equal(importedVisuals.length, 1);
+  assert.equal(importedVisuals[0].page_number, 3);
+  await curriculum.deleteLessonDocumentAsSchoolAdmin({
+    schoolId: f.studentId, lessonId: 'lesson', documentId: uploaded.document.id,
+  });
+  await f.chat.handleMessage(f.studentId, 'Explain the plant diagram again', { lessonId: 'lesson' });
+  assert.doesNotMatch(f.prompts.at(-1)![0].content, /green rectangular/);
 });
 
 test('permanent school deletion clears teacher and Home material even when the database reports a failure', async () => {

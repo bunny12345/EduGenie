@@ -1,4 +1,6 @@
-import { Body, Controller, Delete, ForbiddenException, Get, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, ForbiddenException, Get, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { Request, Response } from 'express';
+import { receivePdf, streamPdfOperation } from '../curriculum/pdf-transfer';
 import { CurriculumService } from '../curriculum/curriculum.service';
 import { AuthGuard } from '../auth/auth.guard';
 import { SupabaseService } from '../supabase.service';
@@ -216,23 +218,48 @@ export class CurriculumController {
   async previewPdfImport(@Req() req: any, @Body() body: any) {
     try {
       this.ensureSchoolAdmin(req);
-      const result = await this.curriculum.previewMultiLessonPdf({
+      const result = await this.curriculum.withPdfProcessing(() => this.curriculum.previewMultiLessonPdf({
         schoolId: this.schoolIdFromReq(req), teacherId: body?.teacherId, subject: body?.subject,
         className: body?.className, fileName: body?.fileName, data: body?.data,
-      });
+      }));
       return { success: true, ...result };
     } catch (error: any) {
       return { success: false, error: String(error?.message || 'Unable to analyse this PDF') };
     }
   }
 
+  @Post('pdf-import/preview-file')
+  async previewPdfFile(@Req() req: Request, @Res() res: Response, @Query() query: Record<string, string>) {
+    this.ensureSchoolAdmin(req);
+    const input = {
+      schoolId: this.schoolIdFromReq(req), teacherId: query.teacherId || '',
+      subject: query.subject || '', className: query.className || '', fileName: query.fileName || 'curriculum.pdf',
+    };
+    await this.curriculum.assertPdfImportScope(input);
+    return this.curriculum.withPdfProcessing(() =>
+      receivePdf(req, (filePath) => streamPdfOperation(res, async () => ({
+        success: true, ...await this.curriculum.previewMultiLessonPdf({ ...input, filePath }),
+      }))));
+  }
+
+  @Post('pdf-import/publish-stream')
+  async publishPdfStream(@Req() req: Request, @Res() res: Response, @Body() body: { previewId?: string; confirmed?: boolean }) {
+    this.ensureSchoolAdmin(req);
+    return streamPdfOperation(res, () => this.curriculum.withPdfProcessing(async () => ({
+      success: true,
+      ...await this.curriculum.publishMultiLessonPdf({
+        schoolId: this.schoolIdFromReq(req), previewId: String(body?.previewId || ''), confirmed: body?.confirmed === true,
+      }),
+    })));
+  }
+
   @Post('pdf-import/publish')
   async publishPdfImport(@Req() req: any, @Body() body: any) {
     try {
       this.ensureSchoolAdmin(req);
-      const result = await this.curriculum.publishMultiLessonPdf({
+      const result = await this.curriculum.withPdfProcessing(() => this.curriculum.publishMultiLessonPdf({
         schoolId: this.schoolIdFromReq(req), previewId: body?.previewId, confirmed: body?.confirmed,
-      });
+      }));
       return { success: true, ...result };
     } catch (error: any) {
       return { success: false, error: String(error?.message || 'Unable to publish these lessons') };
@@ -350,13 +377,13 @@ export class CurriculumController {
   async uploadDocument(@Param('lessonId') lessonId: string, @Req() req: any, @Body() body: any) {
     try {
       this.ensureSchoolAdmin(req);
-      const result = await this.curriculum.uploadLessonDocumentAsSchoolAdmin({
+      const result = await this.curriculum.withPdfProcessing(() => this.curriculum.uploadLessonDocumentAsSchoolAdmin({
         schoolId: this.schoolIdFromReq(req),
         lessonId,
         fileName: body?.fileName,
         data: body?.data,
         mimeType: body?.mimeType
-      });
+      }));
       return {
         success: true,
         ...result,
@@ -365,6 +392,20 @@ export class CurriculumController {
     } catch (error: any) {
       return { success: false, error: String(error?.message || error || 'Failed to upload document') };
     }
+  }
+
+  @Post('lessons/:lessonId/documents/upload-file')
+  async uploadPdfFile(@Param('lessonId') lessonId: string, @Req() req: Request, @Res() res: Response, @Query('fileName') fileName?: string) {
+    this.ensureSchoolAdmin(req);
+    const schoolId = this.schoolIdFromReq(req);
+    await this.curriculum.assertLessonInSchool(lessonId, schoolId);
+    return this.curriculum.withPdfProcessing(() =>
+      receivePdf(req, (filePath) => streamPdfOperation(res, async () => {
+        const result = await this.curriculum.uploadLessonDocumentAsSchoolAdmin({
+          schoolId, lessonId, fileName: fileName || 'unit.pdf', filePath, mimeType: 'application/pdf',
+        });
+        return { ...result, success: !result.error, publicFileUrl: this.buildPublicUrl(req, result.fileUrl) };
+      })));
   }
 
   @Post('lessons/:lessonId/content')

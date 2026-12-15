@@ -1516,20 +1516,45 @@ export async function createCurriculumLesson(payload) {
   return res.json();
 }
 
+async function uploadCurriculumPdf(path, file, params) {
+  const { validateCurriculumPdf, readCurriculumPdfStream } = await import('./curriculumPdfStream');
+  validateCurriculumPdf(file);
+  try {
+    const res = await fetch(withQuery(path, { ...params, fileName: file.name }), {
+      method: 'POST', headers: { ...await authHeaders(), 'Content-Type': 'application/pdf' }, body: file
+    });
+    const result = await readCurriculumPdfStream(res);
+    if (result.success === false) {
+      const error = new Error(result.error || 'PDF processing failed.');
+      error.curriculumStatusUnknown = false;
+      throw error;
+    }
+    return result;
+  } catch (error) {
+    if (error.curriculumStatusUnknown === undefined) error.curriculumStatusUnknown = true;
+    throw error;
+  }
+}
+
 export async function previewCurriculumPdfImport(payload) {
+  if (payload.file) {
+    const { file, ...params } = payload;
+    return uploadCurriculumPdf('/curriculum/pdf-import/preview-file', file, params);
+  }
   const res = await fetch(`${API_BASE}/curriculum/pdf-import/preview`, {
     method: 'POST', headers: await authHeaders(), body: JSON.stringify(payload)
   });
-  if (!res.ok) throw new Error(`Unable to analyse the PDF (${res.status}). Try a smaller PDF, up to 15 MB.`);
+  if (!res.ok) throw new Error(`Unable to analyse the PDF (${res.status}). Use the file upload for PDFs up to 100 MB.`);
   return checkSuccess(await res.json(), 'previewCurriculumPdfImport');
 }
 
 export async function publishCurriculumPdfImport(previewId) {
-  const res = await fetch(`${API_BASE}/curriculum/pdf-import/publish`, {
+  const { readCurriculumPdfStream } = await import('./curriculumPdfStream');
+  const res = await fetch(`${API_BASE}/curriculum/pdf-import/publish-stream`, {
     method: 'POST', headers: await authHeaders(), body: JSON.stringify({ previewId, confirmed: true })
   });
   if (!res.ok) throw new Error(`Unable to publish the lessons (${res.status}).`);
-  return checkSuccess(await res.json(), 'publishCurriculumPdfImport');
+  return checkSuccess(await readCurriculumPdfStream(res), 'publishCurriculumPdfImport');
 }
 
 export async function listCurriculumLessons(params = {}) {
@@ -1552,6 +1577,9 @@ export async function setCurriculumLessonVisibility(lessonId, payload) {
 }
 
 export async function uploadCurriculumLessonDocument(lessonId, payload) {
+  if (payload.file) {
+    return uploadCurriculumPdf(`/curriculum/lessons/${encodeURIComponent(lessonId)}/documents/upload-file`, payload.file);
+  }
   const headers = await authHeaders();
   const res = await fetch(`${API_BASE}/curriculum/lessons/${encodeURIComponent(lessonId)}/documents/upload`, {
     method: 'POST',

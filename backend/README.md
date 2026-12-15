@@ -1,5 +1,54 @@
 # AcademiX Backend Prototype
 
+## School curriculum PDF uploads
+
+The school website sends PDFs as binary `application/pdf` bodies (maximum
+100 MiB per file) to `/curriculum/pdf-import/preview-file` and
+`/curriculum/lessons/:lessonId/documents/upload-file`. Existing JSON endpoints
+remain compatible; their existing 25 MiB JSON-body limit is unchanged. Large
+files must use the binary endpoints. Authentication and school ownership are
+checked before accepting a file. One heavy PDF operation runs at a time per
+backend process. Temporary source files and disk-backed previews are private,
+not served from `/uploads`; previews expire after 15 minutes.
+
+Binary upload operations and `/curriculum/pdf-import/publish-stream` return
+NDJSON with blank heartbeat lines and a final `done` result or `error` frame.
+Keep reading until the terminal frame. An interrupted connection does not
+prove that publication failed: refresh curriculum/document status before
+retrying. No global proxy or JSON limit increase is required.
+
+New PDFs are parsed with PDF.js, preserving physical page numbers including
+blank pages. Meaningful raster/vector visual pages are rendered one at a time
+at a maximum 1600-pixel side using `@napi-rs/canvas`; the configured vision-capable
+LLM describes diagrams, labels and charts. These AI-interpreted descriptions
+are labelled and indexed into existing page/document/unit-scoped
+`lesson_chunks`, not displayed as images. Existing PDFs are not reprocessed.
+There are no schema/RLS changes or separate public image assets. Diagram
+processing uses additional AI calls and may take several minutes; missing
+vision/rendering support fails indexing explicitly rather than claiming success.
+Descriptions can be imperfect: Sam must disclose unclear source details, not
+invent them. Existing locked-homework review and unit boundaries still apply.
+
+Searchable PDFs of at most 400 pages are supported. Text reconstruction removes
+overprinted heading shadows and joins small-cap fragments. Where a contents
+list exists, its titles must match unique actual unit openings, including
+decorative numerals and wrapped titles; printed-to-physical page offsets must
+agree throughout. Repeated running headers and large exercise numbers alone
+are not contents-backed unit boundaries. Missing, repeated, inconsistent or
+shared-page boundaries remain rejected.
+
+Scanned/image-only teaching pages still require OCR before multi-unit import.
+Scanned pages at the very end may be excluded only after individual visual
+confirmation that they are unrelated publisher/civic back matter, not teaching
+content, exercises or answer keys. Uncertain pages block the import. Excluded
+pages remain listed in the preview for school review. PDF.js uses its bundled
+WASM decoders, including JBIG2, in both parsing and visual rendering. Split PDFs
+are verified against every source page before image indexing, so excluded pages
+and other units cannot supply diagram descriptions.
+Multi-unit publication embeds chunks in batches of at most four requests while
+preserving their source order. The server still processes one large PDF at a
+time; another request receives a busy response until processing finishes.
+
 ## Student class leaderboard
 
 `GET /progress/report-cards` includes a leaderboard for the authenticated

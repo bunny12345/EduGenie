@@ -482,11 +482,11 @@ test('multi-lesson upload previews units and requires review before creating sep
   render(<SchoolDashboard session={session} onLogout={jest.fn()} />);
   fireEvent.click(await screen.findByRole('button', { name: /Upload Multi-Unit PDF/ }));
   const file = new File(['%PDF-fixture'], 'English part one.pdf', { type: 'application/pdf' });
-  fireEvent.change(screen.getByLabelText('Multi-unit PDF (up to 15 MB)'), { target: { files: [file] } });
+  fireEvent.change(screen.getByLabelText('Multi-unit PDF (up to 100 MB)'), { target: { files: [file] } });
   fireEvent.click(screen.getByRole('button', { name: 'Detect units' }));
   expect(await screen.findByText('3 units detected · 10 PDF pages')).toBeInTheDocument();
   expect(previewCurriculumPdfImport).toHaveBeenCalledWith({
-    teacherId: 'english', subject: 'English', className: 'Class 7', fileName: file.name, data: expect.stringContaining('data:application/pdf;base64,')
+    teacherId: 'english', subject: 'English', className: 'Class 7', fileName: file.name, file
   });
   const preview = screen.getByLabelText('Detected units');
   expect(within(preview).getByText('Unit 1')).toBeInTheDocument();
@@ -512,7 +512,7 @@ test('uncertain split errors stay visible and the manual lesson draft is preserv
   await screen.findByRole('button', { name: /Upload Multi-Unit PDF/ });
   fireEvent.change(screen.getByLabelText('Unit name'), { target: { value: 'My manual lesson draft' } });
   fireEvent.click(screen.getByRole('button', { name: /Upload Multi-Unit PDF/ }));
-  fireEvent.change(screen.getByLabelText('Multi-unit PDF (up to 15 MB)'), { target: { files: [new File(['%PDF-fixture'], 'book.pdf', { type: 'application/pdf' })] } });
+  fireEvent.change(screen.getByLabelText('Multi-unit PDF (up to 100 MB)'), { target: { files: [new File(['%PDF-fixture'], 'book.pdf', { type: 'application/pdf' })] } });
   fireEvent.click(screen.getByRole('button', { name: 'Detect units' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('Two units start on page 4');
   expect(publishCurriculumPdfImport).not.toHaveBeenCalled();
@@ -520,11 +520,48 @@ test('uncertain split errors stay visible and the manual lesson draft is preserv
   expect(screen.getByLabelText('Unit name')).toHaveValue('My manual lesson draft');
 });
 
+test('school PDF selectors accept 100 MiB and reject larger files before creating units', async () => {
+  curriculumFixture();
+  render(<SchoolDashboard session={session} onLogout={jest.fn()} />);
+  await screen.findByLabelText('Unit name');
+  const file = new File(['%PDF-fixture'], 'large.pdf', { type: 'application/pdf' });
+  Object.defineProperty(file, 'size', { value: 100 * 1024 * 1024 + 1, configurable: true });
+  fireEvent.change(screen.getByLabelText(/Unit PDFs/), { target: { files: [file] } });
+  expect(await screen.findByText('Choose PDFs no larger than 100 MB each.')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Add Unit' })).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: /Upload Multi-Unit PDF/ }));
+  const input = screen.getByLabelText('Multi-unit PDF (up to 100 MB)');
+  fireEvent.change(input, { target: { files: [file] } });
+  expect(await screen.findByRole('alert')).toHaveTextContent('100 MB');
+  expect(screen.getByRole('button', { name: 'Detect units' })).toBeDisabled();
+  Object.defineProperty(file, 'size', { value: 100 * 1024 * 1024 });
+  fireEvent.change(input, { target: { files: [file] } });
+  expect(screen.getByRole('button', { name: 'Detect units' })).toBeEnabled();
+  expect(createCurriculumLesson).not.toHaveBeenCalled();
+});
+
+test('an interrupted PDF response never deletes a possibly indexed unit or discards its draft', async () => {
+  curriculumFixture();
+  createCurriculumLesson.mockResolvedValue({ success: true, lesson: { id: 'pending-pdf' } });
+  const error = new Error('PDF processing was interrupted.');
+  error.curriculumStatusUnknown = true;
+  uploadCurriculumLessonDocument.mockRejectedValue(error);
+  render(<SchoolDashboard session={session} onLogout={jest.fn()} />);
+  fireEvent.change(await screen.findByLabelText('Unit name'), { target: { value: 'Diagram draft' } });
+  fireEvent.change(screen.getByLabelText(/Unit PDFs/), {
+    target: { files: [new File(['%PDF-fixture'], 'diagram.pdf', { type: 'application/pdf' })] }
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Add Unit' }));
+  expect(await screen.findByText(/Processing status is unknown/)).toBeInTheDocument();
+  expect(deleteCurriculumLesson).not.toHaveBeenCalled();
+  expect(screen.getByLabelText('Unit name')).toHaveValue('Diagram draft');
+});
+
 test('changing subjects discards the previous PDF preview and cannot publish it to another subject', async () => {
   curriculumFixture();
   render(<SchoolDashboard session={session} onLogout={jest.fn()} />);
   fireEvent.click(await screen.findByRole('button', { name: /Upload Multi-Unit PDF/ }));
-  fireEvent.change(screen.getByLabelText('Multi-unit PDF (up to 15 MB)'), { target: { files: [new File(['%PDF-fixture'], 'book.pdf', { type: 'application/pdf' })] } });
+  fireEvent.change(screen.getByLabelText('Multi-unit PDF (up to 100 MB)'), { target: { files: [new File(['%PDF-fixture'], 'book.pdf', { type: 'application/pdf' })] } });
   fireEvent.click(screen.getByRole('button', { name: 'Detect units' }));
   await screen.findByText('3 units detected · 10 PDF pages');
   fireEvent.click(screen.getByRole('tab', { name: /Mathematics/ }));

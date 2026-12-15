@@ -1,6 +1,7 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, ServiceUnavailableException } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
+import * as os from 'os';
 import { randomUUID } from 'crypto';
 import { SupabaseService } from '../supabase.service';
 import { CurriculumMaterialCache } from '../shared/curriculum-material-cache';
@@ -10,6 +11,8 @@ import { QuizRushService } from '../games/quiz-rush.service';
 import { LlmService } from '../llm/llm.service';
 import { normalizeGrades } from '../auth/student-auth.service';
 import { decodeMultiLessonPdf, readMultiLessonPdf, validatePdfUnits, splitPdfUnits, PdfSourcePage, PdfUnit } from './multi-lesson-pdf';
+import { describePdfVisuals } from './pdf-visuals';
+import { PDF_MAX_BYTES } from './pdf-transfer';
 
 type VisibilityInput = {
   teacherId: string;
@@ -38,7 +41,8 @@ type UploadInput = {
   teacherId: string;
   lessonId: string;
   fileName: string;
-  data: string;
+  data?: string;
+  filePath?: string;
   mimeType?: string;
   schoolId?: string;
 };
@@ -47,11 +51,11 @@ type AdminUploadInput = Omit<UploadInput, 'teacherId'> & {
   schoolId: string;
 };
 
-type PdfImportInput = { schoolId: string; teacherId: string; subject: string; className: string; fileName: string; data: string };
+type PdfImportInput = { schoolId: string; teacherId: string; subject: string; className: string; fileName: string; data?: string; filePath?: string };
 type PdfImportResult = { lessons: Array<{ id: string; title: string; order_index: number }>; lessonCount: number };
 type PdfImportPreview = {
-  input: Omit<PdfImportInput, 'data'>;
-  buffer: Buffer;
+  input: Omit<PdfImportInput, 'data' | 'filePath'>;
+  sourcePath: string;
   pages: PdfSourcePage[];
   units: PdfUnit[];
   fingerprint: string;
@@ -66,6 +70,14 @@ export class CurriculumService {
   private readonly pdfImportPreviews = new Map<string, PdfImportPreview>();
   private readonly pdfImportScopes = new Set<string>();
   private pdfAnalysisCount = 0;
+  private pdfProcessing = false;
+
+  async withPdfProcessing<T>(operation: () => Promise<T>): Promise<T> {
+    if (this.pdfProcessing) throw new ServiceUnavailableException('Another PDF is being processed. Please retry after it finishes.');
+    this.pdfProcessing = true;
+    try { return await operation(); }
+    finally { this.pdfProcessing = false; }
+  }
 
   constructor(
     private readonly db: SupabaseService,
@@ -92,15 +104,24 @@ export class CurriculumService {
     return `${base}-${Date.now()}-${randomUUID().slice(0, 8)}${ext}`;
   }
 
-  private savePdfUpload(payload: UploadInput) {
+  private savePdfUpload(payload: UploadInput, buffer?: Buffer) {
     const fileName = this.safeFileName(payload.fileName, 'lesson-pdf');
-    const dataRaw = String(payload.data || '').trim();
-    if (!dataRaw) throw new Error('Missing upload data');
-    const base64 = dataRaw.replace(/^data:[^;]+;base64,/, '');
     const uploadDir = path.join(process.cwd(), 'local-data', 'uploads', 'curriculum');
     if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
     const fullPath = path.join(uploadDir, fileName);
-    fs.writeFileSync(fullPath, Buffer.from(base64, 'base64'));
+    if (buffer) {
+      fs.writeFileSync(fullPath, buffer);
+    } else if (payload.filePath) {
+      if (fs.statSync(payload.filePath).size > PDF_MAX_BYTES) throw new Error('Choose a PDF no larger than 100 MB.');
+      fs.copyFileSync(payload.filePath, fullPath);
+    } else {
+      const dataRaw = String(payload.data || '').trim();
+      if (!dataRaw) throw new Error('Missing upload data');
+      const buffer = payload.mimeType === 'text/plain'
+        ? Buffer.from(dataRaw.replace(/^data:[^;]+;base64,/, ''), 'base64')
+        : decodeMultiLessonPdf(dataRaw);
+      fs.writeFileSync(fullPath, buffer);
+    }
     return { fileName, fullPath, relativeUrl: `/uploads/curriculum/${fileName}` };
   }
 
@@ -113,32 +134,23 @@ export class CurriculumService {
   }
 
   private async extractPdfPages(buffer: Buffer): Promise<{ pages: Array<{ pageNumber: number; text: string }>; pageCount: number }> {
-    const pdfParseModule: any = await import('pdf-parse');
-    const pdfParse = pdfParseModule?.default || pdfParseModule;
-    let pageIndex = 0;
-    const pageMarker = '[[[PAGE_BREAK]]]' ;
-    const parsed = await pdfParse(buffer, {
-      pagerender: async (pageData: any) => {
-        pageIndex += 1;
-        try {
-          const content = await pageData.getTextContent();
-          const text = Array.isArray(content?.items)
-            ? content.items.map((item: any) => String(item?.str || '')).join(' ')
-            : '';
-          return `${pageMarker}\n${this.normalizeExtractedText(text)}\n`;
-        } catch {
-          return `${pageMarker}\n`;
-        }
-      }
-    });
+    const source = await readMultiLessonPdf(buffer);
+    return { pages: await describePdfVisuals(buffer, source, this.llm), pageCount: source.length };
+  }
 
-    const rawText = String(parsed?.text || '').trim();
-    const parts = rawText.split(pageMarker).map((part) => this.normalizeExtractedText(part)).filter(Boolean);
-    const pages = parts.map((text, index) => ({ pageNumber: index + 1, text }));
-    return {
-      pages,
-      pageCount: Number(parsed?.numpages || pages.length || pageIndex || 0)
-    };
+  private async embedPdfChunks(chunks: Array<{ text: string; pageNumber: number }>) {
+    const embeddings: number[][] = [];
+    for (let offset = 0; offset < chunks.length; offset += 4) {
+      const batch = chunks.slice(offset, offset + 4);
+      const results = await Promise.allSettled(batch.map(({ text }) =>
+        this.embeddings.embed(text, { targetDim: 384, preferSemantic: true })));
+      const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+      if (failed) throw failed.reason;
+      for (const result of results) {
+        if (result.status === 'fulfilled') embeddings.push(result.value);
+      }
+    }
+    return chunks.map((chunk, index) => ({ ...chunk, embedding: embeddings[index] }));
   }
 
   private chunkText(text: string, maxWords = 90, overlapWords = 20): string[] {
@@ -183,7 +195,7 @@ export class CurriculumService {
     return teacher;
   }
 
-  private async assertLessonInSchool(lessonId: string, schoolId: string) {
+  async assertLessonInSchool(lessonId: string, schoolId: string) {
     const lesson = await this.findLessonById(lessonId);
     if (!lesson) throw new Error('Lesson not found');
     await this.assertTeacherInSchool(String(lesson.teacher_id || ''), schoolId);
@@ -332,7 +344,7 @@ export class CurriculumService {
     return JSON.stringify(lessons.map((lesson) => [lesson.id, lesson.title, lesson.order_index]));
   }
 
-  private async assertPdfImportScope(input: Omit<PdfImportInput, 'data'>) {
+  async assertPdfImportScope(input: Omit<PdfImportInput, 'data' | 'filePath'>) {
     if (!input.schoolId || !input.teacherId || !input.subject || !input.className) throw new Error('School, class, subject and assigned teacher are required.');
     const teacher = await this.assertTeacherInSchool(input.teacherId, input.schoolId);
     if (String(teacher.subject || '').trim().toLowerCase() !== input.subject.toLowerCase() ||
@@ -343,7 +355,7 @@ export class CurriculumService {
 
   async previewMultiLessonPdf(raw: PdfImportInput) {
     for (const [id, preview] of this.pdfImportPreviews) {
-      if (!preview.publishing && preview.expiresAt < Date.now()) this.pdfImportPreviews.delete(id);
+      if (!preview.publishing && preview.expiresAt < Date.now()) this.removePdfPreview(id);
     }
     if ([...this.pdfImportPreviews.values()].filter((preview) => !preview.result).length + this.pdfAnalysisCount >= 8) throw new Error('Too many PDF previews are active. Please try again after they expire.');
     this.pdfAnalysisCount++;
@@ -355,9 +367,10 @@ export class CurriculumService {
       };
       await this.assertPdfImportScope(input);
       const existing = await this.lessonsForSubjectClass(input.schoolId, input.subject, input.className);
-      const buffer = decodeMultiLessonPdf(raw.data);
+      const buffer = raw.filePath ? await fs.promises.readFile(raw.filePath) : decodeMultiLessonPdf(raw.data);
+      if (buffer.length > PDF_MAX_BYTES) throw new Error('Choose a PDF no larger than 100 MB.');
       const pages = await readMultiLessonPdf(buffer);
-      const units = await validatePdfUnits(pages, this.llm);
+      const units = await validatePdfUnits(pages, this.llm, buffer);
       const normalizedTitle = (title: string) => title.trim().replace(/^(?:unit|lesson|chapter)\s*(?:\d+|[IVXLCDM]+)\b\s*[:.)-]?\s*/i, '').replace(/\s+/g, ' ').toLowerCase();
       const names = new Set(existing.map((lesson) => normalizedTitle(String(lesson.title || ''))));
       for (const unit of units) {
@@ -368,7 +381,23 @@ export class CurriculumService {
       const previewId = randomUUID();
       const firstNumber = existing.length + 1;
       const expiresAt = Date.now() + 15 * 60_000;
-      this.pdfImportPreviews.set(previewId, { input, buffer, pages, units, fingerprint: this.lessonFingerprint(existing), firstNumber, expiresAt, publishing: false });
+      const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'academix-preview-'));
+      const sourcePath = path.join(directory, 'source.pdf');
+      try { await fs.promises.writeFile(sourcePath, buffer, { mode: 0o600 }); }
+      catch (error) {
+        await fs.promises.rm(directory, { recursive: true, force: true });
+        throw error;
+      }
+      this.pdfImportPreviews.set(previewId, { input, sourcePath, pages, units, fingerprint: this.lessonFingerprint(existing), firstNumber, expiresAt, publishing: false });
+      const expire = () => {
+        const preview = this.pdfImportPreviews.get(previewId);
+        if (preview?.publishing) setTimeout(expire, 60_000).unref();
+        else {
+          try { this.removePdfPreview(previewId); }
+          catch (error) { console.error('Could not remove expired PDF preview', error); }
+        }
+      };
+      setTimeout(expire, 15 * 60_000).unref();
       return {
         previewId, fileName: input.fileName, pageCount: pages.length, expiresAt: new Date(expiresAt).toISOString(),
         lessons: units.map((unit, i) => ({ title: unit.title, startPage: unit.page, endPage: unit.endPage, sourceNumber: unit.number, lessonNumber: firstNumber + i })),
@@ -377,6 +406,13 @@ export class CurriculumService {
     } finally {
       this.pdfAnalysisCount--;
     }
+  }
+
+  private removePdfPreview(id: string) {
+    const preview = this.pdfImportPreviews.get(id);
+    if (!preview) return;
+    fs.rmSync(path.dirname(preview.sourcePath), { recursive: true, force: true });
+    this.pdfImportPreviews.delete(id);
   }
 
   async publishMultiLessonPdf(input: { schoolId: string; previewId: string; confirmed: boolean }) {
@@ -396,30 +432,32 @@ export class CurriculumService {
       await this.assertPdfImportScope(preview.input);
       const existing = await this.lessonsForSubjectClass(preview.input.schoolId, preview.input.subject, preview.input.className);
       if (this.lessonFingerprint(existing) !== preview.fingerprint) throw new Error('The curriculum changed after this preview. Analyse the PDF again to get the correct continuation numbers.');
-      const split = await splitPdfUnits(preview.buffer, preview.pages, preview.units);
-      const lessonRows = split.map(({ unit }, i) => ({
+      const lessonRows = preview.units.map((unit, i) => ({
         id: randomUUID(), teacher_id: preview.input.teacherId, subject: preview.input.subject, class_name: preview.input.className,
         title: unit.title, description: `Imported from ${preview.input.fileName}, source PDF pages ${unit.page}-${unit.endPage}.`,
         order_index: preview.firstNumber + i, is_active: false,
       }));
       const documentRows: Array<Record<string, unknown>> = [];
       const chunkRows: Array<Record<string, unknown>> = [];
-      for (let i = 0; i < split.length; i++) {
-        const { unit, data } = split[i];
+      let i = 0;
+      for await (const { unit, data } of splitPdfUnits(await fs.promises.readFile(preview.sourcePath), preview.pages, preview.units)) {
         const lessonId = lessonRows[i].id;
         lessonIds.push(lessonId);
         const docId = randomUUID();
-        const saved = this.savePdfUpload({ teacherId: preview.input.teacherId, lessonId, fileName: `${unit.title}.pdf`, data: data.toString('base64') });
+        const saved = this.savePdfUpload({ teacherId: preview.input.teacherId, lessonId, fileName: `${unit.title}.pdf` }, data);
         savedPaths.push(saved.fullPath);
         documentRows.push({ id: docId, lesson_id: lessonId, teacher_id: preview.input.teacherId, file_name: saved.fileName, file_url: saved.relativeUrl, file_size_bytes: data.length, mime_type: 'application/pdf', extraction_status: 'completed' });
-        let chunkIndex = 0;
-        for (const page of preview.pages.slice(unit.page - 1, unit.endPage)) {
-          for (const text of this.chunkText(page.text)) {
-            const embedding = await this.embeddings.embed(text, { targetDim: 384, preferSemantic: true });
-            chunkRows.push({ document_id: docId, lesson_id: lessonId, teacher_id: preview.input.teacherId, chunk_text: text, chunk_index: chunkIndex++, page_number: page.pageNumber - unit.page + 1, embedding });
-          }
-        }
-        if (!chunkIndex) throw new Error(`"${unit.title}" has no readable teaching content.`);
+        const localPages = preview.pages.slice(unit.page - 1, unit.endPage)
+          .map((page) => ({ ...page, pageNumber: page.pageNumber - unit.page + 1 }));
+        const teachingPages = await describePdfVisuals(data, localPages, this.llm);
+        const chunks = teachingPages.flatMap((page) => this.chunkText(page.text)
+          .map((text) => ({ text, pageNumber: page.pageNumber })));
+        if (!chunks.length) throw new Error(`"${unit.title}" has no readable teaching content.`);
+        const embedded = await this.embedPdfChunks(chunks);
+        embedded.forEach(({ text, pageNumber, embedding }, chunkIndex) => {
+          chunkRows.push({ document_id: docId, lesson_id: lessonId, teacher_id: preview.input.teacherId, chunk_text: text, chunk_index: chunkIndex, page_number: pageNumber, embedding });
+        });
+        i++;
       }
       const current = await this.lessonsForSubjectClass(preview.input.schoolId, preview.input.subject, preview.input.className);
       await this.assertPdfImportScope(preview.input);
@@ -456,8 +494,8 @@ export class CurriculumService {
       const visible = await this.db.client.from('lesson_class_visibility').update({ is_visible: true }).in('lesson_id', lessonIds);
       if (visible.error) throw new Error(`Could not publish imported lessons: ${visible.error.message}`);
       const result: PdfImportResult = { lessonCount: lessonRows.length, lessons: lessonRows.map((lesson) => ({ id: lesson.id, title: lesson.title, order_index: lesson.order_index })) };
+      await fs.promises.rm(path.dirname(preview.sourcePath), { recursive: true, force: true });
       preview.result = result;
-      preview.buffer = Buffer.alloc(0);
       preview.pages = [];
       for (const lessonId of lessonIds) {
         this.flashcards.generateForLesson(lessonId, { force: true }).catch((error) => console.warn('Imported lesson flashcards could not be prepared', error));
@@ -478,7 +516,7 @@ export class CurriculumService {
         try { fs.unlinkSync(fullPath); } catch (cleanupError) { cleanupErrors.push(`PDF file: ${(cleanupError as Error).message}`); }
       }
       if (cleanupErrors.length) {
-        this.pdfImportPreviews.delete(input.previewId);
+        this.removePdfPreview(input.previewId);
         console.error('PDF import cleanup incomplete', cleanupErrors);
         throw new Error(`${(error as Error).message} Cleanup was incomplete; contact support before retrying. Imported lesson IDs: ${lessonIds.join(', ')}.`);
       }
@@ -769,7 +807,7 @@ export class CurriculumService {
     const mimeType = String(input.mimeType || 'application/pdf').trim() || 'application/pdf';
     if (!teacherId) throw new Error('teacherId is required');
     if (!lessonId) throw new Error('lessonId is required');
-    if (!input.data) throw new Error('data is required');
+    if (!input.data && !input.filePath) throw new Error('Upload data is required');
 
     const lessonRes = await this.db.client.from('lessons').select('*').eq('id', lessonId).limit(1);
     const lesson = Array.isArray((lessonRes as any)?.data) ? (lessonRes as any).data[0] : null;
@@ -894,6 +932,7 @@ export class CurriculumService {
       schoolId,
       fileName: input.fileName,
       data: input.data,
+      filePath: input.filePath,
       mimeType: input.mimeType
     });
   }

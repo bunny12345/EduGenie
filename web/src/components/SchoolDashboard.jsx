@@ -650,15 +650,6 @@ export default function SchoolDashboard({ session, onLogout }) {
     }
   }
 
-  function readFileAsDataUrl(file) {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ''));
-      reader.onerror = () => reject(reader.error || new Error('Unable to read file'));
-      reader.readAsDataURL(file);
-    });
-  }
-
   async function onPreviewCurriculumPdf() {
     if (!curriculumImportFile || !curriculumSubjectMatch) {
       setCurriculumImportError('Choose a PDF and a subject with an assigned teacher first.');
@@ -672,7 +663,7 @@ export default function SchoolDashboard({ session, onLogout }) {
     try {
       const preview = await previewCurriculumPdfImport({
         teacherId: curriculumSubjectMatch.teacherId, subject: curriculumSubjectMatch.subject,
-        className: curriculumClassName, fileName: curriculumImportFile.name, data: await readFileAsDataUrl(curriculumImportFile)
+        className: curriculumClassName, fileName: curriculumImportFile.name, file: curriculumImportFile
       });
       if (request !== curriculumImportRequest.current) return;
       if (!preview?.previewId || !Array.isArray(preview.lessons) || !preview.lessons.length) throw new Error('The PDF could not be divided into verified units. No units were created.');
@@ -762,11 +753,9 @@ export default function SchoolDashboard({ session, onLogout }) {
       }
       const errors = [];
       for (const file of curriculumPdfFiles) {
-        const dataUrl = await readFileAsDataUrl(file);
         const uploaded = await uploadCurriculumLessonDocument(createdLessonId, {
           fileName: file.name,
-          mimeType: file.type || 'application/pdf',
-          data: dataUrl
+          file
         });
         if (uploaded?.success === false || uploaded?.error) errors.push(uploaded?.error || `Failed: ${file.name}`);
       }
@@ -787,7 +776,7 @@ export default function SchoolDashboard({ session, onLogout }) {
       // Never leave a lesson behind with no content — that would show up as an
       // empty chapter in the orchard.
       let cleanupMessage = '';
-      if (createdLessonId) {
+      if (createdLessonId && !e2?.curriculumStatusUnknown) {
         try {
           const deleted = await deleteCurriculumLesson(createdLessonId);
           if (deleted?.success === false) throw new Error(deleted.error || 'Lesson cleanup failed');
@@ -796,7 +785,7 @@ export default function SchoolDashboard({ session, onLogout }) {
         }
         await loadCurriculumPanel();
       }
-      setNote(`${e2?.message || 'Unable to add the unit.'}${cleanupMessage}`);
+      setNote(`${e2?.message || 'Unable to add the unit.'}${e2?.curriculumStatusUnknown ? ' Processing status is unknown. Refresh the curriculum and check this unit before retrying; it has not been deleted.' : ''}${cleanupMessage}`);
     } finally {
       setCurriculumPdfUploading(false);
     }
@@ -819,13 +808,11 @@ export default function SchoolDashboard({ session, onLogout }) {
 
       if (editing.additionalFiles && editing.additionalFiles.length) {
         for (const file of editing.additionalFiles) {
-          const dataUrl = await readFileAsDataUrl(file);
           const uploaded = await uploadCurriculumLessonDocument(editing.lessonId, {
             fileName: file.name,
-            mimeType: file.type || 'application/pdf',
-            data: dataUrl
+            file
           });
-          if (uploaded?.success === false) throw new Error(uploaded?.error || 'Upload failed');
+          if (uploaded?.success === false || uploaded?.error) throw new Error(uploaded?.error || 'Upload failed');
         }
       }
 
@@ -1824,18 +1811,18 @@ export default function SchoolDashboard({ session, onLogout }) {
                       <p>Upload a book or part containing several units. Detect and review the unit names, then add them in order to {curriculumSelectedSubject.subject} · {curriculumClassName}.</p>
                     </div>
                   </div>
-                  <p className="eg-cc-import-safety">Sam uses only the pages assigned to each unit, not the entire book. Existing units are unchanged.</p>
+                  <p className="eg-cc-import-safety">Sam uses only the text and diagram descriptions assigned to each unit, not the entire book. Existing units are unchanged. Diagram processing can take several minutes; keep this page open.</p>
                   <div className="eg-cc-field">
-                    <label htmlFor="cc-multi-pdf">Multi-unit PDF (up to 15 MB)</label>
+                    <label htmlFor="cc-multi-pdf">Multi-unit PDF (up to 100 MB)</label>
                     <input id="cc-multi-pdf" ref={curriculumImportInput} type="file" accept="application/pdf,.pdf" disabled={!!curriculumImportBusy || !curriculumSubjectMatch}
                       onChange={(e) => {
                         const file = e.target.files?.[0] || null;
                         setCurriculumImportPreview(null);
                         setCurriculumImportReviewed(false);
                         setCurriculumImportError('');
-                        if (file && (!/\.pdf$/i.test(file.name) || file.size > 15 * 1024 * 1024)) {
+                        if (file && (!/\.pdf$/i.test(file.name) || !file.size || file.size > 100 * 1024 * 1024)) {
                           setCurriculumImportFile(null);
-                          setCurriculumImportError('Choose one PDF no larger than 15 MB.');
+                          setCurriculumImportError('Choose one PDF no larger than 100 MB.');
                           e.target.value = '';
                         } else setCurriculumImportFile(file);
                       }}
@@ -1920,14 +1907,22 @@ export default function SchoolDashboard({ session, onLogout }) {
                 </div>
 
                 <div className="eg-cc-field">
-                  <label htmlFor="cc-pdf">Unit PDFs (unit content, revision notes, question banks, etc.)</label>
+                  <label htmlFor="cc-pdf">Unit PDFs (up to 100 MB each; unit content, revision notes, question banks, etc.)</label>
                   <input
                     id="cc-pdf"
                     type="file"
                     accept="application/pdf"
                     multiple
-                    onChange={(e) => setCurriculumPdfFiles(Array.from(e.target.files || []))}
+                    onChange={(e) => {
+                      const files = Array.from(e.target.files || []);
+                      if (files.some((file) => !/\.pdf$/i.test(file.name) || !file.size || file.size > 100 * 1024 * 1024)) {
+                        setNote('Choose PDFs no larger than 100 MB each.');
+                        setCurriculumPdfFiles([]);
+                        e.target.value = '';
+                      } else setCurriculumPdfFiles(files);
+                    }}
                   />
+                  <span className="eg-cc-import-hint">New PDFs include diagram understanding for Sam. Image processing can take several minutes; keep this page open. Sam does not display the images. Scanned PDFs need OCR first.</span>
                   {curriculumPdfFiles.length > 1 && (
                     <span className="eg-cc-file-count">{curriculumPdfFiles.length} files selected</span>
                   )}

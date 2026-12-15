@@ -1,0 +1,337 @@
+import { test } from 'node:test';
+import { strict as assert } from 'node:assert';
+import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+import { createCanvas } from '@napi-rs/canvas';
+import * as fs from 'fs/promises';
+import * as path from 'path';
+import express from 'express';
+import { createServer, request } from 'http';
+import { AddressInfo } from 'net';
+import { Readable } from 'stream';
+import { pipeline } from 'stream/promises';
+import { CurriculumService } from './curriculum.service';
+import { findPdfUnitStarts, readMultiLessonPdf, splitPdfUnits, validatePdfUnits, PdfSourcePage } from './multi-lesson-pdf';
+import { describePdfVisuals } from './pdf-visuals';
+import { PDF_MAX_BYTES, receivePdf, streamPdfOperation } from './pdf-transfer';
+import { LlmService } from '../llm/llm.service';
+
+async function samplePdf() {
+  const pdf = await PDFDocument.create();
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  pdf.addPage().drawText('Unit 1 Plants', { font, size: 24, y: 740 });
+  pdf.addPage();
+  const diagram = pdf.addPage();
+  diagram.drawText('Roots absorb water', { font, y: 700 });
+  diagram.drawRectangle({ x: 100, y: 100, width: 100, height: 100, color: rgb(0, 0.5, 0) });
+  const canvas = createCanvas(40, 40);
+  canvas.getContext('2d').fillRect(5, 5, 30, 30);
+  const image = await pdf.embedPng(canvas.toBuffer('image/png'));
+  diagram.drawImage(image, { x: 300, y: 100, width: 50, height: 50 });
+  pdf.addPage().drawText('Unit 2 Forces', { font, size: 24, y: 740 });
+  return Buffer.from(await pdf.save());
+}
+
+test('PDF text/visual extraction preserves blank pages and indexes raster/vector evidence by source page', async () => {
+  const data = await samplePdf();
+  const source = await readMultiLessonPdf(data);
+  assert.equal(source.length, 4);
+  assert.equal(source[1].pageNumber, 2);
+  assert.equal(source[1].text, '');
+  assert.match(source[2].text, /Roots absorb water/);
+  assert.equal(source[2].hasVisuals, true);
+  let calls = 0;
+  const llm: Pick<LlmService, 'query'> = {
+    async query(messages, options) {
+      calls++;
+      assert(Array.isArray(messages));
+      assert.match(messages[1].content, /page 3/);
+      assert.equal(options?.requireModelResponse, true);
+      const image = Buffer.from(options?.imageBase64List?.[0] || '', 'base64');
+      assert.deepEqual([...image.subarray(0, 4)], [137, 80, 78, 71]);
+      return JSON.stringify({ description: 'A green square beside a small dark square illustrates the plant diagram.' });
+    },
+  };
+  const pages = await describePdfVisuals(data, source, llm);
+  assert.equal(calls, 1);
+  assert.match(pages[2].text, /AI-interpreted PDF visual evidence, page 3/);
+  assert.match(pages[2].text, /green square/);
+  assert.equal(pages[3].text, source[3].text);
+  const service: CurriculumService = Object.create(CurriculumService.prototype);
+  Object.assign(service, { llm });
+  const manual = await service['extractPdfPages'](data);
+  assert.equal(manual.pageCount, 4);
+  assert.equal(manual.pages[2].pageNumber, 3);
+  assert.match(manual.pages[2].text, /green square/);
+
+  const units = [
+    { page: 1, endPage: 3, title: 'Plants', heading: 'Unit 1 Plants', number: 1, kind: 'unit' },
+    { page: 4, endPage: 4, title: 'Forces', heading: 'Unit 2 Forces', number: 2, kind: 'unit' },
+  ];
+  const split = [];
+  for await (const document of splitPdfUnits(data, source, units)) split.push(document);
+  const secondPages = await readMultiLessonPdf(split[1].data);
+  await describePdfVisuals(split[1].data, secondPages, llm);
+  assert.equal(calls, 2, 'the second unit must not receive the first unit diagram');
+  assert.doesNotMatch(secondPages[0].text, /Roots/);
+});
+
+test('image interpretation failures reject indexing rather than silently claiming success', async () => {
+  const data = await samplePdf();
+  const pages = await readMultiLessonPdf(data);
+  await assert.rejects(describePdfVisuals(data, pages, { query: async () => 'not JSON' }), /PDF page 3/);
+  await assert.rejects(describePdfVisuals(data, pages, { query: async () => '{"description":42}' }), /invalid description/);
+});
+
+test('binary upload accepts exactly 100 MiB, rejects larger or non-PDF input and cleans temporary files', async (t) => {
+  const app = express();
+  let savedPath = '';
+  let transferDone: Promise<unknown> = Promise.resolve();
+  app.post('/pdf', (req, res) => {
+    transferDone = receivePdf(req, (filePath) => streamPdfOperation(res, async () => {
+      savedPath = filePath;
+      return { success: true, bytes: (await fs.stat(filePath)).size };
+    })).catch((error: Error) => {
+      if (!res.destroyed) res.status(400).json({ error: error.message });
+    });
+  });
+  const server = createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())));
+  const port = (server.address() as AddressInfo).port;
+  async function send(bytes: number, header = '%PDF-', contentLength = true): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const req = request({
+        host: '127.0.0.1', port, path: '/pdf', method: 'POST',
+        headers: { 'Content-Type': 'application/pdf', ...(contentLength ? { 'Content-Length': bytes } : {}) },
+      }, (res) => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => { body += chunk; });
+        res.on('end', () => resolve(body));
+        res.on('error', reject);
+      });
+      req.on('error', reject);
+      const chunks = async function* () {
+        yield Buffer.from(header);
+        const block = Buffer.alloc(1024 * 1024, 32);
+        for (let remaining = bytes - header.length; remaining > 0; remaining -= block.length) {
+          yield block.subarray(0, Math.min(remaining, block.length));
+        }
+      };
+      void pipeline(Readable.from(chunks()), req).catch(reject);
+    });
+  }
+  const accepted = await send(PDF_MAX_BYTES);
+  await transferDone;
+  assert.equal(JSON.parse(accepted.trim()).result.bytes, PDF_MAX_BYTES);
+  await assert.rejects(fs.stat(path.dirname(savedPath)), { code: 'ENOENT' });
+  assert.match(await send(PDF_MAX_BYTES + 1), /100 MB/);
+  assert.match(await send(8, 'NOTPDF'), /not a valid PDF/);
+  const chunkedOversize = await send(PDF_MAX_BYTES + 1, '%PDF-', false).catch((error: Error) => error.message);
+  assert.match(chunkedOversize, /100 MB|socket hang up|ECONNRESET|EPIPE|Premature close/);
+});
+
+test('only one memory-heavy school PDF operation runs at once and failures release the slot', async () => {
+  const service: CurriculumService = Object.create(CurriculumService.prototype);
+  let release!: () => void;
+  const active = service.withPdfProcessing(() => new Promise<void>((resolve) => { release = resolve; }));
+  await assert.rejects(service.withPdfProcessing(async () => {}), /Another PDF/);
+  release();
+  await active;
+  await assert.rejects(service.withPdfProcessing(async () => { throw new Error('test failure'); }), /test failure/);
+  assert.equal(await service.withPdfProcessing(async () => 'ready'), 'ready');
+});
+
+test('multi-unit PDF embeddings use bounded parallel batches while preserving source order and waiting for failures', async () => {
+  const service: CurriculumService = Object.create(CurriculumService.prototype);
+  let active = 0;
+  let maxActive = 0;
+  let calls = 0;
+  Object.assign(service, { embeddings: { async embed(text: string) {
+    active++;
+    calls++;
+    maxActive = Math.max(maxActive, active);
+    await new Promise((resolve) => setTimeout(resolve, text === '0' ? 10 : 2));
+    active--;
+    return [Number(text)];
+  } } });
+  const chunks = Array.from({ length: 9 }, (_, i) => ({ text: String(i), pageNumber: Math.floor(i / 3) + 1 }));
+  const result = await service['embedPdfChunks'](chunks);
+  assert.equal(maxActive, 4);
+  assert.deepEqual(result.map((chunk) => chunk.embedding[0]), chunks.map((chunk) => Number(chunk.text)));
+  assert.deepEqual(result.map((chunk) => chunk.pageNumber), chunks.map((chunk) => chunk.pageNumber));
+  calls = 0;
+  Object.assign(service, { embeddings: { async embed(text: string) {
+    calls++;
+    active++;
+    await new Promise((resolve) => setTimeout(resolve, text === '0' ? 1 : 10));
+    active--;
+    if (text === '0') throw new Error('embedding failed');
+    return [0];
+  } } });
+  await assert.rejects(service['embedPdfChunks'](chunks), /embedding failed/);
+  assert.equal(calls, 4);
+  assert.equal(active, 0);
+});
+
+test('boundary review distinguishes previous physical pages and still rejects unsafe shared-page headings', async () => {
+  const pages: PdfSourcePage[] = [
+    { pageNumber: 1, height: 800, text: 'Unit 1 Plants\nRoots absorb water.', lines: [
+      { text: 'Unit 1 Plants', size: 24, y: 740 }, { text: 'Roots absorb water.', size: 12, y: 650 },
+    ] },
+    { pageNumber: 2, height: 800, text: 'Plant teaching continues here.', lines: [
+      { text: 'Plant teaching continues here.', size: 12, y: 650 },
+    ] },
+    { pageNumber: 3, height: 800, text: 'Unit 2 Forces\nA force is a push or pull.', lines: [
+      { text: 'Unit 2 Forces', size: 24, y: 740 }, { text: 'A force is a push or pull.', size: 12, y: 650 },
+    ] },
+  ];
+  const llm: Pick<LlmService, 'query'> = {
+    async query(messages) {
+      assert(Array.isArray(messages));
+      if (messages[0].content.includes('MISSED')) return '{"verified":true}';
+      const payload = JSON.parse(messages[1].content);
+      assert.equal(payload.boundaries[1].previousPage.page, 2);
+      assert.equal(payload.boundaries[1].previousPage.text, pages[1].text);
+      assert.equal(payload.boundaries[1].boundaryPage.page, 3);
+      assert.equal(payload.boundaries[1].boundaryPage.text, pages[2].text);
+      return JSON.stringify({ units: payload.starts });
+    },
+  };
+  assert.equal((await validatePdfUnits(pages, llm)).length, 2);
+  const unsafe = pages.map((page) => ({ ...page, lines: page.lines.map((line) => ({ ...line })) }));
+  unsafe[2].lines[0].y = 300;
+  await assert.rejects(validatePdfUnits(unsafe, llm), /inside a page/);
+});
+
+async function decorativeTextbook() {
+  const pdf = await PDFDocument.create();
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
+  const titles = ['Number Patterns', 'Shapes and Measures', 'Number Patterns and Algebra', 'Counting Outcomes', 'Solving Equations', 'Triangle Ratios', 'Grid Positions'];
+  pdf.addPage([600, 800]).drawText('A synthetic textbook', { font, size: 12, x: 60, y: 700 });
+  const contents = pdf.addPage([600, 800]);
+  for (const dy of [0, 1.1]) contents.drawText('CONTENTS', { font: bold, size: 40, x: 120, y: 750 + dy });
+  titles.forEach((title, i) => {
+    const y = 680 - i * 75;
+    for (const dy of [0, 1.1]) contents.drawText(String(i + 1), { font: bold, size: 34, x: 70, y: y + dy });
+    contents.drawText(i === 2 ? 'Number Patterns' : title, { font, size: 20, x: 160, y: i === 2 ? y + 20 : y });
+    if (i === 2) contents.drawText('and Algebra', { font, size: 20, x: 160, y });
+    contents.drawText(String(i * 2 + 1), { font, size: 18, x: 520, y });
+    const opener = pdf.addPage([600, 800]);
+    opener.drawText(`${title} X`, { font, size: 10, x: 60, y: 770 });
+    for (const dy of [0, 1.1]) {
+      opener.drawText(String(i + 1), { font: bold, size: 69, x: 70, y: 650 + dy });
+      const heading = i === 2 ? ['Number Patterns', 'and', 'Algebra'] : [title];
+      heading.forEach((line, n) => {
+        let x = 170;
+        for (const word of line.split(' ')) {
+          opener.drawText(word[0].toUpperCase(), { font: bold, size: 30, x, y: 660 + (i === 2 ? 30 - n * 30 : 0) + dy });
+          x += bold.widthOfTextAtSize(word[0].toUpperCase(), 30);
+          opener.drawText(word.slice(1).toLowerCase(), { font: bold, size: 21, x, y: 660 + (i === 2 ? 30 - n * 30 : 0) + dy });
+          x += bold.widthOfTextAtSize(word.slice(1).toLowerCase(), 21) + 10;
+        }
+      });
+    }
+    for (let n = 0; n < 10; n++) opener.drawText('Unit teaching content.', { font, size: 12, x: 60, y: 520 - n * 20 });
+    const exercise = pdf.addPage([600, 800]);
+    exercise.drawText('99', { font: bold, size: 40, x: 60, y: 680 });
+    exercise.drawText('Find the missing value', { font: bold, size: 20, x: 160, y: 680 });
+    for (let n = 0; n < 10; n++) exercise.drawText('Continue the same unit.', { font, size: 12, x: 60, y: 520 - n * 20 });
+  });
+  return { data: Buffer.from(await pdf.save()), titles };
+}
+
+test('contents anchor seven shadowed small-cap openings, wrapped titles and printed-page offsets, not exercise numbers', async () => {
+  const { data, titles } = await decorativeTextbook();
+  const pages = await readMultiLessonPdf(data);
+  assert.equal(pages[1].lines[0].text, 'CONTENTS');
+  assert.equal(pages[2].lines.filter((line) => line.text === '1').length, 1);
+  assert(pages[2].lines.some((line) => line.text === 'Number Patterns'));
+  const starts = findPdfUnitStarts(pages);
+  assert.deepEqual(starts.map((unit) => unit.title), titles);
+  assert.deepEqual(starts.map((unit) => [unit.number, unit.page, unit.printedPage]), titles.map((_, i) => [i + 1, i * 2 + 3, i * 2 + 1]));
+  const batches: Array<[number, number]> = [];
+  const llm: Pick<LlmService, 'query'> = {
+    async query(messages, options) {
+      assert(Array.isArray(messages));
+      assert.equal(options?.responseFormat, 'json');
+      assert.match(messages[0].content, /JSON/i);
+      if (messages[0].content.includes('MISSED')) {
+        const payload = JSON.parse(messages[1].content);
+        assert.equal(payload.batch.totalPages, pages.length);
+        assert.equal(payload.batch.startPage, payload.pageHeaders[0].page);
+        assert.equal(payload.batch.endPage, payload.pageHeaders[payload.pageHeaders.length - 1].page);
+        batches.push([payload.batch.startPage, payload.batch.endPage]);
+      }
+      if (!messages[0].content.includes('MISSED')) assert((options?.maxOutputTokens || 0) > 512);
+      return messages[0].content.includes('MISSED') ? '{"verified":true}' : JSON.stringify({ units: JSON.parse(messages[1].content).starts });
+    },
+  };
+  const units = await validatePdfUnits(pages, llm);
+  assert.deepEqual(batches, [[1, 12], [13, 16]]);
+  assert.deepEqual(units.map((unit) => [unit.page, unit.endPage]), titles.map((_, i) => [i * 2 + 3, i * 2 + 4]));
+  await assert.rejects(validatePdfUnits(pages, { query: async () => '{"error":"An undetected unit starts in this batch."}' }), /undetected unit/);
+  const split = [];
+  for await (const document of splitPdfUnits(data, pages, units)) split.push(document);
+  assert.equal(split.length, 7);
+  const first = await readMultiLessonPdf(split[0].data);
+  assert.doesNotMatch(first.map((page) => page.text).join('\n'), /Shapes and Measures/);
+
+  const missing = structuredClone(pages);
+  missing[8].lines = missing[8].lines.filter((line) => line.y < 550 || line.y > 750);
+  assert.throws(() => findPdfUnitStarts(missing), /could not be matched/);
+  const repeated = structuredClone(pages);
+  repeated[3].lines = structuredClone(pages[2].lines);
+  assert.throws(() => findPdfUnitStarts(repeated), /could not be matched/);
+  const inconsistent = structuredClone(pages);
+  const secondEntry = inconsistent[1].lines.find((line) => line.text.includes('Shapes and Measures'))!;
+  secondEntry.text = secondEntry.text.replace(/3$/, '4');
+  assert.throws(() => findPdfUnitStarts(inconsistent), /page numbers.*disagree/);
+  const sharedPage = structuredClone(pages);
+  sharedPage[2].lines.push({ text: 'Unit 2 Shapes and Measures', size: 24, y: 200 });
+  assert.throws(() => findPdfUnitStarts(sharedPage), /inside a page/);
+});
+
+test('scanned ending pages require visual confirmation of unrelated back matter; scanned unit content still requires OCR', async () => {
+  const pdf = await PDFDocument.load(await samplePdf());
+  const canvas = createCanvas(300, 150);
+  const context = canvas.getContext('2d');
+  context.fillStyle = 'white';
+  context.fillRect(0, 0, 300, 150);
+  context.fillStyle = 'black';
+  context.fillText('Publisher notice', 20, 40);
+  const image = await pdf.embedPng(canvas.toBuffer('image/png'));
+  pdf.addPage().drawImage(image, { x: 60, y: 500, width: 300, height: 150 });
+  const data = Buffer.from(await pdf.save());
+  const pages = await readMultiLessonPdf(data);
+  assert.equal(pages[4].imageOnly, true);
+  let images = 0;
+  const llm: Pick<LlmService, 'query'> = {
+    async query(messages, options) {
+      assert(Array.isArray(messages));
+      if (options?.imageBase64List?.length) {
+        images++;
+        const payload = JSON.parse(messages[1].content);
+        assert.equal(payload.page, 5);
+        assert.deepEqual(payload.units, ['Plants', 'Forces']);
+        return '{"nonTeaching":true,"category":"publication_notice","evidence":"Publisher notice heading"}';
+      }
+      if (messages[0].content.includes('MISSED')) {
+        const payload = JSON.parse(messages[1].content);
+        assert.equal(payload.pageHeaders[4].verifiedUnrelatedBackMatter, true);
+        assert.equal(payload.excludedSuffixStartsAt, 5);
+      }
+      return messages[0].content.includes('MISSED') ? '{"verified":true}' : JSON.stringify({ units: JSON.parse(messages[1].content).starts });
+    },
+  };
+  const units = await validatePdfUnits(pages, llm, data);
+  assert.equal(images, 1);
+  assert.equal(units[1].endPage, 4);
+  await assert.rejects(validatePdfUnits(pages, { query: async () => '{"nonTeaching":false}' }, data), /could contain teaching material/);
+  await assert.rejects(validatePdfUnits(pages, { query: async () => 'invalid' }, data), /Could not verify scanned ending/);
+  await assert.rejects(validatePdfUnits(pages, { query: async () => '{"nonTeaching":true,"category":"answer_key","evidence":"answers"}' }, data), /could contain teaching material/);
+  const interior = structuredClone(pages);
+  interior[1].imageOnly = true;
+  await assert.rejects(validatePdfUnits(interior, llm, data), /Page 2 is image-only/);
+});
