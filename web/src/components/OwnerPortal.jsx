@@ -5,6 +5,7 @@ import TechnicalSupport from './TechnicalSupport';
 import SchoolEnquiriesInbox from './SchoolEnquiriesInbox';
 import RegistrationContactField, { EMPTY_REGISTRATION_PHONE, isRegistrationVerified, registrationPhoneNumber } from './RegistrationContactField';
 import OwnerSchoolManagement from './OwnerSchoolManagement';
+import SchoolSyllabusField from './SchoolSyllabusField';
 import OwnerDashboard from './OwnerDashboard';
 
 function clearOwnerHash() {
@@ -223,7 +224,7 @@ export default function OwnerPortal() {
 }
 
 function OwnerSchoolRegistration({ token, onSessionExpired }) {
-  const emptySchool = { schoolName: '', branch: 'Main Branch', location: '', email: '', password: '' };
+  const emptySchool = { schoolName: '', branch: 'Main Branch', location: '', syllabus: '', email: '', password: '' };
   const [school, setSchool] = useState(emptySchool);
   const [step, setStep] = useState('details');
   const [otp, setOtp] = useState('');
@@ -242,6 +243,10 @@ function OwnerSchoolRegistration({ token, onSessionExpired }) {
 
   async function submit(e) {
     e.preventDefault();
+    if (step === 'details' && !school.syllabus.trim()) {
+      setError('Select a syllabus before continuing.');
+      return;
+    }
     if (!isRegistrationVerified(phone)) {
       setError('Verify the school mobile number by SMS before continuing.');
       return;
@@ -291,6 +296,8 @@ function OwnerSchoolRegistration({ token, onSessionExpired }) {
               <label key={field}>{label}<input required type={type} autoComplete="off" value={school[field]} onChange={(e) => setSchool({ ...school, [field]: e.target.value })} /></label>
             )
           ))}
+          <SchoolSyllabusField required disabled={busy} value={school.syllabus}
+            onChange={(syllabus) => setSchool((value) => ({ ...value, syllabus }))} />
           <p className="sd-phone-help">Both mobile and email verification are required. Verify the mobile number above, then send the school email code.</p>
           <button type="submit" className="rg-submit" disabled={busy || !isRegistrationVerified(phone)}>{busy ? 'Sending code...' : 'Send school verification code'}</button>
         </>

@@ -10,6 +10,7 @@ import { StudentAuthService } from './student-auth.service';
 import { LearningScoreService } from '../progress/learning-score.service';
 import { AuthController } from '../controllers/auth.controller';
 import { PasswordResetService } from './password-reset.service';
+import { SchoolManagementService } from './school-management.service';
 
 type Row = Record<string, any>;
 const sid = `VE${'a'.repeat(32)}`;
@@ -136,9 +137,15 @@ test('school registration binds both email and SMS to the owner and pending mobi
   const req = { owner: { id: 'owner-school-test' } };
   const details = {
     schoolName: 'Verified school', branch: 'Main', location: 'City', email: 'dual-school@example.test',
-    password: 'fixture-password', phone: input.phone, country: 'IN'
+    password: 'fixture-password', phone: input.phone, country: 'IN', syllabus: 'Kerala State Board'
   };
   assert.throws(() => controller.schoolRegister(), /both email and SMS/);
+  for (const syllabus of ['', '   ', 'x'.repeat(161), 123]) {
+    const invalid = await controller.schoolRegisterRequestOtp(req, { ...details, syllabus });
+    assert.equal(invalid.success, false);
+    assert.match(invalid.error, /syllabus/i);
+  }
+  assert.equal(f.sentEmails.length, 0);
   await controller.schoolRegisterRequestOtp(req, details);
   await assert.rejects(controller.schoolRegisterVerifyOtp(req, {
     email: details.email, otp: f.sentEmails[0].code
@@ -160,8 +167,27 @@ test('school registration binds both email and SMS to the owner and pending mobi
   assert.equal(result.success, true);
   assert.equal(f.schools.length, 1);
   assert.equal(f.schools[0].phone, '+919876543210');
+  assert.equal(f.schools[0].syllabus, 'Kerala State Board');
+  assert.equal(result.school.syllabus, 'Kerala State Board');
   assert.equal(f.schoolPhoneRows[0].status, 'used');
   assert.equal((await controller.schoolRegisterVerifyOtp(req, body)).success, false);
+});
+
+test('owner can add and change a syllabus without breaking legacy school edits', async (t) => {
+  const f = fixture(t);
+  f.schools.push({ id: 'legacy-school', school_name: 'Legacy', branch: 'Main', location: 'City',
+    email: 'legacy@example.test', phone: null, password_salt: 'salt', password_hash: 'hash' });
+  const auth = new StudentAuthService(f.db, f.email);
+  const management = new SchoolManagementService(f.db, f.email, f.service, auth, null, null);
+  const edited = await management.updateSchool('legacy-school', 'owner', { schoolName: 'Updated legacy' });
+  assert.equal(edited.school.syllabus, null);
+  const added = await management.updateSchool('legacy-school', 'owner', { syllabus: ' CBSE ' });
+  assert.equal(added.school.syllabus, 'CBSE');
+  assert.equal(f.schools[0].syllabus, 'CBSE');
+  const changed = await management.updateSchool('legacy-school', 'owner', { syllabus: 'Kerala State Board' });
+  assert.equal(changed.school.syllabus, 'Kerala State Board');
+  await assert.rejects(management.updateSchool('legacy-school', 'owner', { syllabus: '   ' }), /syllabus/i);
+  assert.equal(f.schools[0].syllabus, 'Kerala State Board');
 });
 
 for (const role of ['teacher', 'student'] as const) {

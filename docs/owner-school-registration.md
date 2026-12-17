@@ -6,8 +6,8 @@ The backend checks the exact configured Supabase user ID and a verified TOTP
 factor with an `aal2` session on every registration request.
 
 Existing portal logins and teacher/student invitation links are unchanged.
-No application tables or RLS policies are changed. This implementation is for
-the website; older mobile builds cannot register schools through the protected API.
+This implementation is for the website; older mobile builds cannot register
+schools through the protected API.
 
 ## One-time setup (deployment operator)
 
@@ -37,7 +37,8 @@ the website; older mobile builds cannot register schools through the protected A
    Supabase TOTP enrollment and verification must be enabled in the project's MFA
    settings. Do not change existing authentication settings or signup policies
    without checking whether other workflows depend on them.
-4. Deploy the backend first, then rebuild and deploy the website.
+4. Apply the nullable [school syllabus migration](../backend/db/migrations/20261217_school_syllabus.sql),
+   then deploy the backend and rebuild and deploy the website.
    Ensure the hosting provider serves the SPA's `index.html` for `/owner`
    (a rewrite, not a redirect). Use HTTPS. The page uses pathname selection,
    not React Router; existing portal hash navigation is unchanged.
@@ -58,7 +59,7 @@ accounts do not become owners merely by signing in.
 2. Sign in with your **owner** email and password.
 3. Enter the current six-digit code from your authenticator app.
 4. Open **Register school** from the owner dashboard sidebar. Fill in the school
-   name, branch, location, school administrator email and
+   name, branch, location, syllabus, school administrator email and
    a new school password (at least eight characters).
 5. Select **Send school verification code**. The code goes to the **school's
    email**, not necessarily your owner email. The existing email service must
@@ -82,6 +83,11 @@ recently registered schools from the owner school directory. Use the sidebar
 to open **Register school**, **Registered schools**, **Support Inbox** or
 **School enquiries** without leaving `/owner`. Section navigation uses URL
 hashes; signing out clears the selected section.
+Syllabus is required for new registrations. Existing schools have no syllabus
+until an owner adds one through **Registered schools** and **Edit**; editing
+other details does not require filling it in. Choose **Other Indian syllabus**
+and enter its name if it is not listed. The selection records the school's
+profile; it does not change the tutor's curriculum boundaries.
 
 **Registered schools** also shows recorded input and output tokens per school
 for the current UTC day and the preceding 29 days. Tracking starts after

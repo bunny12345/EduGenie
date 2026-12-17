@@ -9,6 +9,7 @@ import { StudentAuthService } from './student-auth.service';
 import { LocalFeedService } from '../shared/local-feed.service';
 import { ChatService } from '../chat/chat.service';
 import { jwtSecret } from './jwt-secret';
+import { normalizeSchoolSyllabus } from './school-syllabus';
 
 type SchoolProfile = {
   id: string;
@@ -16,6 +17,7 @@ type SchoolProfile = {
   schoolName: string;
   branch: string;
   location: string;
+  syllabus: string | null;
   phone: string | null;
   createdAt: string | null;
   updatedAt: string | null;
@@ -114,6 +116,7 @@ export class SchoolManagementService {
       schoolName: String(row.school_name || row.schoolName || ''),
       branch: String(row.branch || ''),
       location: String(row.location || ''),
+      syllabus: row.syllabus ? String(row.syllabus) : null,
       phone: row.phone === undefined || row.phone === null ? null : String(row.phone),
       createdAt: row.created_at || row.createdAt || null,
       updatedAt: row.updated_at || row.updatedAt || null
@@ -142,6 +145,7 @@ export class SchoolManagementService {
           schoolName: String(local.schoolName || ''),
           branch: String(local.branch || ''),
           location: String(local.location || ''),
+          syllabus: local.syllabus || null,
           phone: local.phone ? String(local.phone) : null,
           createdAt: local.createdAt,
           updatedAt: local.updatedAt
@@ -374,6 +378,7 @@ export class SchoolManagementService {
       schoolName?: unknown;
       branch?: unknown;
       location?: unknown;
+      syllabus?: unknown;
       email?: unknown;
       phone?: unknown;
       country?: unknown;
@@ -389,6 +394,7 @@ export class SchoolManagementService {
       schoolName: String(local.schoolName || ''),
       branch: String(local.branch || ''),
       location: String(local.location || ''),
+      syllabus: local.syllabus || null,
       phone: local.phone ? String(local.phone) : null,
       createdAt: null,
       updatedAt: null
@@ -406,6 +412,8 @@ export class SchoolManagementService {
       : this.normalizeOptionalProfile(body.location, 'Location');
     if (!branch) throw new BadRequestException('Branch is required.');
     if (!location) throw new BadRequestException('Location is required.');
+    const syllabus = body.syllabus === undefined ? existing.syllabus : normalizeSchoolSyllabus(body.syllabus);
+    if (body.syllabus !== undefined && !syllabus) throw new BadRequestException('Select a valid syllabus (up to 160 characters).');
 
     const emailChanged = body.email !== undefined
       && this.normalizeEmail(body.email) !== String(existing.email || '').trim().toLowerCase();
@@ -453,6 +461,7 @@ export class SchoolManagementService {
         schoolName,
         branch,
         location,
+        syllabus,
         phone: normalizedPhone
       });
       if (!result.ok) throw new BadRequestException((result as { ok: false; error: string }).error);
@@ -484,9 +493,10 @@ export class SchoolManagementService {
             school_name: localUpdated.schoolName,
             branch: localUpdated.branch,
             location: localUpdated.location,
+            syllabus: localUpdated.syllabus,
             phone: localUpdated.phone
           })
-          : { id: schoolId, email, schoolName, branch, location, phone: normalizedPhone }
+          : { id: schoolId, email, schoolName, branch, location, syllabus, phone: normalizedPhone }
     };
   }
 

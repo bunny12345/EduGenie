@@ -9557,6 +9557,7 @@ textarea {
 .eg-owner-delete-modal p { color: #5b5968; line-height: 1.55; }
 .eg-owner-delete-modal code { overflow-wrap: anywhere; }
 .eg-owner-school-inline, .eg-owner-delete-inline { grid-column: 1 / -1; width: 100%; box-sizing: border-box; margin-top: 4px; padding: 18px; border: 1px solid #d5dcf3; border-radius: 14px; background: #fafbff; box-shadow: inset 0 1px 0 rgba(255,255,255,.8); }
+.eg-owner-syllabus-select { width: 100%; box-sizing: border-box; border: 1px solid #cfd6ea; border-radius: 10px; padding: 10px 12px; background: #fff; color: #1d2945; font: inherit; }
 .eg-owner-delete-inline { border-color: #efb9c0; background: #fffafa; }
 .eg-owner-delete-inline p { color: #5b5968; line-height: 1.55; }
 .eg-owner-delete-inline code { overflow-wrap: anywhere; }

@@ -10,6 +10,7 @@ import {
   verifySchoolPhoneCode
 } from '../api';
 import { phoneFieldValue, registrationPhoneNumber, PHONE_COUNTRIES } from './RegistrationContactField';
+import SchoolSyllabusField from './SchoolSyllabusField';
 
 function isAuthError(error) {
   return error?.status === 401 || error?.status === 403;
@@ -89,6 +90,8 @@ export default function OwnerSchoolManagement({ token, onSessionExpired }) {
       schoolName: school.schoolName || '',
       branch: school.branch || '',
       location: school.location || '',
+      syllabus: school.syllabus || '',
+      syllabusTouched: false,
       email: school.email || '',
       originalEmail: school.email || '',
       emailChallengeId: '',
@@ -206,6 +209,10 @@ export default function OwnerSchoolManagement({ token, onSessionExpired }) {
   async function saveEdit(e) {
     e.preventDefault();
     if (!editing) return;
+    if (editing.syllabusTouched && !editing.syllabus.trim()) {
+      setError('Select or specify a syllabus before saving.');
+      return;
+    }
     const emailChanged = String(editing.email).trim().toLowerCase() !== String(editing.originalEmail).trim().toLowerCase();
     const phoneNumber = registrationPhoneNumber(editing.phone);
     const phoneChanged = phoneNumber && phoneNumber !== String(editing.originalPhone || '').trim();
@@ -227,6 +234,7 @@ export default function OwnerSchoolManagement({ token, onSessionExpired }) {
         branch: editing.branch,
         location: editing.location
       };
+      if (editing.syllabus.trim()) payload.syllabus = editing.syllabus.trim();
       if (emailChanged) {
         payload.email = String(editing.email).trim().toLowerCase();
         payload.emailVerificationId = editing.emailVerificationId;
@@ -338,6 +346,7 @@ export default function OwnerSchoolManagement({ token, onSessionExpired }) {
                 <h3>{school.schoolName || 'Unnamed school'}</h3>
                 <p><strong>Branch:</strong> {school.branch || 'Not set'}</p>
                 <p><strong>Location:</strong> {school.location || 'Not set'}</p>
+                <p><strong>Syllabus:</strong> {school.syllabus || 'Not set'}</p>
                 <p><strong>Email:</strong> {school.email || 'Not set'}</p>
                 <p><strong>Phone:</strong> {school.phone || 'Not set'}</p>
                 <p className="eg-owner-school-counts">{Number(school.teacherCount || 0)} teachers · {Number(school.studentCount || 0)} students</p>
@@ -365,7 +374,7 @@ export default function OwnerSchoolManagement({ token, onSessionExpired }) {
               </div>
 
               {editing?.id === school.id ? (
-                <form className="eg-owner-school-inline" onSubmit={saveEdit}>
+                <form className="eg-owner-school-inline" aria-label={`Edit ${school.schoolName || 'school'}`} onSubmit={saveEdit}>
                   <div className="eg-owner-school-modal-head">
                     <div>
                       <span className="eg-owner-school-eyebrow">Edit school</span>
@@ -382,6 +391,8 @@ export default function OwnerSchoolManagement({ token, onSessionExpired }) {
                   <label>Location
                     <input required value={editing.location} onChange={(e) => setEditing({ ...editing, location: e.target.value })} />
                   </label>
+                  <SchoolSyllabusField required={Boolean(school.syllabus)} value={editing.syllabus} disabled={!!busy}
+                    onChange={(syllabus) => setEditing((value) => ({ ...value, syllabus, syllabusTouched: true }))} />
 
                   {String(editing.email).trim().toLowerCase() === String(editing.originalEmail).trim().toLowerCase() ? (
                     <label>School email

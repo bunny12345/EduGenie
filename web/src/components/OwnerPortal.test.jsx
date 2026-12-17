@@ -11,6 +11,7 @@ import {
   verifySchoolPhoneCode,
   listOwnerSchools,
   listOwnerSchoolTokenUsage,
+  updateOwnerSchool,
   deleteOwnerSchool,
   listSupportTickets,
   listSchoolEnquiries
@@ -125,6 +126,7 @@ test('school password eye toggles visibility and resets for the next registratio
   for (const [label, value] of [
     ['School name', 'Test school'], ['Location', 'City'], ['School email', 'school@example.test'],
   ]) fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  fireEvent.change(screen.getByLabelText('Syllabus'), { target: { value: 'CBSE' } });
   await verifySchoolMobile();
   fireEvent.click(screen.getByRole('button', { name: 'Send school verification code' }));
   await screen.findByLabelText('School email verification code');
@@ -330,12 +332,16 @@ test('MFA owner must verify both school mobile and email and stays in the owner 
     ['School name', 'Test school'], ['Branch', 'Main'], ['Location', 'City'],
     ['School email', 'school@example.test'], ['School password', 'school-password'],
   ]) fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  expect(screen.getByLabelText('Syllabus')).toBeRequired();
   expect(screen.getByRole('button', { name: 'Send school verification code' })).toBeDisabled();
   await verifySchoolMobile();
+  fireEvent.click(screen.getByRole('button', { name: 'Send school verification code' }));
+  expect(schoolRegisterRequestOtp).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText('Syllabus'), { target: { value: 'Kerala State Board' } });
   expect(requestSchoolPhoneCode).toHaveBeenCalledWith({ role: 'school', country: 'IN', phone: '+919876543210' }, 'mfa-token');
   fireEvent.click(screen.getByRole('button', { name: 'Send school verification code' }));
   await screen.findByLabelText('School email verification code');
-  expect(schoolRegisterRequestOtp).toHaveBeenCalledWith(expect.objectContaining({ email: 'school@example.test', phone: '+919876543210', country: 'IN' }), 'mfa-token');
+  expect(schoolRegisterRequestOtp).toHaveBeenCalledWith(expect.objectContaining({ email: 'school@example.test', phone: '+919876543210', country: 'IN', syllabus: 'Kerala State Board' }), 'mfa-token');
   fireEvent.change(screen.getByLabelText('School email verification code'), { target: { value: '654321' } });
   fireEvent.click(screen.getByRole('button', { name: 'Verify & register school' }));
   await screen.findByText(/Test school was registered successfully/);
@@ -344,6 +350,30 @@ test('MFA owner must verify both school mobile and email and stays in the owner 
   expect(localStorage.getItem('AcademiX.session')).toBeNull();
   // MFA returns expires_in, not expires_at: the elevated session must not expire immediately.
   expect(await screen.findByLabelText('School name')).toBeInTheDocument();
+});
+
+test('owner can add a custom syllabus to an existing school', async () => {
+  const school = { id: 'legacy', email: 'legacy@example.test', schoolName: 'Legacy School', branch: 'Main', location: 'City', phone: null };
+  listOwnerSchools.mockResolvedValueOnce({ schools: [school] }).mockResolvedValueOnce({ schools: [school] })
+    .mockResolvedValue({ schools: [{ ...school, syllabus: 'Special State Board' }] });
+  updateOwnerSchool.mockResolvedValue({ success: true, school: { ...school, syllabus: 'Special State Board' } });
+  render(<OwnerPortal />);
+  await login();
+  await verify();
+  fireEvent.click(screen.getByRole('button', { name: 'Registered schools' }));
+  await screen.findByRole('heading', { name: 'Legacy School' });
+  fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+  fireEvent.change(screen.getByLabelText('Syllabus'), { target: { value: '__other__' } });
+  fireEvent.change(screen.getByLabelText('Specify syllabus'), { target: { value: '   ' } });
+  fireEvent.submit(screen.getByRole('form', { name: 'Edit Legacy School' }));
+  expect(updateOwnerSchool).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText('Specify syllabus'), { target: { value: 'Special State Board' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await screen.findByText(/Legacy School was updated successfully/);
+  expect(updateOwnerSchool).toHaveBeenCalledWith('legacy', expect.objectContaining({ syllabus: 'Special State Board' }), 'mfa-token');
+  expect(await screen.findByText('Special State Board')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+  expect(screen.getByLabelText('Specify syllabus')).toHaveValue('Special State Board');
 });
 
 test('sign out clears the owner page without touching the regular portal session', async () => {

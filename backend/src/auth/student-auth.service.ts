@@ -7,6 +7,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { jwtSecret } from './jwt-secret';
 import { parsePhoneNumberFromString } from 'libphonenumber-js/max';
+import { normalizeSchoolSyllabus } from './school-syllabus';
 
 type ProfileFields = { phone?: string; email?: string; gender?: string; dateOfBirth?: string };
 type StoredProfileFields = {
@@ -179,6 +180,7 @@ type SchoolAccount = {
   schoolName: string;
   branch: string;
   location: string;
+  syllabus?: string;
   phone?: string;
   passwordSalt: string;
   passwordHash: string;
@@ -213,7 +215,7 @@ export class StudentAuthService implements OnModuleInit {
     expiresAt: number;
     attempts: number;
     lastSentAt: number;
-    payload: { schoolName: string; branch: string; location: string; passwordSalt: string; passwordHash: string; phone: string; country: string };
+    payload: { schoolName: string; branch: string; location: string; syllabus: string; passwordSalt: string; passwordHash: string; phone: string; country: string };
   }>();
 
   // Bumped on every teacher add / edit / removal. Cached, teacher-derived
@@ -663,6 +665,7 @@ export class StudentAuthService implements OnModuleInit {
       schoolName: account.schoolName,
       branch: account.branch,
       location: account.location,
+      syllabus: account.syllabus || null,
       phone: account.phone || null,
       createdAt: null,
       updatedAt: null
@@ -674,6 +677,7 @@ export class StudentAuthService implements OnModuleInit {
     schoolName: string;
     branch: string;
     location: string;
+    syllabus?: string | null;
     phone?: string | null;
   }): Promise<{ ok: true; school: any } | { ok: false; error: string }> {
     const schoolId = String(schoolIdRaw || '').trim();
@@ -687,6 +691,7 @@ export class StudentAuthService implements OnModuleInit {
     };
     if (patch.email !== undefined) dbPatch.email = patch.email;
     if (patch.phone !== undefined) dbPatch.phone = patch.phone;
+    if (patch.syllabus !== undefined) dbPatch.syllabus = patch.syllabus;
 
     let updatedRow: any = null;
     try {
@@ -717,6 +722,7 @@ export class StudentAuthService implements OnModuleInit {
         schoolName: String(updatedRow.school_name || patch.schoolName),
         branch: String(updatedRow.branch || patch.branch),
         location: String(updatedRow.location || patch.location),
+        syllabus: updatedRow.syllabus || undefined,
         phone: updatedRow.phone ? String(updatedRow.phone) : (patch.phone || undefined),
         passwordSalt: String(updatedRow.password_salt || ''),
         passwordHash: String(updatedRow.password_hash || '')
@@ -728,6 +734,7 @@ export class StudentAuthService implements OnModuleInit {
       schoolName: patch.schoolName,
       branch: patch.branch,
       location: patch.location,
+      syllabus: patch.syllabus === undefined ? existing?.syllabus : patch.syllabus || undefined,
       phone: patch.phone === undefined ? existing?.phone : patch.phone || undefined,
       passwordSalt: existing?.passwordSalt || '',
       passwordHash: existing?.passwordHash || ''
@@ -747,6 +754,7 @@ export class StudentAuthService implements OnModuleInit {
         school_name: next.schoolName,
         branch: next.branch,
         location: next.location,
+        syllabus: next.syllabus || null,
         phone: next.phone || null
       }
     };
@@ -829,6 +837,7 @@ export class StudentAuthService implements OnModuleInit {
         school_name: school.schoolName,
         branch: school.branch,
         location: school.location,
+        syllabus: school.syllabus || null,
         phone: school.phone || null,
         password_salt: school.passwordSalt,
         password_hash: school.passwordHash,
@@ -898,6 +907,7 @@ export class StudentAuthService implements OnModuleInit {
     schoolName: string;
     branch: string;
     location: string;
+    syllabus: unknown;
     password: string;
     phone: string;
     country: string;
@@ -908,10 +918,12 @@ export class StudentAuthService implements OnModuleInit {
     const branch = String(payload.branch || '').trim();
     const location = String(payload.location || '').trim();
     const password = String(payload.password || '');
+    const syllabus = normalizeSchoolSyllabus(payload.syllabus);
 
     if (!email || !schoolName || !branch || !location || !password) {
       return { ok: false, error: 'email, schoolName, branch, location and password are required' };
     }
+    if (!syllabus) return { ok: false, error: 'Select a valid syllabus (up to 160 characters).' };
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return { ok: false, error: 'Enter a valid email address' };
     }
@@ -953,7 +965,7 @@ export class StudentAuthService implements OnModuleInit {
       expiresAt: Date.now() + 10 * 60 * 1000,
       attempts: 0,
       lastSentAt: Date.now(),
-      payload: { schoolName, branch, location, passwordSalt, passwordHash: this.hashPassword(password, passwordSalt), phone: payload.phone, country: payload.country }
+      payload: { schoolName, branch, location, syllabus, passwordSalt, passwordHash: this.hashPassword(password, passwordSalt), phone: payload.phone, country: payload.country }
     });
 
     return { ok: true };
@@ -1002,6 +1014,7 @@ export class StudentAuthService implements OnModuleInit {
       schoolName: pending.payload.schoolName,
       branch: pending.payload.branch,
       location: pending.payload.location,
+      syllabus: pending.payload.syllabus,
       phone: pending.payload.phone,
       passwordSalt: pending.payload.passwordSalt,
       passwordHash: pending.payload.passwordHash
@@ -1021,6 +1034,7 @@ export class StudentAuthService implements OnModuleInit {
         schoolName: school.schoolName,
         branch: school.branch,
         location: school.location,
+        syllabus: school.syllabus,
         phone: school.phone
       }
     };
@@ -1043,6 +1057,7 @@ export class StudentAuthService implements OnModuleInit {
             schoolName: row.school_name,
             branch: row.branch,
             location: row.location,
+            syllabus: row.syllabus || undefined,
             phone: row.phone || undefined,
             passwordSalt: row.password_salt,
             passwordHash: row.password_hash

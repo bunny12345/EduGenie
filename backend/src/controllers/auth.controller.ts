@@ -141,6 +141,7 @@ export class AuthController {
       schoolName: body?.schoolName,
       branch: body?.branch,
       location: body?.location,
+      syllabus: body?.syllabus,
       password: body?.password,
       phone,
       country: body?.country || 'IN',
