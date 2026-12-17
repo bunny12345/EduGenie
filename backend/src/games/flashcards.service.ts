@@ -113,12 +113,13 @@ export class FlashcardsService {
     chapterId?: string | null;
     lessonId?: string | null;
     source?: string;
+    managed?: boolean;
   }): Promise<any> {
     if (params.lessonId) {
       const decks = await readGenerationRows(this.db, 'flashcard_decks', [['lesson_id', params.lessonId]]);
       if (decks[0]) return decks[0];
     }
-    const key = buildDeckKey(params.subjectKey, params.className, params.chapterTitle);
+    const key = params.managed ? `managed:${params.lessonId}` : buildDeckKey(params.subjectKey, params.className, params.chapterTitle);
     const existing = await this.findDeckByKey(key);
     if (existing) return existing;
     const result = await this.db.client.from('flashcard_decks').insert({
@@ -314,6 +315,7 @@ export class FlashcardsService {
       chapterTitle,
       chapterNumber: Number(lesson.order_index || 1),
       lessonId: lesson.id,
+      managed: isManagedUnit(lesson),
       source: 'ai',
     });
 
@@ -374,15 +376,16 @@ export class FlashcardsService {
   // ─── subject + chapter picker data ───────────────────────────────────────────
   async getFlashcardOverview(studentId: string): Promise<any> {
     const subjectKeys = await this.orchard.resolveStudentSubjectKeys(studentId);
-    const className = await this.orchard.resolveStudentClassName(studentId);
+    const context = await this.orchard.resolveStudentContext(studentId);
+    const className = context.className;
     const now = Date.now();
     const subjects: any[] = [];
 
     for (const subjectKey of subjectKeys) {
       // Decks are per subject AND per class — a Class 8 student must never see
       // Class 9 chapters. Legacy decks with no class recorded stay visible.
-      const decks = (await this.selectRows('flashcard_decks', [['subject_key', subjectKey]]))
-        .filter((d) => this.deckMatchesClass(d, className));
+      const decks = await visibleManagedDecks(this.db, (await this.selectRows('flashcard_decks', [['subject_key', subjectKey]]))
+        .filter((d) => this.deckMatchesClass(d, className)), context);
       const meta = this.subjectMeta(subjectKey);
       if (!decks || !decks.length) {
         // Subject the student takes but no chapters uploaded yet → still list it
@@ -469,12 +472,17 @@ export class FlashcardsService {
     // Resolve the card pool: one chapter (deckId) or all chapters for the subject.
     let cards: any[] = [];
     if (params.deckId && params.scope !== 'all') {
+      const decks = await this.selectRows('flashcard_decks', [['id', params.deckId]]);
+      if (decks.some((deck) => deck.deck_key?.startsWith('managed:')) &&
+          !(await visibleManagedDecks(this.db, decks, await this.orchard.resolveStudentContext(studentId))).length) {
+        return { success: false, error: 'This unit is not available.' };
+      }
       cards = await this.selectRows('flashcards', [['deck_id', params.deckId]]);
     } else {
       // Restrict to decks published for this student's own class/grade.
-      const className = await this.orchard.resolveStudentClassName(studentId);
-      const decks = (await this.selectRows('flashcard_decks', [['subject_key', subjectKey]]))
-        .filter((d) => this.deckMatchesClass(d, className));
+      const context = await this.orchard.resolveStudentContext(studentId);
+      const decks = await visibleManagedDecks(this.db, (await this.selectRows('flashcard_decks', [['subject_key', subjectKey]]))
+        .filter((d) => this.deckMatchesClass(d, context.className)), context);
       const deckIds = new Set(decks.map((d) => String(d.id)));
       const all = await this.selectRows('flashcards', [['subject_key', subjectKey]]);
       cards = (all || []).filter((c) => deckIds.has(String(c.deck_id)));
@@ -538,6 +546,11 @@ export class FlashcardsService {
     const cardRows = await this.selectRows('flashcards', [['id', body.flashcardId]]);
     const card = cardRows && cardRows[0];
     if (!card) return { success: false, error: 'card not found' };
+    const decks = await this.selectRows('flashcard_decks', [['id', card.deck_id]]);
+    if (decks.some((deck) => deck.deck_key?.startsWith('managed:')) &&
+        !(await visibleManagedDecks(this.db, decks, await this.orchard.resolveStudentContext(studentId))).length) {
+      return { success: false, error: 'card not found' };
+    }
 
     const existingRows = await this.selectRows('flashcard_progress', [
       ['student_id', studentId],
@@ -711,6 +724,11 @@ export class FlashcardsService {
   ): Promise<any> {
     const deckId = String(body.deckId || '').trim();
     if (!deckId) return { success: false, error: 'deckId required' };
+    const decks = await this.selectRows('flashcard_decks', [['id', deckId]]);
+    if (decks.some((deck) => deck.deck_key?.startsWith('managed:')) &&
+        !(await visibleManagedDecks(this.db, decks, await this.orchard.resolveStudentContext(studentId))).length) {
+      return { success: false, error: 'deck not found' };
+    }
 
     const existingRows = await this.selectRows('flashcard_chapter_completions', [
       ['student_id', studentId],
@@ -742,3 +760,4 @@ export class FlashcardsService {
     return { success: true, awarded: CHAPTER_COMPLETION_COINS, alreadyEarned: false, coins };
   }
 }
+import { isManagedUnit, visibleManagedDecks } from '../curriculum/curriculum-scope';

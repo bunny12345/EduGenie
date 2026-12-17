@@ -87,18 +87,12 @@ final reportCardsProvider = FutureProvider.autoDispose<ReportCardsData>((ref) {
 });
 
 /// The student's subject list — mirrors `subjects` in `StudentDashboard.jsx`:
-/// derived strictly from the class's registered teachers (excluding
-/// "general"), not from leftover progress/homework rows. A class with no
-/// teacher for a subject has no subject, full stop.
+/// published syllabus/school curriculum subjects plus the class's registered
+/// teachers (excluding "general"), never leftover progress/homework rows.
 final studentSubjectsProvider = Provider.autoDispose<List<String>>((ref) {
   final dashboard = ref.watch(dashboardProvider).value;
   if (dashboard == null) return const [];
-  final seen = <String>{};
-  for (final t in dashboard.classTeachers) {
-    final subject = t.subject.trim();
-    if (subject.isNotEmpty && subject.toLowerCase() != 'general') seen.add(subject);
-  }
-  return sortSubjects(seen);
+  return sortSubjects(dashboard.subjects);
 });
 
 final orchardProvider = FutureProvider.autoDispose<OrchardData>((ref) {

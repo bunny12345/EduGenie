@@ -11,6 +11,7 @@ import {
 } from '../api';
 import { phoneFieldValue, registrationPhoneNumber, PHONE_COUNTRIES } from './RegistrationContactField';
 import SchoolSyllabusField from './SchoolSyllabusField';
+import OwnerCurriculum from './OwnerCurriculum';
 
 function isAuthError(error) {
   return error?.status === 401 || error?.status === 403;
@@ -28,6 +29,7 @@ export default function OwnerSchoolManagement({ token, onSessionExpired }) {
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
   const [editing, setEditing] = useState(null);
+  const [curriculumSchool, setCurriculumSchool] = useState(null);
   const [deleting, setDeleting] = useState(null);
   const [confirmation, setConfirmation] = useState('');
   const [query, setQuery] = useState('');
@@ -357,6 +359,8 @@ export default function OwnerSchoolManagement({ token, onSessionExpired }) {
                 {usage && !usageError ? <small>{(usage.get(school.id)?.inputTokens ?? 0).toLocaleString()} input · {(usage.get(school.id)?.outputTokens ?? 0).toLocaleString()} output</small> : null}
               </div>
               <div className="eg-owner-school-actions">
+                <button type="button" className="eg-owner-school-edit" aria-expanded={curriculumSchool === school.id}
+                  onClick={() => setCurriculumSchool((id) => id === school.id ? null : school.id)}>Subjects &amp; curriculum</button>
                 <button type="button" className="eg-owner-school-edit" disabled={!!busy} onClick={() => beginEdit(school)}>Edit</button>
                 <button type="button" className="eg-owner-school-delete" disabled={!!busy} onClick={() => {
                   if (deleting?.id === school.id) {
@@ -372,6 +376,7 @@ export default function OwnerSchoolManagement({ token, onSessionExpired }) {
                   setNote('');
                 }}>Delete permanently</button>
               </div>
+              {curriculumSchool === school.id && <OwnerCurriculum school={school} token={token} onSessionExpired={onSessionExpired} />}
 
               {editing?.id === school.id ? (
                 <form className="eg-owner-school-inline" aria-label={`Edit ${school.schoolName || 'school'}`} onSubmit={saveEdit}>

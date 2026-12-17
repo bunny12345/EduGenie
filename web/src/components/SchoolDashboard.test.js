@@ -82,7 +82,7 @@ describe('SchoolDashboard', () => {
       await waitFor(() => expect(api.schoolDashboard).toHaveBeenCalled());
 
       const nav = sidebar();
-      ['Overview', 'Teacher Registration', 'Teachers & Invites', 'Curriculum Upload', 'Students']
+      ['Overview', 'Teacher Registration', 'Teachers & Invites', 'Curriculum', 'Students']
         .forEach((label) => expect(nav.getByText(label)).toBeInTheDocument());
     });
 
@@ -141,10 +141,10 @@ describe('SchoolDashboard', () => {
       await waitFor(() => expect(screen.getByText('Quick Actions')).toBeInTheDocument());
 
       const quick = within(document.querySelector('.sd-quick-actions'));
-      fireEvent.click(quick.getByText('Curriculum Upload'));
+      fireEvent.click(quick.getByText('Curriculum'));
 
       await waitFor(() => {
-        expect(screen.getByRole('heading', { level: 1, name: 'Curriculum Upload' })).toBeInTheDocument();
+        expect(screen.getByRole('heading', { level: 1, name: 'Curriculum' })).toBeInTheDocument();
       });
     });
 
@@ -160,11 +160,11 @@ describe('SchoolDashboard', () => {
     });
   });
 
-  describe('Curriculum Upload — subject buttons', () => {
+  describe('Curriculum — read-only subject browser', () => {
     async function openCurriculum() {
       renderPortal();
       await waitFor(() => expect(api.listCurriculumSubjects).toHaveBeenCalled());
-      goTo('Curriculum Upload');
+      goTo('Curriculum');
       await waitFor(() => expect(document.querySelector('.eg-cc-subject-buttons')).toBeTruthy());
     }
 
@@ -176,21 +176,12 @@ describe('SchoolDashboard', () => {
       expect(buttons.map((b) => b.querySelector('.eg-cc-subject-name').textContent)).toEqual(['English']);
     });
 
-    test('pre-selects the first subject and confirms its teacher', async () => {
+    test('pre-selects the first subject and describes its teacher status', async () => {
       await openCurriculum();
 
-      expect(document.querySelector('.eg-cc-subject-btn').classList.contains('is-active')).toBe(true);
-      expect(screen.getByText(/teaches English for Class 8/)).toBeInTheDocument();
-      expect(screen.getByText('Priya Sharma')).toBeInTheDocument();
-    });
-
-    test('numbers the next upload after the lessons already filed', async () => {
-      await openCurriculum();
-
-      await waitFor(() => expect(document.querySelector('.eg-cc-nextnum').textContent).toContain('2'));
-      const hint = document.querySelector('.eg-cc-nextnum');
-      expect(hint.textContent).toContain('Saves as unit');
-      expect(hint.textContent).toContain('English');
+      const button = document.querySelector('.eg-cc-subject-btn');
+      expect(button.classList.contains('is-active')).toBe(true);
+      expect(button.getAttribute('title')).toMatch(/English .*Class 8/);
     });
 
     test('lists the uploaded lessons of the selected subject, numbered', async () => {
@@ -222,14 +213,11 @@ describe('SchoolDashboard', () => {
       expect(document.querySelector('datalist')).toBeNull();
     });
 
-    test('Add Unit stays disabled until a title and a PDF are supplied', async () => {
+    test('uploads are managed in the owner portal, not by the school', async () => {
       await openCurriculum();
-
-      const addBtn = screen.getByRole('button', { name: /Add Unit/i });
-      expect(addBtn).toBeDisabled();
-
-      fireEvent.change(document.querySelector('#cc-title'), { target: { value: 'Verbs' } });
-      expect(addBtn).toBeDisabled(); // still no PDF
+      expect(screen.getAllByText(/Uploads are managed in the owner portal/).length).toBeGreaterThan(0);
+      expect(document.querySelector('input[type="file"]')).toBeNull();
+      expect(screen.queryByRole('button', { name: /Add Unit|Upload|Delete|Remove/i })).not.toBeInTheDocument();
     });
 
     test('tells the admin when a class has no subjects yet', async () => {
@@ -240,7 +228,7 @@ describe('SchoolDashboard', () => {
 
       renderPortal();
       await waitFor(() => expect(api.listCurriculumSubjects).toHaveBeenCalled());
-      goTo('Curriculum Upload');
+      goTo('Curriculum');
 
       await waitFor(() => {
         expect(screen.getByText(/No subjects registered for Class 8/)).toBeInTheDocument();

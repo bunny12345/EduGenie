@@ -16,6 +16,7 @@ import { LibraryController } from './controllers/library.controller';
 import { SettingsController } from './controllers/settings.controller';
 import { TeacherController } from './controllers/teacher.controller';
 import { CurriculumController } from './controllers/curriculum.controller';
+import { OwnerCurriculumController } from './controllers/owner-curriculum.controller';
 import { AuthController } from './controllers/auth.controller';
 import { SchoolController } from './controllers/school.controller';
 import { OrchardController } from './orchard/orchard.controller';
@@ -69,6 +70,7 @@ import { SchoolManagementService } from './auth/school-management.service';
     SettingsController,
     TeacherController,
     CurriculumController,
+    OwnerCurriculumController,
     AuthController,
     SchoolController,
     OrchardController,

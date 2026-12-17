@@ -1,0 +1,101 @@
+import { BadRequestException, Body, Controller, Get, Param, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { Request, Response } from 'express';
+import { OwnerGuard } from '../auth/owner.guard';
+import { CurriculumService } from '../curriculum/curriculum.service';
+import { receivePdf, streamPdfOperation } from '../curriculum/pdf-transfer';
+
+type Selection = { schoolId?: string; syllabus?: string; subject?: string; className?: string; title?: string; fileName?: string };
+
+@Controller('auth/owner/curriculum')
+@UseGuards(OwnerGuard)
+export class OwnerCurriculumController {
+  constructor(private readonly curriculum: CurriculumService) {}
+
+  private target(selection: Selection) {
+    try { return this.curriculum.ownerTarget(String(selection.schoolId || ''), String(selection.syllabus || '')); }
+    catch (error) { throw new BadRequestException((error as Error).message); }
+  }
+
+  @Get()
+  async list(@Query() selection: Selection) {
+    return { success: true, units: await this.curriculum.listOwnerCurriculum(this.target(selection)) };
+  }
+
+  @Get('lessons/:lessonId/documents/:documentId/download')
+  async download(@Param('lessonId') lessonId: string, @Param('documentId') documentId: string, @Res() res: Response) {
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.download(await this.curriculum.ownerDocumentPath(lessonId, documentId));
+  }
+
+  @Post('unit-text')
+  async text(@Body() body: Selection & { text?: string }) {
+    const target = this.target(body);
+    try {
+      const unit = await this.curriculum.withPdfProcessing(() => this.curriculum.createOwnerUnit(target, {
+        subject: String(body.subject || ''), className: String(body.className || ''), title: String(body.title || ''),
+        text: typeof body.text === 'string' ? body.text : '', fileName: 'unit.txt',
+      }));
+      return { success: true, unit };
+    } catch (error) { throw new BadRequestException((error as Error).message); }
+  }
+
+  @Post('unit-pdf')
+  upload(@Req() req: Request, @Res() res: Response, @Query() selection: Selection) {
+    const target = this.target(selection);
+    return this.curriculum.withPdfProcessing(() => receivePdf(req, (filePath) => streamPdfOperation(res, async () => ({
+      success: true,
+      unit: await this.curriculum.createOwnerUnit(target, {
+        subject: String(selection.subject || ''), className: String(selection.className || ''),
+        title: String(selection.title || ''), fileName: String(selection.fileName || 'unit.pdf'), filePath,
+      }),
+    }))));
+  }
+
+  @Post('preview')
+  preview(@Req() req: Request & { owner: { id: string } }, @Res() res: Response, @Query() selection: Selection) {
+    const target = this.target(selection);
+    return this.curriculum.withPdfProcessing(() => receivePdf(req, (filePath) => streamPdfOperation(res, async () => ({
+      success: true,
+      ...await this.curriculum.previewMultiLessonPdf({
+        schoolId: '', teacherId: '', owner: { id: req.owner.id, target },
+        subject: String(selection.subject || '').trim(), className: String(selection.className || ''),
+        fileName: String(selection.fileName || 'textbook.pdf'), filePath,
+      }),
+    }))));
+  }
+
+  @Post('publish')
+  publish(@Req() req: Request & { owner: { id: string } }, @Res() res: Response,
+    @Body() body: { previewId?: string; confirmed?: boolean }) {
+    return this.curriculum.withPdfProcessing(() => streamPdfOperation(res, async () => ({
+      success: true,
+      ...await this.curriculum.publishMultiLessonPdf({
+        schoolId: '', ownerId: req.owner.id, previewId: String(body?.previewId || ''), confirmed: body?.confirmed === true,
+      }),
+    })));
+  }
+
+  @Post('visibility')
+  async visibility(@Body() body: { schoolId: string; lessonId: string; hidden: boolean }) {
+    if (typeof body.hidden !== 'boolean') throw new BadRequestException('Select hide or restore.');
+    try { await this.curriculum.setOwnerUnitHidden(body.schoolId, body.lessonId, body.hidden); }
+    catch (error) { throw new BadRequestException((error as Error).message); }
+    return { success: true };
+  }
+
+  @Post('delete-unit')
+  async remove(@Body() body: Selection & { lessonId: string }) {
+    const target = this.target(body);
+    try { await this.curriculum.withPdfProcessing(() => this.curriculum.deleteOwnerUnit(target, body.lessonId)); }
+    catch (error) { throw new BadRequestException((error as Error).message); }
+    return { success: true };
+  }
+
+  @Post('delete-school-document')
+  async removeSchoolDocument(@Body() body: { schoolId: string; lessonId: string; documentId: string }) {
+    try {
+      await this.curriculum.withPdfProcessing(() => this.curriculum.deleteLessonDocumentAsSchoolAdmin(body));
+    } catch (error) { throw new BadRequestException((error as Error).message); }
+    return { success: true };
+  }
+}

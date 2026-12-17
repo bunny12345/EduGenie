@@ -13,6 +13,7 @@ import { normalizeGrades } from '../auth/student-auth.service';
 import { decodeMultiLessonPdf, readMultiLessonPdf, validatePdfUnits, splitPdfUnits, PdfSourcePage, PdfUnit } from './multi-lesson-pdf';
 import { describePdfVisuals } from './pdf-visuals';
 import { PDF_MAX_BYTES } from './pdf-transfer';
+import { assertManagedUnitAccess, curriculumKey, curriculumRows, isManagedUnit, managedSchoolUnits, syllabusKey, ManagedUnit } from './curriculum-scope';
 
 type VisibilityInput = {
   teacherId: string;
@@ -45,13 +46,15 @@ type UploadInput = {
   filePath?: string;
   mimeType?: string;
   schoolId?: string;
+  managed?: boolean;
 };
 
 type AdminUploadInput = Omit<UploadInput, 'teacherId'> & {
   schoolId: string;
 };
 
-type PdfImportInput = { schoolId: string; teacherId: string; subject: string; className: string; fileName: string; data?: string; filePath?: string };
+type OwnerTarget = { column: 'curriculum_syllabus' | 'curriculum_school_id'; value: string };
+type PdfImportInput = { schoolId: string; teacherId: string; subject: string; className: string; fileName: string; data?: string; filePath?: string; owner?: { id: string; target: OwnerTarget } };
 type PdfImportResult = { lessons: Array<{ id: string; title: string; order_index: number }>; lessonCount: number };
 type PdfImportPreview = {
   input: Omit<PdfImportInput, 'data' | 'filePath'>;
@@ -106,7 +109,7 @@ export class CurriculumService {
 
   private savePdfUpload(payload: UploadInput, buffer?: Buffer) {
     const fileName = this.safeFileName(payload.fileName, 'lesson-pdf');
-    const uploadDir = path.join(process.cwd(), 'local-data', 'uploads', 'curriculum');
+    const uploadDir = path.join(process.cwd(), 'local-data', ...(payload.managed ? ['owner-curriculum'] : ['uploads', 'curriculum']));
     if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
     const fullPath = path.join(uploadDir, fileName);
     if (buffer) {
@@ -122,7 +125,7 @@ export class CurriculumService {
         : decodeMultiLessonPdf(dataRaw);
       fs.writeFileSync(fullPath, buffer);
     }
-    return { fileName, fullPath, relativeUrl: `/uploads/curriculum/${fileName}` };
+    return { fileName, fullPath, relativeUrl: `${payload.managed ? '/owner-curriculum/' : '/uploads/curriculum/'}${fileName}` };
   }
 
   private normalizeExtractedText(text: string) {
@@ -340,11 +343,143 @@ export class CurriculumService {
     return JSON.stringify([schoolId, subject.trim().toLowerCase(), className.trim().toLowerCase()]);
   }
 
+  ownerTarget(schoolId: string, syllabus: string): OwnerTarget {
+    if (Boolean(schoolId) === Boolean(syllabus?.trim())) throw new Error('Choose a syllabus or a school.');
+    if (schoolId && !/^[0-9a-f-]{36}$/i.test(schoolId)) throw new Error('Invalid school ID.');
+    if (syllabus?.length > 160) throw new Error('Invalid syllabus.');
+    return schoolId ? { column: 'curriculum_school_id', value: schoolId } : { column: 'curriculum_syllabus', value: syllabusKey(syllabus) };
+  }
+
+  private async validateOwnerTarget(target: OwnerTarget) {
+    if (target.column === 'curriculum_school_id' &&
+      !curriculumRows(await this.db.client.from('schools').select('id').eq('id', target.value).limit(1)).length) {
+      throw new Error('School not found.');
+    }
+  }
+
+  ownerSubjectAndClass(subject: string, className: string) {
+    if (!subject.trim() || subject.length > 120 || !/^Class (?:[1-9]|1[0-2])$/.test(className)) throw new Error('Choose a class and enter a subject.');
+  }
+
+  private async ownerUnits(target: OwnerTarget, subject?: string, className?: string) {
+    let query = this.db.client.from('lessons').select('*').eq(target.column, target.value);
+    if (className) query = query.eq('class_name', className);
+    return curriculumRows<ManagedUnit>(await query.order('order_index').order('id'))
+      .filter((unit) => !subject || curriculumKey(unit.subject) === curriculumKey(subject));
+  }
+
+  async listOwnerCurriculum(target: OwnerTarget) {
+    await this.validateOwnerTarget(target);
+    const units = target.column === 'curriculum_school_id'
+      ? [...(await managedSchoolUnits(this.db, target.value, true)),
+        ...(await this.listLessons({ schoolId: target.value })).lessons.filter((unit) => !isManagedUnit(unit))]
+      : (await this.ownerUnits(target)).filter((unit) => unit.is_active);
+    const documents = units.length ? curriculumRows<{ id: string; lesson_id: string; file_name: string }>(
+      await this.db.client.from('lesson_documents').select('id,lesson_id,file_name,extraction_status').in('lesson_id', units.map((unit) => unit.id))) : [];
+    return units.map((unit) => ({
+      ...unit,
+      source: unit.curriculum_syllabus ? 'shared' : unit.curriculum_school_id ? 'school' : 'legacy',
+      documents: documents.filter((document) => document.lesson_id === unit.id),
+    }));
+  }
+
+  async setOwnerUnitHidden(schoolId: string, lessonId: string, hidden: boolean) {
+    const matches = await managedSchoolUnits(this.db, schoolId, true);
+    if (!matches.some((unit) => unit.id === lessonId && unit.curriculum_syllabus)) throw new Error('This unit is not inherited by this school.');
+    const query = this.db.client.from('school_curriculum_hidden_units');
+    const result = hidden
+      ? await query.upsert({ school_id: schoolId, lesson_id: lessonId }, { ignoreDuplicates: true })
+      : await query.delete().eq('school_id', schoolId).eq('lesson_id', lessonId);
+    if (result.error) throw new Error('Unable to update school visibility.');
+  }
+
+  async createOwnerUnit(target: OwnerTarget, input: { subject: string; className: string; title: string; fileName: string; filePath?: string; text?: string }) {
+    await this.validateOwnerTarget(target);
+    this.ownerSubjectAndClass(input.subject, input.className);
+    if (!input.title.trim() || input.title.length > 160) throw new Error('Enter a unit title up to 160 characters.');
+    if (!input.filePath && (!input.text?.trim() || Buffer.byteLength(input.text, 'utf8') > 1024 * 1024)) throw new Error('Enter readable plain text no larger than 1 MB.');
+    const units = await this.ownerUnits(target, input.subject, input.className);
+    if (units.some((unit) => curriculumKey(unit.title) === curriculumKey(input.title))) throw new Error('A unit with that title already exists.');
+    const id = randomUUID();
+    const inserted = await this.db.client.from('lessons').insert({
+      id, [target.column]: target.value, subject: input.subject.trim(), class_name: input.className,
+      title: input.title.trim(), order_index: Math.max(0, ...units.map((unit) => Number(unit.order_index) || 0)) + 1, is_active: false,
+    });
+    if (inserted.error) throw new Error('Unable to create the unit.');
+    try {
+      const upload = await this.uploadLessonDocument({
+        teacherId: '', managed: true, lessonId: id, fileName: input.fileName, filePath: input.filePath,
+        mimeType: input.filePath ? 'application/pdf' : 'text/plain',
+        data: input.filePath ? undefined : Buffer.from(input.text!, 'utf8').toString('base64'),
+      });
+      if (upload.error) throw new Error(upload.error);
+      const published = await this.db.client.from('lessons').update({ is_active: true }).eq('id', id);
+      if (published.error) throw new Error('Unable to publish the unit.');
+      this.generateUnitGames(id);
+      return { id };
+    } catch (error) {
+      await this.deleteManagedUnit(id);
+      throw error;
+    }
+  }
+
+  private generateUnitGames(lessonId: string) {
+    this.flashcards.generateForLesson(lessonId).catch((error) => console.warn('Unit flashcard generation failed', error));
+    this.quizRush.generateForLesson(lessonId).catch((error) => console.warn('Unit quiz generation failed', error));
+  }
+
+  // Inherited units are read live from the syllabus library, so Sam and the
+  // curriculum need no copying. Games are retried here (skipping units already
+  // generated) so a newly registered or re-assigned school never waits on a
+  // missed upload-time generation.
+  async provisionSchoolCurriculum(schoolId: string) {
+    let units: ManagedUnit[] = [];
+    try { units = await managedSchoolUnits(this.db, String(schoolId || '').trim()); }
+    catch (error) { console.warn('School curriculum provisioning could not read units', error); return { units: 0 }; }
+    for (const unit of units) {
+      await Promise.allSettled([
+        this.flashcards.generateForLesson(unit.id),
+        this.quizRush.generateForLesson(unit.id),
+      ]);
+    }
+    return { units: units.length };
+  }
+
+  async deleteOwnerUnit(target: OwnerTarget, lessonId: string) {
+    const unit = await this.findLessonById(lessonId);
+    if (!unit || unit[target.column] !== target.value) throw new Error('Unit not found in this library.');
+    return this.deleteManagedUnit(lessonId);
+  }
+
+  private async deleteManagedUnit(lessonId: string) {
+    const documents = curriculumRows<{ file_url: string }>(
+      await this.db.client.from('lesson_documents').select('file_url').eq('lesson_id', lessonId));
+    const deleted = await this.db.client.from('lessons').delete().eq('id', lessonId);
+    if (deleted.error) throw new Error('Unable to remove the unit.');
+    this.materials.invalidate(lessonId);
+    for (const document of documents) this.removeStoredFile(document.file_url);
+    await this.purgeLessonDerivedData(lessonId);
+    await this.db.client.from('quiz_decks').delete().eq('lesson_id', lessonId).eq('deck_key', `managed:${lessonId}`);
+  }
+
+  async ownerDocumentPath(lessonId: string, documentId: string) {
+    if (!isManagedUnit(await this.findLessonById(lessonId))) throw new Error('Document not found.');
+    const doc = curriculumRows<{ file_url: string }>(await this.db.client.from('lesson_documents').select('file_url')
+      .eq('lesson_id', lessonId).eq('id', documentId).limit(1))[0];
+    if (!doc?.file_url.startsWith('/owner-curriculum/')) throw new Error('Document not found.');
+    return path.join(process.cwd(), 'local-data', 'owner-curriculum', path.basename(doc.file_url));
+  }
+
   private lessonFingerprint(lessons: Array<{ id: string; title: string; order_index: number }>) {
     return JSON.stringify(lessons.map((lesson) => [lesson.id, lesson.title, lesson.order_index]));
   }
 
   async assertPdfImportScope(input: Omit<PdfImportInput, 'data' | 'filePath'>) {
+    if (input.owner) {
+      await this.validateOwnerTarget(input.owner.target);
+      this.ownerSubjectAndClass(input.subject, input.className);
+      return;
+    }
     if (!input.schoolId || !input.teacherId || !input.subject || !input.className) throw new Error('School, class, subject and assigned teacher are required.');
     const teacher = await this.assertTeacherInSchool(input.teacherId, input.schoolId);
     if (String(teacher.subject || '').trim().toLowerCase() !== input.subject.toLowerCase() ||
@@ -364,9 +499,10 @@ export class CurriculumService {
         schoolId: String(raw.schoolId || '').trim(), teacherId: String(raw.teacherId || '').trim(),
         subject: String(raw.subject || '').trim(), className: String(raw.className || '').trim(),
         fileName: path.basename(String(raw.fileName || 'curriculum.pdf')),
+        owner: raw.owner,
       };
       await this.assertPdfImportScope(input);
-      const existing = await this.lessonsForSubjectClass(input.schoolId, input.subject, input.className);
+      const existing = await this.importUnits(input);
       const buffer = raw.filePath ? await fs.promises.readFile(raw.filePath) : decodeMultiLessonPdf(raw.data);
       if (buffer.length > PDF_MAX_BYTES) throw new Error('Choose a PDF no larger than 100 MB.');
       const pages = await readMultiLessonPdf(buffer);
@@ -379,7 +515,9 @@ export class CurriculumService {
         names.add(name);
       }
       const previewId = randomUUID();
-      const firstNumber = existing.length + 1;
+      const firstNumber = input.owner
+        ? Math.max(0, ...existing.map((lesson) => Number(lesson.order_index) || 0)) + 1
+        : existing.length + 1;
       const expiresAt = Date.now() + 15 * 60_000;
       const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'academix-preview-'));
       const sourcePath = path.join(directory, 'source.pdf');
@@ -415,13 +553,20 @@ export class CurriculumService {
     this.pdfImportPreviews.delete(id);
   }
 
-  async publishMultiLessonPdf(input: { schoolId: string; previewId: string; confirmed: boolean }) {
+  private importUnits(input: Omit<PdfImportInput, 'data' | 'filePath'>) {
+    return input.owner ? this.ownerUnits(input.owner.target, input.subject, input.className)
+      : this.lessonsForSubjectClass(input.schoolId, input.subject, input.className);
+  }
+
+  async publishMultiLessonPdf(input: { schoolId: string; previewId: string; confirmed: boolean; ownerId?: string }) {
     const preview = this.pdfImportPreviews.get(String(input.previewId || ''));
-    if (!preview || preview.input.schoolId !== String(input.schoolId || '').trim()) throw new Error('This PDF preview is not available for your school. Analyse the PDF again.');
+    if (!preview || preview.input.owner?.id !== input.ownerId || preview.input.schoolId !== String(input.schoolId || '').trim()) throw new Error('This PDF preview is not available. Analyse the PDF again.');
     if (preview.result) return preview.result;
     if (preview.expiresAt < Date.now()) throw new Error('This PDF preview expired. Analyse the PDF again before publishing.');
     if (input.confirmed !== true) throw new Error('Review the lesson names and page boundaries before publishing.');
-    const scope = this.pdfImportScope(preview.input.schoolId, preview.input.subject, preview.input.className);
+    const owner = preview.input.owner;
+    const teacherId = owner ? null : preview.input.teacherId;
+    const scope = this.pdfImportScope(owner ? `${owner.target.column}:${owner.target.value}` : preview.input.schoolId, preview.input.subject, preview.input.className);
     if (preview.publishing || this.pdfImportScopes.has(scope)) throw new Error('This subject already has a PDF import in progress.');
     preview.publishing = true;
     this.pdfImportScopes.add(scope);
@@ -430,10 +575,11 @@ export class CurriculumService {
     let wroteRows = false;
     try {
       await this.assertPdfImportScope(preview.input);
-      const existing = await this.lessonsForSubjectClass(preview.input.schoolId, preview.input.subject, preview.input.className);
+      const existing = await this.importUnits(preview.input);
       if (this.lessonFingerprint(existing) !== preview.fingerprint) throw new Error('The curriculum changed after this preview. Analyse the PDF again to get the correct continuation numbers.');
       const lessonRows = preview.units.map((unit, i) => ({
-        id: randomUUID(), teacher_id: preview.input.teacherId, subject: preview.input.subject, class_name: preview.input.className,
+        id: randomUUID(), teacher_id: teacherId, subject: preview.input.subject, class_name: preview.input.className,
+        ...(owner ? { [owner.target.column]: owner.target.value } : {}),
         title: unit.title, description: `Imported from ${preview.input.fileName}, source PDF pages ${unit.page}-${unit.endPage}.`,
         order_index: preview.firstNumber + i, is_active: false,
       }));
@@ -444,9 +590,9 @@ export class CurriculumService {
         const lessonId = lessonRows[i].id;
         lessonIds.push(lessonId);
         const docId = randomUUID();
-        const saved = this.savePdfUpload({ teacherId: preview.input.teacherId, lessonId, fileName: `${unit.title}.pdf` }, data);
+        const saved = this.savePdfUpload({ teacherId: preview.input.teacherId, lessonId, fileName: `${unit.title}.pdf`, managed: Boolean(owner) }, data);
         savedPaths.push(saved.fullPath);
-        documentRows.push({ id: docId, lesson_id: lessonId, teacher_id: preview.input.teacherId, file_name: saved.fileName, file_url: saved.relativeUrl, file_size_bytes: data.length, mime_type: 'application/pdf', extraction_status: 'completed' });
+        documentRows.push({ id: docId, lesson_id: lessonId, teacher_id: teacherId, file_name: saved.fileName, file_url: saved.relativeUrl, file_size_bytes: data.length, mime_type: 'application/pdf', extraction_status: 'completed' });
         const localPages = preview.pages.slice(unit.page - 1, unit.endPage)
           .map((page) => ({ ...page, pageNumber: page.pageNumber - unit.page + 1 }));
         const teachingPages = await describePdfVisuals(data, localPages, this.llm);
@@ -455,11 +601,11 @@ export class CurriculumService {
         if (!chunks.length) throw new Error(`"${unit.title}" has no readable teaching content.`);
         const embedded = await this.embedPdfChunks(chunks);
         embedded.forEach(({ text, pageNumber, embedding }, chunkIndex) => {
-          chunkRows.push({ document_id: docId, lesson_id: lessonId, teacher_id: preview.input.teacherId, chunk_text: text, chunk_index: chunkIndex, page_number: pageNumber, embedding });
+          chunkRows.push({ document_id: docId, lesson_id: lessonId, teacher_id: teacherId, chunk_text: text, chunk_index: chunkIndex, page_number: pageNumber, embedding });
         });
         i++;
       }
-      const current = await this.lessonsForSubjectClass(preview.input.schoolId, preview.input.subject, preview.input.className);
+      const current = await this.importUnits(preview.input);
       await this.assertPdfImportScope(preview.input);
       if (this.lessonFingerprint(current) !== preview.fingerprint) throw new Error('The curriculum changed while this PDF was being processed. Analyse it again before publishing.');
       wroteRows = true;
@@ -467,10 +613,11 @@ export class CurriculumService {
         ['lessons', lessonRows], ['lesson_documents', documentRows], ['lesson_chunks', chunkRows],
         ['lesson_class_visibility', lessonIds.map((lessonId) => ({ lesson_id: lessonId, teacher_id: preview.input.teacherId, class_name: preview.input.className, is_visible: false }))],
       ] as const) {
+        if (owner && table === 'lesson_class_visibility') continue;
         const result = await this.db.client.from(table).insert(rows);
         if (result.error) throw new Error(`Could not save ${table}: ${result.error.message}`);
       }
-      if (documentRows.length) {
+      if (!owner && documentRows.length) {
         const assetResult = await this.db.client.from('school_asset_registry').insert(
           documentRows.map((row) => ({
             school_id: preview.input.schoolId,
@@ -481,7 +628,7 @@ export class CurriculumService {
         );
         if ((assetResult as any)?.error) throw new Error(`Could not register imported PDFs for permanent deletion: ${(assetResult as any).error.message}`);
       }
-      const allLessons = await this.lessonsForSubjectClass(preview.input.schoolId, preview.input.subject, preview.input.className);
+      const allLessons = await this.importUnits(preview.input);
       const importedIds = new Set(lessonIds);
       const originalLessons = allLessons.filter((lesson) => !importedIds.has(String(lesson.id)));
       const numbers = new Set(lessonRows.map((lesson) => lesson.order_index));
@@ -491,8 +638,10 @@ export class CurriculumService {
       }
       const active = await this.db.client.from('lessons').update({ is_active: true }).in('id', lessonIds);
       if (active.error) throw new Error(`Could not activate imported lessons: ${active.error.message}`);
-      const visible = await this.db.client.from('lesson_class_visibility').update({ is_visible: true }).in('lesson_id', lessonIds);
-      if (visible.error) throw new Error(`Could not publish imported lessons: ${visible.error.message}`);
+      if (!owner) {
+        const visible = await this.db.client.from('lesson_class_visibility').update({ is_visible: true }).in('lesson_id', lessonIds);
+        if (visible.error) throw new Error(`Could not publish imported lessons: ${visible.error.message}`);
+      }
       const result: PdfImportResult = { lessonCount: lessonRows.length, lessons: lessonRows.map((lesson) => ({ id: lesson.id, title: lesson.title, order_index: lesson.order_index })) };
       await fs.promises.rm(path.dirname(preview.sourcePath), { recursive: true, force: true });
       preview.result = result;
@@ -639,7 +788,7 @@ export class CurriculumService {
 
   private removeStoredFile(fileUrl: any) {
     const rel = String(fileUrl || '').trim();
-    if (!rel.startsWith('/uploads/')) return;
+    if (!rel.startsWith('/uploads/') && !rel.startsWith('/owner-curriculum/')) return;
     try {
       const full = path.join(process.cwd(), 'local-data', rel.replace(/^\//, ''));
       if (fs.existsSync(full)) fs.unlinkSync(full);
@@ -667,8 +816,10 @@ export class CurriculumService {
 
     this.materials.invalidate(lessonId);
     try {
-      await this.db.client.from('lesson_chunks').delete().eq('document_id', documentId);
-      await this.db.client.from('lesson_documents').delete().eq('id', documentId);
+      const chunks = await this.db.client.from('lesson_chunks').delete().eq('document_id', documentId);
+      if (chunks.error) throw new Error('Unable to remove the indexed document content.');
+      const deleted = await this.db.client.from('lesson_documents').delete().eq('id', documentId).eq('lesson_id', lessonId);
+      if (deleted.error) throw new Error('Unable to remove the document.');
     } finally {
       this.materials.invalidate(lessonId);
     }
@@ -686,26 +837,38 @@ export class CurriculumService {
     return { lessonId, documentId, deleted: true };
   }
 
-  async listLessons(params: { teacherId?: string; schoolId?: string; className?: string; subject?: string; lessonId?: string }) {
+  async listLessons(params: { teacherId?: string; schoolId?: string; className?: string; subject?: string; lessonId?: string; student?: boolean }) {
     const teacherId = String(params.teacherId || '').trim();
     const schoolId = String(params.schoolId || '').trim();
     const className = String(params.className || '').trim();
     let query = this.db.client.from('lessons').select('*');
+    let noLegacyTeachers = false;
+    let teacher: any;
     if (teacherId) {
       query = query.eq('teacher_id', teacherId);
+      teacher = await this.findTeacherById(teacherId);
     } else if (schoolId) {
       const teachersRes = await this.db.client.from('teachers').select('id').eq('school_id', schoolId);
       const teacherIds = (Array.isArray((teachersRes as any)?.data) ? (teachersRes as any).data : [])
         .map((row: any) => String(row?.id || '').trim())
         .filter(Boolean);
-      if (!teacherIds.length) return { lessons: [] };
-      query = query.in('teacher_id', teacherIds);
+      noLegacyTeachers = !teacherIds.length;
+      if (!noLegacyTeachers) query = query.in('teacher_id', teacherIds);
+    } else if (params.student) {
+      return { lessons: [] };
     }
     if (params.lessonId) query = query.eq('id', String(params.lessonId).trim());
     if (params.subject) query = query.ilike('subject', String(params.subject).trim());
 
-    const res = await query.order('order_index', { ascending: true }).order('created_at', { ascending: true });
-    const lessons = Array.isArray((res as any)?.data) ? (res as any).data : [];
+    const res = noLegacyTeachers ? { data: [] } : await query.order('order_index', { ascending: true }).order('created_at', { ascending: true });
+    const legacy = (Array.isArray(res.data) ? res.data : []).filter((unit) => !isManagedUnit(unit));
+    const inherited = (await managedSchoolUnits(this.db, schoolId || String(teacher?.school_id || '')))
+      .filter((unit) => (!className || curriculumKey(unit.class_name) === curriculumKey(className))
+        && (!params.subject || curriculumKey(unit.subject) === curriculumKey(params.subject))
+        && (!params.lessonId || unit.id === params.lessonId)
+        && (!teacherId || (curriculumKey(unit.subject) === curriculumKey(String(teacher?.subject || ''))
+          && normalizeGrades(teacher?.grades).some((grade) => curriculumKey(grade) === curriculumKey(unit.class_name)))));
+    const lessons = [...legacy, ...inherited];
     if (!lessons.length) return { lessons: [] };
 
     const lessonIds = lessons.map((l: any) => String(l.id || '')).filter(Boolean);
@@ -735,9 +898,9 @@ export class CurriculumService {
 
     const lessonList = lessons.map((lesson: any) => {
       const visibility = visByLesson.get(String(lesson.id || '')) || [];
-      const visibleClassNames = visibility.filter((v: any) => v.is_visible !== false).map((v: any) => v.class_name);
+      const visibleClassNames = isManagedUnit(lesson) ? [lesson.class_name] : visibility.filter((v: any) => v.is_visible !== false).map((v: any) => v.class_name);
       const isVisibleForClass = className
-        ? visibility.some((v: any) => String(v.class_name || '') === className && v.is_visible !== false)
+        ? isManagedUnit(lesson) || visibility.some((v: any) => String(v.class_name || '') === className && v.is_visible !== false)
         : undefined;
 
       return {
@@ -773,7 +936,7 @@ export class CurriculumService {
 
     const payloads = classNames.map((className) => ({
       lesson_id: lessonId,
-      teacher_id: teacherId,
+      teacher_id: teacherId || null,
       class_name: className,
       is_visible: isVisible
     }));
@@ -805,13 +968,14 @@ export class CurriculumService {
     const lessonId = String(input.lessonId || '').trim();
     const fileNameRaw = String(input.fileName || 'lesson.pdf').trim() || 'lesson.pdf';
     const mimeType = String(input.mimeType || 'application/pdf').trim() || 'application/pdf';
-    if (!teacherId) throw new Error('teacherId is required');
+    if (!teacherId && !input.managed) throw new Error('teacherId is required');
     if (!lessonId) throw new Error('lessonId is required');
     if (!input.data && !input.filePath) throw new Error('Upload data is required');
 
     const lessonRes = await this.db.client.from('lessons').select('*').eq('id', lessonId).limit(1);
     const lesson = Array.isArray((lessonRes as any)?.data) ? (lessonRes as any).data[0] : null;
     if (!lesson) throw new Error('Lesson not found');
+    if (Boolean(input.managed) !== isManagedUnit(lesson)) throw new Error('Lesson ownership does not match this upload');
     if (String(lesson.teacher_id || '') !== teacherId) throw new Error('Teacher does not own this lesson');
 
     const saved = this.savePdfUpload({ ...input, fileName: fileNameRaw, mimeType });
@@ -820,7 +984,7 @@ export class CurriculumService {
     this.materials.invalidate(lessonId);
     const insertedDoc = await this.db.client.from('lesson_documents').insert({
       lesson_id: lessonId,
-      teacher_id: teacherId,
+      teacher_id: input.managed ? null : teacherId,
       file_name: saved.fileName,
       file_url: saved.relativeUrl,
       file_size_bytes: fileBuffer.length,
@@ -835,14 +999,14 @@ export class CurriculumService {
     }
 
     let schoolId = String(input.schoolId || '').trim();
-    if (!schoolId) {
+    if (!schoolId && !input.managed) {
       const teacherRow = await this.db.client.from('teachers').select('school_id').eq('id', teacherId).limit(1);
       schoolId = String(Array.isArray((teacherRow as any)?.data) ? (teacherRow as any).data[0]?.school_id || '' : '').trim();
     }
     if (schoolId) {
       const tracked = await this.db.client.from('school_asset_registry').insert([{
         school_id: schoolId,
-        teacher_id: teacherId,
+        teacher_id: teacherId || null,
         asset_type: 'curriculum',
         file_url: saved.relativeUrl
       }]);
@@ -868,7 +1032,7 @@ export class CurriculumService {
           chunkRows.push({
             document_id: doc.id,
             lesson_id: lessonId,
-            teacher_id: teacherId,
+            teacher_id: input.managed ? null : teacherId,
             chunk_text: chunkText,
             chunk_index: chunkRows.length,
             page_number: page.pageNumber,
@@ -877,6 +1041,7 @@ export class CurriculumService {
         }
       }
 
+      if (input.managed && !chunkRows.length) throw new Error('No readable teaching content was found.');
       if (chunkRows.length) {
         const chunkInsert = await this.db.client.from('lesson_chunks').insert(chunkRows).select('*');
         if ((chunkInsert as any)?.error) {
@@ -890,12 +1055,14 @@ export class CurriculumService {
       if (completed.error) throw new Error(`Could not complete lesson indexing: ${completed.error.message}`);
 
       // Supplementary material must not replace cards students have studied.
+      if (!input.managed) {
       this.flashcards.generateForLesson(lessonId, { documentId: doc.id }).then((result) => {
         if (!result.success) console.warn('Uploaded document flashcards could not be prepared', { lessonId, documentId: doc.id, reason: result.reason });
       }).catch((error) => console.warn('Uploaded document flashcards could not be prepared', error));
       this.quizRush.generateForLesson(lessonId, { documentId: doc.id }).then((result) => {
         if (!result.success) console.warn('Uploaded document quiz could not be prepared', { lessonId, documentId: doc.id, reason: result.reason });
       }).catch((error) => console.warn('Uploaded document quiz could not be prepared', error));
+      }
 
       return {
         document: { ...doc, extraction_status: 'completed' },
@@ -969,6 +1136,20 @@ export class CurriculumService {
 
     const lesson = await this.findLessonById(lessonId);
     if (!lesson) throw new Error('Lesson not found');
+    if (isManagedUnit(lesson)) {
+      if (role === 'teacher') {
+        const teacher = await this.findTeacherById(actorId);
+        const subject = String(teacher?.subject || '').trim();
+        if (!subject) throw new Error('Teacher subject not found');
+        await assertManagedUnitAccess(this.db, lesson, { schoolId: teacher.school_id, classNames: normalizeGrades(teacher.grades), subject });
+      } else if (role === 'student' || role === 'school_admin') {
+        await assertManagedUnitAccess(this.db, lesson, { schoolId, classNames: role === 'student' ? [studentClassName] : undefined });
+      } else throw new Error('Curriculum access not allowed for this role');
+      const result = await this.listLessonDocuments(lessonId);
+      return { documents: result.documents.map((doc: any) => ({
+        ...doc, file_url: `/curriculum/lessons/${lessonId}/documents/${doc.id}/download`,
+      })) };
+    }
 
     if (role.includes('teacher')) {
       if (String(lesson.teacher_id || '') !== actorId) {
@@ -984,6 +1165,7 @@ export class CurriculumService {
 
     if (role.includes('student')) {
       if (!studentClassName) throw new Error('Student class not found');
+      if (schoolId) await this.assertLessonInSchool(lessonId, schoolId);
       const vis = await this.db.client
         .from('lesson_class_visibility')
         .select('*')

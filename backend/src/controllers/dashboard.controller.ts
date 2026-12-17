@@ -50,6 +50,11 @@ export class DashboardController {
       // newly-registered students (whose `students` row may not have landed) get
       // their real name, class and school just like long-standing accounts.
       const profile = await this.studentAuth.resolveStudentProfile(id);
+      const curriculumSubjects = profile.schoolId && profile.className
+        ? Array.from(new Set((await managedSchoolUnits(this.db, profile.schoolId))
+          .filter((unit) => curriculumKey(unit.class_name) === curriculumKey(profile.className!))
+          .map((unit) => unit.subject)))
+        : [];
       const student = {
         id,
         name: profile.name || null,
@@ -189,6 +194,7 @@ export class DashboardController {
         todayPlan,
         subjects,
         classTeachers,
+        curriculumSubjects,
         streak,
         recommendations,
         announcements
@@ -379,3 +385,4 @@ export class DashboardController {
     return d.toISOString().split('T')[0];
   }
 }
+import { curriculumKey, managedSchoolUnits } from '../curriculum/curriculum-scope';

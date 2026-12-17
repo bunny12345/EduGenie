@@ -884,13 +884,8 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
 
   // Get unique subject list
   const subjects = useMemo(() => {
-    // A subject exists for this student only because the school registered a
-    // teacher for it in their class — there is no default set. A class with no
-    // teachers therefore has no subjects, and no subject-scoped feature (tutor,
-    // orchard, games, progress) has anything to show. Leftover homework, tests
-    // or progress rows never add a subject back: that would show a subject the
-    // class no longer has a teacher for. The backend resolves the same source.
     const seen = new Set();
+    (dashboard?.curriculumSubjects || []).forEach((subject) => seen.add(subject));
     (Array.isArray(dashboard?.classTeachers) ? dashboard.classTeachers : []).forEach((t) => {
       const subj = String(t?.subject || '').trim();
       if (subj && subj.toLowerCase() !== 'general') seen.add(subj);

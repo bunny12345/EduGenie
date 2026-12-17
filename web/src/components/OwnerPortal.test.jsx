@@ -13,6 +13,7 @@ import {
   listOwnerSchoolTokenUsage,
   updateOwnerSchool,
   deleteOwnerSchool,
+  ownerCurriculumRequest,
   listSupportTickets,
   listSchoolEnquiries
 } from '../api';
@@ -28,6 +29,7 @@ jest.mock('../api', () => ({
   listOwnerSchoolTokenUsage: jest.fn(),
   updateOwnerSchool: jest.fn(),
   deleteOwnerSchool: jest.fn(),
+  ownerCurriculumRequest: jest.fn(),
   listSupportTickets: jest.fn(),
   listSchoolEnquiries: jest.fn(),
 }));
@@ -81,6 +83,29 @@ async function verify({ openRegistration = true } = {}) {
   await screen.findByRole('heading', { name: 'Welcome, Admin' });
   if (openRegistration) fireEvent.click(screen.getByRole('button', { name: 'Register school' }));
 }
+
+test('verified owner opens the shared syllabus library and publishes a text unit', async () => {
+  ownerCurriculumRequest.mockResolvedValue({ success: true, units: [] });
+  render(<OwnerPortal />);
+  await login();
+  await verify({ openRegistration: false });
+  fireEvent.click(screen.getByRole('button', { name: 'Curriculum Upload' }));
+  fireEvent.change(screen.getByLabelText('Syllabus'), { target: { value: 'CBSE' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Open syllabus library' }));
+  await screen.findByText('No units have been published here yet.');
+  expect(ownerCurriculumRequest).toHaveBeenCalledWith('mfa-token', '', { syllabus: 'CBSE' });
+  fireEvent.change(screen.getByLabelText('Class'), { target: { value: 'Class 6' } });
+  fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'Computing' } });
+  fireEvent.change(screen.getByLabelText('Upload type'), { target: { value: 'unit-text' } });
+  fireEvent.change(screen.getByLabelText('Unit title'), { target: { value: 'Algorithms' } });
+  fireEvent.change(screen.getByLabelText('Unit text'), { target: { value: 'An algorithm is a set of instructions.' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Publish curriculum' }));
+  expect(await screen.findByRole('status')).toHaveTextContent('Curriculum published');
+  expect(ownerCurriculumRequest).toHaveBeenCalledWith('mfa-token', 'unit-text', {}, {
+    syllabus: 'CBSE', className: 'Class 6', subject: 'Computing', title: 'Algorithms',
+    text: 'An algorithm is a set of instructions.',
+  });
+});
 
 async function verifySchoolMobile() {
   expect(screen.getByLabelText('School country code')).toHaveValue('IN');

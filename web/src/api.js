@@ -112,6 +112,43 @@ async function ownerRequest(path, token, body) {
 
 export const getOwnerAccess = (token) => ownerRequest('owner/access', token);
 
+export function ownerCurriculumRequest(token, action, target = {}, payload) {
+  const query = new URLSearchParams(target).toString();
+  return ownerRequest(`owner/curriculum${action ? `/${action}` : ''}${query ? `?${query}` : ''}`, token, payload);
+}
+
+export async function ownerCurriculumPdf(token, action, options, file) {
+  const { validateCurriculumPdf, readCurriculumPdfStream } = await import('./curriculumPdfStream');
+  if (file) validateCurriculumPdf(file);
+  const url = file ? withQuery(`/auth/owner/curriculum/${action}`, { ...options, fileName: file.name })
+    : `${API_BASE}/auth/owner/curriculum/${action}`;
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': file ? 'application/pdf' : 'application/json' },
+    body: file || JSON.stringify(options),
+  });
+  try { return checkSuccess(await readCurriculumPdfStream(response), 'ownerCurriculumPdf'); }
+  catch (error) { error.status = response.status; throw error; }
+}
+
+export async function downloadCurriculumDocument(lessonId, documentId, fileName, ownerToken) {
+  const prefix = ownerToken ? '/auth/owner/curriculum' : '/curriculum';
+  const response = await fetch(`${API_BASE}${prefix}/lessons/${encodeURIComponent(lessonId)}/documents/${encodeURIComponent(documentId)}/download`, {
+    headers: ownerToken ? { Authorization: `Bearer ${ownerToken}` } : await authHeaders(),
+  });
+  if (!response.ok) {
+    const error = new Error('Unable to download this document.');
+    error.status = response.status;
+    throw error;
+  }
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 async function enquiryRequest(path, { token, owner = false, body, signal } = {}) {
   const res = await fetch(`${API_BASE}${path}`, {
     method: body === undefined ? 'GET' : 'POST',

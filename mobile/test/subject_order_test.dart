@@ -1,3 +1,4 @@
+import 'package:mobile/models/dashboard.dart';
 import 'package:mobile/utils/subject_order.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -14,5 +15,18 @@ void main() {
       sortSubjects(['Social Science', 'Art', 'Physics', 'History', 'Sanskrit', 'Chemistry']),
       ['Sanskrit', 'Physics', 'Chemistry', 'Art', 'History', 'Social Science'],
     );
+  });
+
+  test('published curriculum subjects appear without a teacher and merge with teacher subjects', () {
+    final dashboard = DashboardData.fromJson({
+      'curriculumSubjects': ['Information Technology', 'Mathematics', 42],
+      'classTeachers': [
+        {'id': 't1', 'name': 'A', 'subject': 'mathematics'},
+        {'id': 't2', 'name': 'B', 'subject': 'English'},
+        {'id': 't3', 'name': 'C', 'subject': 'General'},
+      ],
+    });
+    expect(sortSubjects(dashboard.subjects), ['English', 'Mathematics', 'Information Technology']);
+    expect(DashboardData.fromJson({'curriculumSubjects': ['Science']}).subjects, ['Science']);
   });
 }

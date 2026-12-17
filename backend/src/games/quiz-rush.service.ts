@@ -97,12 +97,13 @@ export class QuizRushService {
     chapterId?: string | null;
     lessonId?: string | null;
     source?: string;
+    managed?: boolean;
   }): Promise<any> {
     if (params.lessonId) {
       const decks = await readGenerationRows(this.db, 'quiz_decks', [['lesson_id', params.lessonId]]);
       if (decks[0]) return decks[0];
     }
-    const key = buildDeckKey(params.subjectKey, params.className, params.chapterTitle);
+    const key = params.managed ? `managed:${params.lessonId}` : buildDeckKey(params.subjectKey, params.className, params.chapterTitle);
     const existing = await this.findDeckByKey(key);
     if (existing) return existing;
     const result = await this.db.client.from('quiz_decks').insert({
@@ -292,6 +293,7 @@ export class QuizRushService {
       chapterTitle,
       chapterNumber: Number(lesson.order_index || 1),
       lessonId: lesson.id,
+      managed: isManagedUnit(lesson),
       source: 'ai',
     });
 
@@ -351,12 +353,13 @@ export class QuizRushService {
   // ─── subject + chapter picker data ───────────────────────────────────────────
   async getOverview(studentId: string): Promise<any> {
     const subjectKeys = await this.orchard.resolveStudentSubjectKeys(studentId);
-    const className = await this.orchard.resolveStudentClassName(studentId);
+    const context = await this.orchard.resolveStudentContext(studentId);
+    const className = context.className;
     const subjects: any[] = [];
 
     for (const subjectKey of subjectKeys) {
-      const decks = (await this.selectRows('quiz_decks', [['subject_key', subjectKey]]))
-        .filter((d) => this.deckMatchesClass(d, className));
+      const decks = await visibleManagedDecks(this.db, (await this.selectRows('quiz_decks', [['subject_key', subjectKey]]))
+        .filter((d) => this.deckMatchesClass(d, className)), context);
       const meta = this.subjectMeta(subjectKey);
       if (!decks || !decks.length) {
         subjects.push({
@@ -415,11 +418,16 @@ export class QuizRushService {
 
     let questions: any[] = [];
     if (params.deckId && params.scope !== 'all') {
+      const decks = await this.selectRows('quiz_decks', [['id', params.deckId]]);
+      if (decks.some((deck) => deck.deck_key?.startsWith('managed:')) &&
+          !(await visibleManagedDecks(this.db, decks, await this.orchard.resolveStudentContext(studentId))).length) {
+        return { success: false, error: 'This unit is not available.' };
+      }
       questions = await this.selectRows('quiz_questions', [['deck_id', params.deckId]]);
     } else {
-      const className = await this.orchard.resolveStudentClassName(studentId);
-      const decks = (await this.selectRows('quiz_decks', [['subject_key', subjectKey]]))
-        .filter((d) => this.deckMatchesClass(d, className));
+      const context = await this.orchard.resolveStudentContext(studentId);
+      const decks = await visibleManagedDecks(this.db, (await this.selectRows('quiz_decks', [['subject_key', subjectKey]]))
+        .filter((d) => this.deckMatchesClass(d, context.className)), context);
       const deckIds = new Set(decks.map((d) => String(d.id)));
       const all = await this.selectRows('quiz_questions', [['subject_key', subjectKey]]);
       questions = (all || []).filter((q) => deckIds.has(String(q.deck_id)));
@@ -448,3 +456,4 @@ export class QuizRushService {
     return { success: true, scope: params.deckId && params.scope !== 'all' ? params.deckId : 'all', questions: session };
   }
 }
+import { isManagedUnit, visibleManagedDecks } from '../curriculum/curriculum-scope';

@@ -7,7 +7,8 @@ import { LlmService } from '../llm/llm.service';
 import { measurePerformanceStage, startPerformanceStage } from '../shared/request-performance';
 import { SupabaseService } from '../supabase.service';
 import { EmbeddingsService } from '../embeddings/embeddings.service';
-import { StudentAuthService } from '../auth/student-auth.service';
+import { normalizeGrades, StudentAuthService } from '../auth/student-auth.service';
+import { assertManagedUnitAccess, curriculumKey, curriculumRows, isManagedUnit, ManagedUnit, managedSchoolUnits } from '../curriculum/curriculum-scope';
 import { OrchardService } from '../orchard/orchard.service';
 import { LocalFeedService } from '../shared/local-feed.service';
 import { CurriculumMaterial, CurriculumMaterialCache } from '../shared/curriculum-material-cache';
@@ -357,6 +358,7 @@ export class ChatService {
       if (result.error || !Array.isArray(result.data)) {
         throw new Error('Unable to load the selected unit material. Please try again.');
       }
+
       const chunks: CurriculumMaterial['chunks'] = result.data;
       const docIds = Array.from(new Set(chunks.map((chunk) => String(chunk.document_id || '')).filter(Boolean)));
       let documents: CurriculumMaterial['documents'] = [];
@@ -369,6 +371,14 @@ export class ChatService {
       }
       return { chunks, documents };
     });
+  }
+
+  private async assertStudentManagedUnit(studentId: string, lessonId: string, lookup?: PromiseLike<{ data?: ManagedUnit[]; error?: unknown }>) {
+    if (!lessonId) return;
+    const unit = curriculumRows<ManagedUnit>(await (lookup ?? this.db.client.from('lessons').select('*').eq('id', lessonId).limit(1)))[0];
+    if (!isManagedUnit(unit)) return;
+    const profile = await this.studentAuth.resolveStudentProfile(studentId);
+    await assertManagedUnitAccess(this.db, unit, { schoolId: profile.schoolId, classNames: [profile.className || ''] });
   }
 
   private unitChunkScore(chunk: CurriculumMaterial['chunks'][number], embedding: number[], queryWords: Set<string>) {
@@ -1028,10 +1038,16 @@ export class ChatService {
     const lessonId = String(opts.lessonId || '').trim();
     if (!lessonId) throw new BadRequestException('Select a unit to use the AI Assistant.');
     const lessonResult = await this.db.client.from('lessons').select('*')
-      .eq('id', lessonId).eq('teacher_id', teacherId).limit(1);
+      .eq('id', lessonId).limit(1);
     if (lessonResult.error) throw new Error('Unable to verify your selected unit. Please try again.');
     const lesson = lessonResult.data?.[0];
     if (!lesson) throw new ForbiddenException('This unit is not available to your teacher account.');
+    if (isManagedUnit(lesson)) {
+      const teacher = curriculumRows<{ school_id?: string; subject?: string; grades?: string[] }>(
+        await this.db.client.from('teachers').select('school_id,subject,grades').eq('id', teacherId).limit(1))[0];
+      if (!teacher?.subject) throw new ForbiddenException('This unit is not available to your teacher account.');
+      await assertManagedUnitAccess(this.db, lesson, { schoolId: teacher.school_id, subject: teacher.subject, classNames: normalizeGrades(teacher.grades) });
+    } else if (lesson.teacher_id !== teacherId) throw new ForbiddenException('This unit is not available to your teacher account.');
 
     const imageList = this.extractImagePayloads([
       ...(opts.imageDataUrls || []), ...(opts.imageDataUrl ? [opts.imageDataUrl] : []),
@@ -1151,6 +1167,7 @@ export class ChatService {
     const unitAnalysis = !!this.insights && samAnalysisRequest(message);
     const statusRequest = !uniqueImages.length && !unitAnalysis ? schoolworkStatusRequest(message) : null;
     if (statusRequest && this.schoolwork) {
+      await this.assertStudentManagedUnit(studentId, lessonId);
       const { reply, followups } = await this.schoolwork.reply(studentId, statusRequest, { lessonId, lessonSubject });
       opts?.signal?.throwIfAborted();
       const assistantTurn: ChatTurn = { role: 'assistant', content: reply, ts: new Date().toISOString() };
@@ -1186,8 +1203,9 @@ export class ChatService {
         .limit(40)),
       this.loadSnapshotHistory(studentId, convId),
     ]));
-    const lessonReads = lessonId ? measurePerformanceStage('lesson_reads', () => Promise.allSettled([
-      this.db.client.from('lessons').select('*').eq('id', lessonId).limit(1),
+    const lessonLookup = lessonId ? Promise.resolve(this.db.client.from('lessons').select('*').eq('id', lessonId).limit(1)) : null;
+    const lessonReads = lessonLookup ? measurePerformanceStage('lesson_reads', () => Promise.allSettled([
+      lessonLookup,
       this.loadLessonMaterial(studentId, lessonId),
     ])) : null;
     const homeworkEntriesPromise = measurePerformanceStage('homework_context',
@@ -1212,6 +1230,7 @@ export class ChatService {
           console.warn('Tutor profile lookup failed', error);
           return { data: [] };
         })),
+      lessonLookup && this.assertStudentManagedUnit(studentId, lessonId, lessonLookup),
     ]);
     const queryWords = new Set([...unitMaterialWords(retrievalRequest)].filter((word) => !UNIT_QUERY_FILLER.has(word)));
 
@@ -1282,12 +1301,8 @@ export class ChatService {
       } else if (lessonSubject) {
         // Resolve the class from the DB row, falling back to the shared student
         // profile so newly-registered students also get lesson-grounded answers.
-        let className = String(profileRow?.class_name || profileRow?.class || '').trim();
-        if (!className) {
-          try {
-            className = String((await this.studentAuth.resolveStudentProfile(studentId)).className || '').trim();
-          } catch { /* best effort */ }
-        }
+        const profile = await this.studentAuth.resolveStudentProfile(studentId);
+        const className = String(profile.className || profileRow?.class_name || profileRow?.class || '').trim();
         if (className) {
           const visibleRes = await this.db.client
             .from('lesson_class_visibility')
@@ -1297,13 +1312,20 @@ export class ChatService {
           const visibleRows = Array.isArray((visibleRes as any)?.data) ? (visibleRes as any).data : [];
           const visibleLessonIds = Array.from(new Set(visibleRows.map((row: any) => String(row?.lesson_id || '').trim()).filter(Boolean)));
 
-          if (visibleLessonIds.length) {
-            const lessonsRes = await this.db.client
+          const inherited = (await managedSchoolUnits(this.db, profile.schoolId || ''))
+            .filter((unit) => curriculumKey(unit.class_name) === curriculumKey(className)
+              && curriculumKey(unit.subject) === curriculumKey(lessonSubject));
+          if (visibleLessonIds.length || inherited.length) {
+            const lessonsRes = visibleLessonIds.length ? await this.db.client
               .from('lessons')
-              .select('id,title,subject')
+              .select('id,title,subject,teacher_id,curriculum_school_id,curriculum_syllabus')
               .in('id', visibleLessonIds)
-              .ilike('subject', lessonSubject);
-            const lessons = Array.isArray((lessonsRes as any)?.data) ? (lessonsRes as any).data : [];
+              .ilike('subject', lessonSubject) : { data: [] };
+            const teachers = profile.schoolId
+              ? curriculumRows<{ id: string }>(await this.db.client.from('teachers').select('id').eq('school_id', profile.schoolId))
+              : [];
+            const teacherIds = new Set(teachers.map((teacher) => teacher.id));
+            const lessons = [...(lessonsRes.data || []).filter((row) => !isManagedUnit(row) && (!teacherIds.size || teacherIds.has(row.teacher_id))), ...inherited];
             const lessonIdsBySubject = Array.from(new Set(lessons.map((row: any) => String(row?.id || '').trim()).filter(Boolean)));
             const lessonTitleById = new Map(lessons.map((row: any) => [String(row?.id || ''), String(row?.title || 'Untitled lesson')]));
 
@@ -1723,8 +1745,10 @@ export class ChatService {
   private static readonly QUICK_CONTEXT_TTL_MS = 5 * 60_000;
 
   private async loadQuickClassContext(schoolId: string, className: string): Promise<QuickClassContext> {
+    const inherited = (await managedSchoolUnits(this.db, schoolId))
+      .filter((unit) => curriculumKey(unit.class_name) === curriculumKey(className));
     const key = `${schoolId}::${className.toLowerCase()}`;
-    const cached = ChatService.quickContextCache.get(key);
+    const cached = inherited.length ? undefined : ChatService.quickContextCache.get(key);
     if (cached && cached.expiresAt > Date.now() && cached.revision === this.materials.revision) return cached;
     const revision = this.materials.revision;
 
@@ -1734,6 +1758,7 @@ export class ChatService {
       const subj = String(t?.subject || '').trim();
       if (subj && subj.toLowerCase() !== 'general') subjectSet.set(subj.toLowerCase(), subj);
     }
+    for (const unit of inherited) subjectSet.set(curriculumKey(unit.subject), unit.subject);
     const subjects = Array.from(subjectSet.values());
 
     let lessons: Array<{ id: string; title: string; subject: string }> = [];
@@ -1756,12 +1781,13 @@ export class ChatService {
           (Array.isArray((tRes as any)?.data) ? (tRes as any).data : [])
             .forEach((r: any) => { if (r?.id) schoolTeacherIds.add(String(r.id)); });
         }
-        const lRes = await this.db.client.from('lessons').select('id,title,subject,teacher_id').in('id', visIds);
+        const lRes = await this.db.client.from('lessons').select('id,title,subject,teacher_id,curriculum_school_id,curriculum_syllabus').in('id', visIds);
         lessons = (Array.isArray((lRes as any)?.data) ? (lRes as any).data : [])
           .filter((l: any) => subjectSet.has(String(l?.subject || '').trim().toLowerCase()))
-          .filter((l: any) => !schoolTeacherIds.size || schoolTeacherIds.has(String(l?.teacher_id || '')))
+          .filter((l: any) => !isManagedUnit(l) && (!schoolTeacherIds.size || schoolTeacherIds.has(String(l?.teacher_id || ''))))
           .map((l: any) => ({ id: String(l.id), title: String(l.title || 'Untitled lesson'), subject: String(l.subject || '').trim() }));
       }
+      lessons.push(...inherited.map(({ id, title, subject }) => ({ id, title, subject })));
       const lessonIds = lessons.map((l) => l.id);
       const PAGE = 1000;
       for (let from = 0; lessonIds.length && from < 8000; from += PAGE) {
@@ -1782,7 +1808,7 @@ export class ChatService {
 
     if (revision !== this.materials.revision) return this.loadQuickClassContext(schoolId, className);
     const entry = { expiresAt: Date.now() + ChatService.QUICK_CONTEXT_TTL_MS, revision, subjects, lessons, chunks };
-    ChatService.quickContextCache.set(key, entry);
+    if (!inherited.length) ChatService.quickContextCache.set(key, entry);
     return entry;
   }
 
@@ -3444,6 +3470,7 @@ export class ChatService {
     body: { lessonId?: string; lessonTitle?: string; subject?: string }
   ) {
     const lessonId = String(body.lessonId || '').trim();
+    await this.assertStudentManagedUnit(studentId, lessonId);
     const lessonTitle = String(body.lessonTitle || 'this topic').trim();
     const subject = String(body.subject || 'this subject').trim();
 
@@ -3570,6 +3597,7 @@ export class ChatService {
    */
   async completeLessonStory(studentId: string, body: { lessonId?: string; subject?: string }) {
     const lessonId = String(body.lessonId || '').trim();
+    await this.assertStudentManagedUnit(studentId, lessonId);
     if (lessonId) {
       try {
         await this.db.client.from('lesson_story_progress').insert({
@@ -3606,6 +3634,7 @@ export class ChatService {
     studentId: string,
     opts: { lessonId?: string; lessonTitle?: string; subject?: string; count?: number }
   ) {
+    await this.assertStudentManagedUnit(studentId, String(opts.lessonId || '').trim());
     const count = Math.max(3, Math.min(10, Number(opts.count || 5)));
     const subjectLabel = opts.lessonTitle || opts.subject || 'General Knowledge';
 

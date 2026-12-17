@@ -1,8 +1,32 @@
 # AcademiX Backend Prototype
 
-## School curriculum PDF uploads
+## Owner curriculum library
 
-The school website sends PDFs as binary `application/pdf` bodies (maximum
+In `/owner` → **Curriculum Upload**, publish a single PDF, plain text, or a
+multi-unit PDF to a syllabus. Matching schools inherit the units automatically
+by class, including before teacher assignment. **Registered schools** →
+**Subjects & curriculum** adds school-only units and hides or restores shared
+units without changing other schools. The school website retains a read-only
+curriculum view. Existing teacher-owned content is not migrated or replaced.
+Sam, the curriculum and Orchard read inherited units live, so no copying is
+needed. Flashcards and Quiz Rush are generated on upload. Any missing decks are
+retried in the background when a school registers or its syllabus changes, and
+existing decks are skipped. If the shared library cannot be read, student and
+teacher features fall back to school-uploaded content only.
+
+Before deploying, verify that the existing syllabus and advisor-hardening
+migrations are present, then apply
+[`20261217_owner_curriculum.sql`](db/migrations/20261217_owner_curriculum.sql).
+No existing RLS policies are changed. Owner routes use the existing `/auth`
+prefix and owner MFA. Managed documents are stored once in
+`local-data/owner-curriculum` on the backend, not in Supabase Storage or S3.
+Keep this directory private and include it in disk capacity and backup plans.
+Downloads go through authenticated endpoints. Multi-unit previews expire after
+15 minutes and must be published from the same owner account and backend process.
+
+## Legacy curriculum PDF uploads
+
+Legacy clients send PDFs as binary `application/pdf` bodies (maximum
 100 MiB per file) to `/curriculum/pdf-import/preview-file` and
 `/curriculum/lessons/:lessonId/documents/upload-file`. Existing JSON endpoints
 remain compatible; their existing 25 MiB JSON-body limit is unchanged. Large

@@ -95,6 +95,9 @@ class DashboardData {
   final String? gender;
   final String? loginId;
   final List<ClassTeacher> classTeachers;
+  /// Subjects published for this class through the school's syllabus or
+  /// school-only curriculum; available even before a teacher is assigned.
+  final List<String> curriculumSubjects;
   final StreakInfo streak;
   final List<AnnouncementItem> announcements;
 
@@ -105,6 +108,7 @@ class DashboardData {
     this.gender,
     this.loginId,
     this.classTeachers = const [],
+    this.curriculumSubjects = const [],
     this.streak = const StreakInfo(),
     this.announcements = const [],
   });
@@ -118,9 +122,29 @@ class DashboardData {
         classTeachers: (json['classTeachers'] as List? ?? [])
             .map((t) => ClassTeacher.fromJson(Map<String, dynamic>.from(t as Map)))
             .toList(),
+        curriculumSubjects: (json['curriculumSubjects'] as List? ?? [])
+            .whereType<String>()
+            .toList(),
         streak: StreakInfo.fromJson(json['streak'] as Map<String, dynamic>?),
         announcements: (json['announcements'] as List? ?? [])
             .map((a) => AnnouncementItem.fromJson(Map<String, dynamic>.from(a as Map)))
             .toList(),
       );
+
+  /// Mirrors `subjects` in `StudentDashboard.jsx`: published curriculum
+  /// subjects plus subjects taught by the class's registered teachers
+  /// (excluding "general"), de-duplicated case-insensitively.
+  List<String> get subjects {
+    final byKey = <String, String>{};
+    void add(String raw) {
+      final subject = raw.trim();
+      final key = subject.toLowerCase();
+      if (subject.isNotEmpty && key != 'general') byKey.putIfAbsent(key, () => subject);
+    }
+    curriculumSubjects.forEach(add);
+    for (final t in classTeachers) {
+      add(t.subject);
+    }
+    return byKey.values.toList();
+  }
 }

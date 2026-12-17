@@ -338,12 +338,14 @@ export class CurriculumController {
       }
 
       if (isStudent(role)) {
-        const studentClassName = await this.studentClassNameFromReq(req);
+        const profile = await this.studentAuth.resolveStudentProfile(this.teacherIdFromReq(req));
+        const studentClassName = profile.className;
         if (!studentClassName) {
           throw new ForbiddenException('Student class not found');
         }
         const result = await this.curriculum.listLessons({
-          teacherId: undefined,
+          student: true,
+          schoolId: profile.schoolId,
           className: studentClassName,
           subject,
           lessonId
@@ -425,16 +427,32 @@ export class CurriculumController {
   async listDocuments(@Req() req: any, @Param('lessonId') lessonId: string) {
     try {
       const role = String(req?.actorRole || req?.user?.role || '').toLowerCase();
+      const profile = isStudent(role) ? await this.studentAuth.resolveStudentProfile(this.teacherIdFromReq(req)) : null;
       const result = await this.curriculum.listLessonDocumentsScoped({
         lessonId,
         role,
         actorId: this.teacherIdFromReq(req),
-        schoolId: this.schoolIdFromReq(req),
-        studentClassName: isStudent(role) ? await this.studentClassNameFromReq(req) : undefined
+        schoolId: profile ? profile.schoolId : this.schoolIdFromReq(req),
+        studentClassName: profile?.className
       });
       return { success: true, ...result };
     } catch (error: any) {
       return { success: false, error: String(error?.message || error || 'Failed to list documents') };
     }
+
+  }
+
+    @Get('lessons/:lessonId/documents/:documentId/download')
+    async download(@Req() req: Request, @Res() res: Response, @Param('lessonId') lessonId: string, @Param('documentId') documentId: string) {
+      const identity = req as Request & { actorRole?: string; user?: { role?: string } };
+      const role = String(identity.actorRole || identity.user?.role || '').toLowerCase();
+      const actorId = this.teacherIdFromReq(req);
+      const profile = role === 'student' ? await this.studentAuth.resolveStudentProfile(actorId) : null;
+      const result = await this.curriculum.listLessonDocumentsScoped({
+        lessonId, role, actorId, schoolId: profile ? profile.schoolId : this.schoolIdFromReq(req), studentClassName: profile?.className,
+      });
+      if (!result.documents.some((doc: { id: string }) => doc.id === documentId)) throw new ForbiddenException('Document not available');
+      res.setHeader('Cache-Control', 'private, no-store');
+      return res.download(await this.curriculum.ownerDocumentPath(lessonId, documentId));
   }
 }

@@ -5,6 +5,7 @@ const sections = [
   { id: 'dashboard', label: 'Dashboard', title: 'Welcome, Admin', description: 'Manage schools, support and enquiries across AcademiX.' },
   { id: 'register-school', label: 'Register school', title: 'Register a school', description: 'Create a school account and verify its administrator’s contact details.', action: 'Add a school' },
   { id: 'registered-schools', label: 'Registered schools', title: 'Registered schools', description: 'Manage school profiles and administrator contact details.' },
+  { id: 'curriculum-upload', label: 'Curriculum Upload', title: 'Curriculum Upload', description: 'Publish shared Units to every school using the selected syllabus.' },
   { id: 'support-inbox', label: 'Support Inbox', title: 'Support Inbox', description: 'Review and respond to technical support requests.', action: 'Open support inbox' },
   { id: 'school-enquiries', label: 'School enquiries', title: 'School enquiries', description: 'Follow up with prospective schools that contacted AcademiX.', action: 'Review enquiries' },
 ];
@@ -13,6 +14,7 @@ const icons = {
   dashboard: 'm3 10 9-7 9 7v10h-6v-6H9v6H3z',
   'register-school': 'M5 3h10l4 4v14H5z M14 3v5h5 M9 14h6m-3-3v6',
   'registered-schools': 'M3 21h18M5 21V10l7-5 7 5v11M12 5V2h5v3h-5M10 21v-5h4v5M8 12h1m6 0h1',
+  'curriculum-upload': 'M3 4h6a3 3 0 0 1 3 3v14a3 3 0 0 0-3-3H3z M12 7a3 3 0 0 1 3-3h6v14h-6a3 3 0 0 0-3 3',
   'support-inbox': 'M4 13v-1a8 8 0 0 1 16 0v5a4 4 0 0 1-4 4h-3M4 12h3v6H4a2 2 0 0 1-2-2v-2a2 2 0 0 1 2-2zm13 0h3a2 2 0 0 1 2 2v2a2 2 0 0 1-2 2h-3z',
   'school-enquiries': 'M3 5h18v12H9l-6 4z M7 9h10M7 13h7',
   students: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-4m-3-12a4 4 0 0 1 0 8 M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0z',

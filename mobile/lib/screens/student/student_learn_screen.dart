@@ -11,7 +11,7 @@ import 'subject_detail_screen.dart';
 import '../../utils/subject_order.dart';
 import '../../widgets/student_page_refresh.dart';
 
-/// "Learn" tab — subject grid derived from the class's registered teachers
+/// "Learn" tab — subject grid from published curriculum and registered teachers
 /// (see `studentSubjectsProvider`). Tapping a subject opens its detail screen
 /// (homework/tests/progress/AI Tutor entry).
 class StudentLearnScreen extends ConsumerWidget {
@@ -40,18 +40,13 @@ class StudentLearnScreen extends ConsumerWidget {
             children: [ErrorInline(message: 'Unable to load subjects: $e')],
           ),
           data: (dashboard) {
-            final seen = <String>{};
-            for (final t in dashboard.classTeachers) {
-              final subject = t.subject.trim();
-              if (subject.isNotEmpty && subject.toLowerCase() != 'general') seen.add(subject);
-            }
-            final subjects = sortSubjects(seen);
+            final subjects = sortSubjects(dashboard.subjects);
 
             if (subjects.isEmpty) {
               return ListView(
                 padding: const EdgeInsets.all(16),
                 children: [
-                  Text("No subjects yet — your school hasn't registered a teacher for your class.",
+                  Text("No subjects yet — your school hasn't published curriculum or registered a teacher for your class.",
                       style: TextStyle(color: AppColors.of(context).muted, fontSize: 13)),
                 ],
               );

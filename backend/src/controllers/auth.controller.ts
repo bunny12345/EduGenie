@@ -6,6 +6,7 @@ import { PasswordResetService } from '../auth/password-reset.service';
 import { SchoolManagementService } from '../auth/school-management.service';
 import { AuthGuard } from '../auth/auth.guard';
 import { SchoolTokenUsage } from '../shared/school-token-usage';
+import { CurriculumService } from '../curriculum/curriculum.service';
 
 type ClientRequest = { ip?: string; headers?: Record<string, string | string[] | undefined> };
 
@@ -26,7 +27,15 @@ export class AuthController {
     private readonly passwordReset: PasswordResetService,
     @Optional() private readonly schoolManagement?: SchoolManagementService,
     @Optional() private readonly schoolTokenUsage?: SchoolTokenUsage,
+    @Optional() private readonly curriculum?: CurriculumService,
   ) {}
+
+  private provisionCurriculum(schoolId: unknown) {
+    const id = String(schoolId || '').trim();
+    if (!id || !this.curriculum) return;
+    this.curriculum.provisionSchoolCurriculum(id)
+      .catch((error) => console.warn('School curriculum provisioning failed', error));
+  }
 
   private ownerScope(req: { owner: { id: string } }) {
     return { schoolId: 'owner-school-registration', actorId: req.owner.id };
@@ -78,13 +87,15 @@ export class AuthController {
 
   @Post('owner/schools/:schoolId')
   @UseGuards(OwnerGuard)
-  updateOwnerSchool(
+  async updateOwnerSchool(
     @Param('schoolId') schoolId: string,
     @Req() req: { owner: { id: string } },
     @Body() body: any
   ) {
     if (!this.schoolManagement) throw new BadRequestException('School management is not configured.');
-    return this.schoolManagement.updateSchool(schoolId, req.owner.id, body || {});
+    const result = await this.schoolManagement.updateSchool(schoolId, req.owner.id, body || {});
+    if (body?.syllabus !== undefined) this.provisionCurriculum(schoolId);
+    return result;
   }
 
   @Post('owner/schools/:schoolId/delete')
@@ -161,6 +172,7 @@ export class AuthController {
         });
       });
     if (!res.ok) return { success: false, error: res.error };
+    this.provisionCurriculum((res.school as { id?: string } | undefined)?.id);
     return { success: true, school: res.school };
   }
 

@@ -58,6 +58,7 @@ function fixture(options: { teacher?: boolean; holdEmbedding?: boolean; holdPers
   const embeddingTexts: string[] = [];
   const tables: Record<string, Row[]> = {
     students: [{ id: studentId, name: 'Learner', class_name: 'Class 8' }],
+    schools: [{ id: studentId, syllabus: null }],
     lessons: [{ id: 'lesson', title: 'Plants', subject: 'Science', teacher_id: studentId }],
     lesson_class_visibility: [{ lesson_id: 'lesson', class_name: 'Class 8', is_visible: true }],
     teachers: [],
@@ -124,7 +125,8 @@ function fixture(options: { teacher?: boolean; holdEmbedding?: boolean; holdPers
               }
               const rows = additions || tables[table] || [];
               resolve({ data: (options.teacher && table === 'lessons') ||
-                  ['lesson_class_visibility', 'lesson_documents', 'lesson_chunks', 'teachers'].includes(table)
+                  ['lesson_class_visibility', 'lesson_documents', 'lesson_chunks', 'teachers', 'schools', 'school_curriculum_hidden_units'].includes(table) ||
+                  (table === 'lessons' && equals.some(([key]) => key.startsWith('curriculum_')))
                 ? rows.filter(matches) : rows, error: null });
             }
           };
@@ -209,6 +211,34 @@ function curriculumFixture(f: ReturnType<typeof fixture>) {
   quiz.generateForLesson = async () => ({ success: true });
   return new CurriculumService(f.db, f.embeddings, flashcards, quiz, f.llm, f.materials);
 }
+
+test('owner text upload becomes available to Home and Unit Sam without a teacher', async (t) => {
+  const f = fixture();
+  const curriculum = curriculumFixture(f);
+  f.tables.teachers = [];
+  f.tables.schools[0].syllabus = 'CBSE';
+  f.tables.lessons = [];
+  f.tables.lesson_class_visibility = [];
+  f.tables.lesson_chunks = [];
+  f.tables.lesson_documents = [];
+  f.tables.homework = [];
+  f.auth.listClassTeachers = async () => [];
+  const { id } = await curriculum.createOwnerUnit(curriculum.ownerTarget('', 'CBSE'), {
+    className: 'Class 8', subject: 'Science', title: 'Leaves', fileName: 'unit.txt',
+    text: 'Leaves use sunlight to make food.',
+  });
+  const document = f.tables.lesson_documents[0];
+  t.after(() => fs.unlinkSync(path.join(process.cwd(), 'local-data', String(document.file_url).replace(/^\//, ''))));
+  assert.equal(document.teacher_id, null);
+  assert.equal(f.tables.lesson_chunks[0].teacher_id, null);
+  const home = await f.chat.handleQuickMessage(f.studentId, 'Explain how leaves use sunlight');
+  assert.match(home.reply, /Leaves use sunlight/);
+  const unit = await f.chat.handleMessage(f.studentId, 'Explain how leaves use sunlight', { lessonId: id });
+  assert.match(unit.reply, /Leaves use sunlight/);
+  f.tables.school_curriculum_hidden_units = [{ school_id: f.studentId, lesson_id: id }];
+  await assert.rejects(f.chat.handleMessage(f.studentId, 'Explain sunlight', { lessonId: id }), /not available/);
+  assert.equal((await f.chat['loadQuickClassContext'](f.studentId, 'Class 8')).chunks.length, 0);
+});
 
 test('only reviewed or unlocked homework can reach a streaming client', async () => {
   for (const locked of [false, true]) {

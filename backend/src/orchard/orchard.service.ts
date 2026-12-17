@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { SupabaseService } from '../supabase.service';
 import { StudentAuthService } from '../auth/student-auth.service';
+import { curriculumKey, isManagedUnit, managedSchoolUnits } from '../curriculum/curriculum-scope';
 import {
   ACTIVITY_EFFECTS,
   clampPct,
@@ -130,6 +131,7 @@ export class OrchardService {
   // nav resolves the same sources, so the two always agree.
   async resolveStudentSubjectKeys(studentId: string, context?: { schoolId: string; className: string }): Promise<string[]> {
     const names = new Set<string>();
+    const { schoolId, className } = context || await this.resolveStudentContext(studentId);
 
     // Subjects registered for the student's class via their teacher(s). This is
     // what makes a freshly-registered subject (e.g. English or Biology) appear
@@ -139,7 +141,6 @@ export class OrchardService {
     // metrics must never resurrect a subject whose teacher is gone, otherwise a
     // class could show a subject nobody teaches.
     try {
-      const { schoolId, className } = context || await this.resolveStudentContext(studentId);
       if (schoolId && className) {
         const teachers = await this.studentAuth.listClassTeachers(schoolId, className);
         for (const t of teachers || []) {
@@ -149,6 +150,11 @@ export class OrchardService {
       }
     } catch {
       /* class-teacher lookup is best-effort */
+    }
+    if (schoolId && className) {
+      for (const unit of await managedSchoolUnits(this.db, schoolId)) {
+        if (curriculumKey(unit.class_name) === curriculumKey(className)) names.add(unit.subject);
+      }
     }
 
     // Normalize free-text names to canonical keys. Base subjects map to the
@@ -165,7 +171,7 @@ export class OrchardService {
   }
 
   // ─── class + school resolution ───────────────────────────────────────────────
-  private async resolveStudentContext(studentId: string): Promise<{ schoolId: string; className: string }> {
+  async resolveStudentContext(studentId: string): Promise<{ schoolId: string; className: string }> {
     // Shared resolver (DB `students` + local account store) so newly-registered
     // students resolve exactly like long-standing ones.
     const profile = await this.studentAuth.resolveStudentProfile(studentId);
@@ -225,6 +231,7 @@ export class OrchardService {
 
     const matching = (lessons || [])
       .filter((l) => normalizeSubjectKey(l.subject) === subjectKey)
+      .filter((l) => !isManagedUnit(l) || l.is_active)
       .filter((l) => {
         const lessonClass = String(l.class_name || '').trim().toLowerCase();
         // Either the lesson is tagged with this class, or it was explicitly
@@ -261,7 +268,9 @@ export class OrchardService {
     let index = 0;
     for (const lesson of matching) {
       index += 1;
-      const title = String(lesson.title || '').trim() || `${subjectLabel} ${index}`;
+      // The legacy chapter catalog is directly readable through Supabase.
+      // Managed titles are joined only for students entitled to the source unit.
+      const title = isManagedUnit(lesson) ? 'Curriculum unit' : String(lesson.title || '').trim() || `${subjectLabel} ${index}`;
       const found = byLessonId.get(String(lesson.id));
       if (found) {
         // Keep the title/order in sync if the school renamed or reordered it.
@@ -294,17 +303,22 @@ export class OrchardService {
   // Chapters are ALWAYS the uploaded curriculum — nothing more, nothing less.
   // A subject with no uploaded lessons for this class legitimately has zero
   // chapters and renders as an empty tree waiting for its first upload.
-  private async ensureChapters(subjectKey: string, className: string, snapshot?: CurriculumSnapshot): Promise<any[]> {
+  private async ensureChapters(subjectKey: string, className: string, schoolId: string, snapshot?: CurriculumSnapshot, managed?: Awaited<ReturnType<typeof managedSchoolUnits>>): Promise<any[]> {
+    snapshot ||= await this.readCurriculum();
+    const allowed = new Map((managed ?? await managedSchoolUnits(this.db, schoolId))
+      .filter((unit) => curriculumKey(unit.class_name) === curriculumKey(className))
+      .map((unit) => [unit.id, unit.title]));
+    const legacy = new Set(snapshot.lessons.filter((unit) => !isManagedUnit(unit)).map((unit) => String(unit.id)));
     const key = JSON.stringify([subjectKey, className]);
-    const pending = this.pendingChapters.get(key);
-    if (pending) return pending;
-    const request = this.chaptersFromCurriculum(subjectKey, className, snapshot);
-    this.pendingChapters.set(key, request);
-    try {
-      return await request;
-    } finally {
-      this.pendingChapters.delete(key);
+    let request = this.pendingChapters.get(key);
+    if (!request) {
+      request = this.chaptersFromCurriculum(subjectKey, className, snapshot)
+        .finally(() => this.pendingChapters.delete(key));
+      this.pendingChapters.set(key, request);
     }
+    return (await request).filter((chapter) => legacy.has(String(chapter.lesson_id)) || allowed.has(String(chapter.lesson_id)))
+      .map((chapter, index) => ({ ...chapter, title: allowed.get(String(chapter.lesson_id)) ?? chapter.title,
+        order_index: index + 1, chapter_number: index + 1 }));
   }
 
   // ─── ensure per-student profile ──────────────────────────────────────────────
@@ -436,16 +450,17 @@ export class OrchardService {
         if (!subjects.length) return;
         const filters: Array<[string, string]> = [['student_id', studentId]];
         if (subjectKey) filters.push(['subject_key', subjectKey]);
-        const [snapshot, trees, growth] = await Promise.all([
+        const [snapshot, trees, growth, managed] = await Promise.all([
           this.readCurriculum(),
           this.selectRows('orchard_trees', filters),
           this.readMastery(studentId, subjectKey),
+          managedSchoolUnits(this.db, schoolId),
         ]);
         await this.forEachSubject(subjects, async (subject) => {
           if (!byKey.has(subject.subject_key)) {
             await this.ensureSubjectRegistered(subjectEntryFor(subject.subject_key));
           }
-          const chapters = await this.ensureChapters(subject.subject_key, className, snapshot);
+          const chapters = await this.ensureChapters(subject.subject_key, className, schoolId, snapshot, managed);
           chaptersBySubject.set(subject.subject_key, chapters);
           await this.ensureTree(studentId, subject, chapters, {
             trees: trees.filter((row) => row.subject_key === subject.subject_key),
@@ -691,8 +706,8 @@ export class OrchardService {
     // Only the chapters that belong to THIS student's class count towards the
     // tree, so a curriculum change (or another grade's chapters) can never skew
     // the totals.
-    const className = await this.resolveClassName(studentId);
-    const chapters = await this.ensureChapters(subjectKey, className);
+    const { schoolId, className } = await this.resolveStudentContext(studentId);
+    const chapters = await this.ensureChapters(subjectKey, className, schoolId);
     const orderByChapter = new Map((chapters || []).map((c) => [String(c.id), Number(c.order_index || c.chapter_number || 0)]));
     const growth = (allGrowth || []).filter((g) => orderByChapter.has(String(g.chapter_id)));
 
@@ -974,7 +989,7 @@ export class OrchardService {
 
   // ─── read: full orchard overview ─────────────────────────────────────────────
   private async masteredChapters(studentId: string, subjectKey: string, className: string, resolvedChapters?: any[]): Promise<number> {
-    const chapters = resolvedChapters || await this.ensureChapters(subjectKey, className);
+    const chapters = resolvedChapters || await this.ensureChapters(subjectKey, className, (await this.resolveStudentContext(studentId)).schoolId);
     const growth = await this.readMastery(studentId, subjectKey);
     return countMasteredChapters(chapters.map((chapter) => String(chapter.id)), growth);
   }

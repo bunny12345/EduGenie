@@ -1,7 +1,8 @@
 import { Body, Controller, Delete, ForbiddenException, Get, Optional, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { SupabaseService } from '../supabase.service';
 import { AuthGuard } from '../auth/auth.guard';
-import { StudentAuthService } from '../auth/student-auth.service';
+import { normalizeGrades, StudentAuthService } from '../auth/student-auth.service';
+import { curriculumKey, curriculumRows, managedSchoolUnits } from '../curriculum/curriculum-scope';
 import { LocalFeedService } from '../shared/local-feed.service';
 import { LearningScoreService } from '../progress/learning-score.service';
 import { LlmService } from '../llm/llm.service';
@@ -1084,6 +1085,17 @@ export class TeacherController {
     const teacherLessons = Array.isArray((lessonsRes as any)?.data)
       ? (lessonsRes as any).data.filter((lesson: any) => String(lesson?.teacher_id || '') === teacherId)
       : [];
+    const assignmentClass = String(hwRow?.class_name || hwRow?.className || '');
+    if (assignmentClass) {
+      const teacher = curriculumRows<{ school_id?: string; subject?: string; grades?: string[] }>(
+        await this.db.client.from('teachers').select('school_id,subject,grades').eq('id', teacherId).limit(1))[0];
+      if (teacher?.school_id && teacher.subject &&
+          normalizeGrades(teacher.grades).some((grade) => curriculumKey(grade) === curriculumKey(assignmentClass))) {
+        teacherLessons.push(...(await managedSchoolUnits(this.db, teacher.school_id))
+          .filter((unit) => curriculumKey(unit.class_name) === curriculumKey(assignmentClass)
+            && curriculumKey(unit.subject) === curriculumKey(teacher.subject!)));
+      }
+    }
     const subjectKey = normalizeSubjectKey(String(hwRow?.subject || ''));
     const lessons = linkedLessonIds.length
       ? teacherLessons.filter((lesson: any) => linkedLessonIds.includes(String(lesson?.id || '')))

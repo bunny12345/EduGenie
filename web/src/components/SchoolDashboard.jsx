@@ -7,10 +7,8 @@ import SupportBubble from './SupportBubble';
 import StudentProgress from './StudentProgress';
 import StudentReportCard from './StudentReportCard';
 import SchoolProgressPeriod from './SchoolProgressPeriod';
+import CurriculumDocumentLink from './CurriculumDocumentLink';
 import {
-  createCurriculumLesson,
-  deleteCurriculumLesson,
-  deleteCurriculumLessonDocument,
   listCurriculumLessonDocuments,
   listCurriculumLessons,
   listCurriculumSubjects,
@@ -28,12 +26,7 @@ import {
   schoolUpdateTeacher,
   schoolResetTeacherPassword,
   schoolDeleteTeacher,
-  schoolDeduplicateTeachers,
-  updateCurriculumLesson,
-  uploadCurriculumLessonDocument,
-  saveCurriculumLessonText,
-  previewCurriculumPdfImport,
-  publishCurriculumPdfImport
+  schoolDeduplicateTeachers
 } from '../api';
 import './CurriculumContent.css';
 
@@ -260,12 +253,9 @@ export default function SchoolDashboard({ session, onLogout }) {
   const [studentActionNote, setStudentActionNote] = useState('');
   const [curriculumSubject, setCurriculumSubject] = useState('');
   const [curriculumClassName, setCurriculumClassName] = useState('');
-  const [curriculumLessonTitle, setCurriculumLessonTitle] = useState('');
-  const [curriculumLessonDescription, setCurriculumLessonDescription] = useState('');
   const [curriculumLessons, setCurriculumLessons] = useState([]);
   const [curriculumDocumentsByLesson, setCurriculumDocumentsByLesson] = useState({});
   const [curriculumLoading, setCurriculumLoading] = useState(false);
-  const [curriculumPdfUploading, setCurriculumPdfUploading] = useState(false);
   // Subject → teacher map per class. A lesson can only be filed under a subject
   // that already has a teacher for the selected class.
   const [curriculumClassMap, setCurriculumClassMap] = useState([]);
@@ -273,39 +263,6 @@ export default function SchoolDashboard({ session, onLogout }) {
   // to explain a subject that is registered but not attached to this class.
   const [curriculumAllSubjects, setCurriculumAllSubjects] = useState([]);
   const [curriculumLoadError, setCurriculumLoadError] = useState('');
-  const [curriculumPdfFiles, setCurriculumPdfFiles] = useState([]);
-  const [curriculumLessonContent, setCurriculumLessonContent] = useState('');
-  const [curriculumEditing, setCurriculumEditing] = useState(null);
-  const [curriculumRowBusy, setCurriculumRowBusy] = useState('');
-  const [curriculumConfirmDelete, setCurriculumConfirmDelete] = useState(null);
-  const [curriculumImportMode, setCurriculumImportMode] = useState(false);
-  const [curriculumImportFile, setCurriculumImportFile] = useState(null);
-  const [curriculumImportPreview, setCurriculumImportPreview] = useState(null);
-  const [curriculumImportReviewed, setCurriculumImportReviewed] = useState(false);
-  const [curriculumImportBusy, setCurriculumImportBusy] = useState('');
-  const [curriculumImportError, setCurriculumImportError] = useState('');
-  const [curriculumImportUrl, setCurriculumImportUrl] = useState('');
-  const curriculumImportRequest = useRef(0);
-  const curriculumImportInput = useRef(null);
-
-  useEffect(() => {
-    curriculumImportRequest.current++;
-    setCurriculumLessonContent('');
-    setCurriculumImportFile(null);
-    setCurriculumImportPreview(null);
-    setCurriculumImportReviewed(false);
-    setCurriculumImportError('');
-    setCurriculumImportBusy('');
-    if (curriculumImportInput.current) curriculumImportInput.current.value = '';
-  }, [curriculumClassName, curriculumSubject]);
-
-  useEffect(() => {
-    if (!curriculumImportFile) { setCurriculumImportUrl(''); return undefined; }
-    const url = URL.createObjectURL(curriculumImportFile);
-    setCurriculumImportUrl(url);
-    return () => URL.revokeObjectURL(url);
-  }, [curriculumImportFile]);
-
   const [exportFormat, setExportFormat] = useState(null);
 
   // Which sidebar page is open.
@@ -483,6 +440,9 @@ export default function SchoolDashboard({ session, onLogout }) {
     ...classOptions,
     ...GRADE_OPTIONS.map((g) => `Class ${g}`)
   ])).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const curriculumClassOptions = Array.from(new Set([
+    ...classOptions, ...Array.from({ length: 12 }, (_, i) => `Class ${i + 1}`)
+  ])).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
 
   // Subjects that already have a teacher for the selected class. Typing anything
   // else is rejected — the school must register that subject teacher first.
@@ -589,17 +549,11 @@ export default function SchoolDashboard({ session, onLogout }) {
       (b) => b.subject.toLowerCase() === String(curriculumSubject || '').trim().toLowerCase()
     ) || curriculumDefaultSubject;
 
-  const curriculumSubjectMatch = curriculumSelectedSubject?.canUpload ? curriculumSelectedSubject : null;
 
   const curriculumVisibleGroup = curriculumSelectedSubject
     ? curriculumSubjectGroups.find(
         (g) => g.subject.toLowerCase() === curriculumSelectedSubject.subject.toLowerCase()
       ) || { subject: curriculumSelectedSubject.subject, lessons: [] }
-    : null;
-
-  // What number the lesson about to be uploaded will get.
-  const curriculumNextNumber = curriculumSubjectMatch
-    ? (curriculumVisibleGroup?.lessons.length || 0) + 1
     : null;
 
   async function loadCurriculumSubjectMap() {
@@ -650,198 +604,6 @@ export default function SchoolDashboard({ session, onLogout }) {
     }
   }
 
-  async function onPreviewCurriculumPdf() {
-    if (!curriculumImportFile || !curriculumSubjectMatch) {
-      setCurriculumImportError('Choose a PDF and a subject with an assigned teacher first.');
-      return;
-    }
-    const request = ++curriculumImportRequest.current;
-    setCurriculumImportBusy('analyse');
-    setCurriculumImportError('');
-    setCurriculumImportPreview(null);
-    setCurriculumImportReviewed(false);
-    try {
-      const preview = await previewCurriculumPdfImport({
-        teacherId: curriculumSubjectMatch.teacherId, subject: curriculumSubjectMatch.subject,
-        className: curriculumClassName, fileName: curriculumImportFile.name, file: curriculumImportFile
-      });
-      if (request !== curriculumImportRequest.current) return;
-      if (!preview?.previewId || !Array.isArray(preview.lessons) || !preview.lessons.length) throw new Error('The PDF could not be divided into verified units. No units were created.');
-      setCurriculumImportPreview(preview);
-    } catch (error) {
-      if (request === curriculumImportRequest.current) setCurriculumImportError(error?.message || 'Unable to analyse this PDF.');
-    } finally {
-      if (request === curriculumImportRequest.current) setCurriculumImportBusy('');
-    }
-  }
-
-  async function onPublishCurriculumPdf() {
-    if (!curriculumImportPreview || !curriculumImportReviewed) {
-      setCurriculumImportError('Review the detected unit names and page boundaries first.');
-      return;
-    }
-    const request = ++curriculumImportRequest.current;
-    const className = curriculumClassName;
-    const subject = curriculumSubjectMatch.subject;
-    setCurriculumImportBusy('publish');
-    setCurriculumImportError('');
-    try {
-      const result = await publishCurriculumPdfImport(curriculumImportPreview.previewId);
-      if (request !== curriculumImportRequest.current) return;
-      if (!Array.isArray(result?.lessons) || !result.lessons.length || result.lessonCount !== result.lessons.length) throw new Error('The server did not confirm the imported lessons. Refresh the curriculum before retrying.');
-      setNote(`${result.lessonCount} lessons added to ${subject} · ${className}. Each lesson has its own PDF and AI Tutor content.`);
-      setCurriculumImportFile(null);
-      setCurriculumImportPreview(null);
-      setCurriculumImportReviewed(false);
-      if (curriculumImportInput.current) curriculumImportInput.current.value = '';
-      await loadCurriculumPanel({ className });
-    } catch (error) {
-      if (request === curriculumImportRequest.current) setCurriculumImportError(error?.message || 'Unable to publish these lessons.');
-    } finally {
-      if (request === curriculumImportRequest.current) setCurriculumImportBusy('');
-    }
-  }
-
-  /**
-   * One action for the admin: create the lesson and index its PDF or pasted text.
-   * Numbering, orchard chapters, flashcards and the tutor index all follow from
-   * this single upload, so there is no separate "create lesson" step.
-   */
-  async function onAddCurriculumLesson(e) {
-    e.preventDefault();
-    if (!curriculumClassName) {
-      setNote('Select a class first.');
-      return;
-    }
-    if (!curriculumSubjectMatch) {
-      setNote(`No teacher is registered for "${curriculumSelectedSubject?.subject || 'that subject'}" in ${curriculumClassName}. Add the subject teacher for this class first, then upload the lesson.`);
-      return;
-    }
-    if (!curriculumLessonTitle.trim()) {
-      setNote('Enter a unit name.');
-      return;
-    }
-    if (!curriculumPdfFiles.length && !curriculumLessonContent.trim()) {
-      setNote('Choose a unit PDF or paste the unit content.');
-      return;
-    }
-    if (curriculumLessonContent.length > 200000) {
-      setNote('Pasted unit content must be at most 200,000 characters. Split longer content into separate lessons.');
-      return;
-    }
-
-    setCurriculumPdfUploading(true);
-    setNote('');
-    let createdLessonId = '';
-    try {
-      const created = await createCurriculumLesson({
-        teacherId: curriculumSubjectMatch.teacherId,
-        subject: curriculumSubjectMatch.subject,
-        title: curriculumLessonTitle.trim(),
-        description: curriculumLessonDescription.trim() || null,
-        className: curriculumClassName,
-        isActive: true,
-        visibleClassNames: [curriculumClassName]
-      });
-      if (created?.success === false) throw new Error(created?.error || 'Unable to create the unit');
-      createdLessonId = String(created?.lesson?.id || '');
-      if (!createdLessonId) throw new Error('Unit was created without an id');
-
-      if (curriculumLessonContent.trim()) {
-        const saved = await saveCurriculumLessonText(createdLessonId, curriculumLessonContent.trim());
-        if (saved?.success === false || saved?.error) throw new Error(saved?.error || 'Unable to save the pasted unit content');
-      }
-      const errors = [];
-      for (const file of curriculumPdfFiles) {
-        const uploaded = await uploadCurriculumLessonDocument(createdLessonId, {
-          fileName: file.name,
-          file
-        });
-        if (uploaded?.success === false || uploaded?.error) errors.push(uploaded?.error || `Failed: ${file.name}`);
-      }
-
-      const lessonNumber = created?.lesson?.order_index;
-      setNote(
-        errors.length
-          ? `Unit added with warnings: ${errors.join('; ')}`
-          : `Unit ${lessonNumber || ''} "${curriculumLessonTitle.trim()}" added with ${curriculumPdfFiles.length + (curriculumLessonContent.trim() ? 1 : 0)} doc(s) to ${curriculumSubjectMatch.subject} · ${curriculumClassName}.`.replace('  ', ' ')
-      );
-      setCurriculumLessonTitle('');
-      setCurriculumLessonDescription('');
-      setCurriculumLessonContent('');
-      setCurriculumPdfFiles([]);
-      setCurriculumSubject(curriculumSubjectMatch.subject);
-      await loadCurriculumPanel();
-    } catch (e2) {
-      // Never leave a lesson behind with no content — that would show up as an
-      // empty chapter in the orchard.
-      let cleanupMessage = '';
-      if (createdLessonId && !e2?.curriculumStatusUnknown) {
-        try {
-          const deleted = await deleteCurriculumLesson(createdLessonId);
-          if (deleted?.success === false) throw new Error(deleted.error || 'Lesson cleanup failed');
-        } catch (cleanupError) {
-          cleanupMessage = ` Cleanup failed for lesson ${createdLessonId}: ${cleanupError?.message || 'unknown error'}. Remove that lesson before retrying.`;
-        }
-        await loadCurriculumPanel();
-      }
-      setNote(`${e2?.message || 'Unable to add the unit.'}${e2?.curriculumStatusUnknown ? ' Processing status is unknown. Refresh the curriculum and check this unit before retrying; it has not been deleted.' : ''}${cleanupMessage}`);
-    } finally {
-      setCurriculumPdfUploading(false);
-    }
-  }
-
-  async function onSaveCurriculumLessonEdit() {
-    const editing = curriculumEditing;
-    if (!editing?.lessonId) return;
-    if (!String(editing.title || '').trim()) {
-      setNote('Unit name cannot be empty.');
-      return;
-    }
-    setCurriculumRowBusy(editing.lessonId);
-    try {
-      const res = await updateCurriculumLesson(editing.lessonId, {
-        title: editing.title.trim(),
-        description: String(editing.description || '').trim() || null
-      });
-      if (res?.success === false) throw new Error(res?.error || 'Unable to update the unit');
-
-      if (editing.additionalFiles && editing.additionalFiles.length) {
-        for (const file of editing.additionalFiles) {
-          const uploaded = await uploadCurriculumLessonDocument(editing.lessonId, {
-            fileName: file.name,
-            file
-          });
-          if (uploaded?.success === false || uploaded?.error) throw new Error(uploaded?.error || 'Upload failed');
-        }
-      }
-
-      setNote(`Unit "${editing.title.trim()}" updated.`);
-      setCurriculumEditing(null);
-      await loadCurriculumPanel();
-    } catch (e2) {
-      setNote(e2?.message || 'Unable to update the unit.');
-    } finally {
-      setCurriculumRowBusy('');
-    }
-  }
-
-  async function onDeleteCurriculumLesson(lesson) {
-    if (!lesson?.id) return;
-    setCurriculumRowBusy(lesson.id);
-    try {
-      const res = await deleteCurriculumLesson(lesson.id);
-      if (res?.success === false) throw new Error(res?.error || 'Unable to delete the unit');
-      setNote(`Unit "${lesson.title}" deleted. Remaining units were renumbered.`);
-      setCurriculumConfirmDelete(null);
-      await loadCurriculumPanel();
-    } catch (e2) {
-      setNote(e2?.message || 'Unable to delete the unit.');
-    } finally {
-      setCurriculumRowBusy('');
-    }
-  }
-
   useEffect(() => {
     let active = true;
     // The dashboard loads silently in the background: nothing on screen
@@ -866,7 +628,7 @@ export default function SchoolDashboard({ session, onLogout }) {
         const firstClass = classes[0]?.className
           || (Array.isArray(sRes?.students) ? sRes.students : []).map((s) => String(s?.className || '').trim()).filter(Boolean)[0]
           || '';
-        if (firstClass) setCurriculumClassName(firstClass);
+        if (firstClass) setCurriculumClassName((selected) => selected || firstClass);
       } catch (e) {
         if (!active) return;
         setError(e?.message || 'Failed to load school dashboard data');
@@ -890,8 +652,6 @@ export default function SchoolDashboard({ session, onLogout }) {
     // subject map every time the class changes too.
     loadCurriculumSubjectMap();
     setCurriculumSubject('');
-    setCurriculumEditing(null);
-    setCurriculumConfirmDelete(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [curriculumClassName]);
 
@@ -900,7 +660,7 @@ export default function SchoolDashboard({ session, onLogout }) {
   // rendering the vanished class, showing no subjects at all.
   useEffect(() => {
     if (!classOptions.length) return;
-    if (classOptions.includes(curriculumClassName)) return;
+    if (curriculumClassName) return;
     setCurriculumClassName(classOptions[0]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [classOptions.join('|'), curriculumClassName]);
@@ -986,13 +746,13 @@ export default function SchoolDashboard({ session, onLogout }) {
       return;
     }
     if (!teacherSubject.trim()) {
-      setNote('Subject is required — it becomes the subject button in Curriculum Upload.');
+      setNote('Subject is required — it becomes the subject button in the curriculum.');
       return;
     }
     // Without at least one class the teacher's subject belongs to no class and
     // would never show up in the curriculum panel.
     if (!teacherGrades.length) {
-      setNote('Pick at least one class — the subject only appears in Curriculum Upload for the classes you select.');
+      setNote('Pick at least one class — the subject only appears in the curriculum for the classes you select.');
       return;
     }
     // Duplicate subject check: prevent registering the same subject for the same class
@@ -1079,7 +839,7 @@ export default function SchoolDashboard({ session, onLogout }) {
       return;
     }
     if (!editTeacherForm.grades.length) {
-      setTeacherActionNote('Pick at least one class — without it the subject disappears from Curriculum Upload.');
+      setTeacherActionNote('Pick at least one class — without it the subject disappears from the curriculum.');
       return;
     }
     setTeacherActionBusy(`edit-${teacherId}`);
@@ -1365,7 +1125,7 @@ export default function SchoolDashboard({ session, onLogout }) {
   const navItems = [
     { key: 'overview', label: 'Overview', icon: '📊' },
     { key: 'teachers', label: 'Teachers & Invites', icon: '👨‍🏫' },
-    { key: 'curriculum', label: 'Curriculum Upload', icon: '📚' },
+    { key: 'curriculum', label: 'Curriculum', icon: '📚' },
     { key: 'studentRegistration', label: 'Student Registration', icon: '🧑‍🎓' },
     { key: 'progress', label: 'Student Progress', icon: '📈' }
   ];
@@ -1380,8 +1140,8 @@ export default function SchoolDashboard({ session, onLogout }) {
       subtitle: 'Create teacher accounts manually, then search the roster, edit details and reset passwords.'
     },
     curriculum: {
-      title: 'Curriculum Upload',
-      subtitle: 'Pick a class, pick a subject, then upload PDFs or paste unit content.'
+      title: 'Curriculum',
+      subtitle: 'Browse published units by class and subject. Uploads are managed in the owner portal.'
     },
     studentRegistration: {
       title: 'Student Registration',
@@ -1677,8 +1437,7 @@ export default function SchoolDashboard({ session, onLogout }) {
             <div>
               <h3>Curriculum Content</h3>
               <p>
-                Upload PDFs or paste unit content and everything follows automatically — unit numbering,
-                the student&apos;s orchard chapters, flashcard games and the AI tutor.
+                Browse shared syllabus units and school-specific material. Uploads are managed in the owner portal.
               </p>
             </div>
             <label className="eg-cc-class">
@@ -1686,20 +1445,19 @@ export default function SchoolDashboard({ session, onLogout }) {
               <select
                 value={curriculumClassName}
                 onChange={(e) => setCurriculumClassName(e.target.value)}
-                disabled={!classOptions.length || !!curriculumImportBusy}
               >
-                {!classOptions.length ? <option value="">No classes yet</option> : null}
-                {classOptions.map((className) => (
+                <option value="">Choose a class</option>
+                {curriculumClassOptions.map((className) => (
                   <option key={className} value={className}>{className}</option>
                 ))}
               </select>
             </label>
           </div>
 
-          {!classOptions.length ? (
+          {!curriculumClassName ? (
             <div className="eg-cc-empty">
-              <strong>No classes to work with yet</strong>
-              <p>Register a teacher and assign them the classes they handle. Those classes appear here.</p>
+              <strong>Choose a class</strong>
+              <p>Published units are available even before a teacher is assigned.</p>
             </div>
           ) : (
             <>
@@ -1708,7 +1466,7 @@ export default function SchoolDashboard({ session, onLogout }) {
                 <div className="eg-cc-subjects-head">
                   <span className="eg-cc-subjects-label">Subjects in {curriculumClassName}</span>
                   {curriculumSubjectButtons.length ? (
-                    <span className="eg-cc-subjects-hint">Pick a subject to upload into and to view its units</span>
+                    <span className="eg-cc-subjects-hint">Pick a subject to view its units</span>
                   ) : null}
                 </div>
 
@@ -1722,12 +1480,9 @@ export default function SchoolDashboard({ session, onLogout }) {
                           type="button"
                           role="tab"
                           aria-selected={active}
-                          disabled={!!curriculumImportBusy}
                           className={`eg-cc-subject-btn${active ? ' is-active' : ''}${entry.canUpload ? '' : ' is-orphan'}`}
                           onClick={() => {
                             setCurriculumSubject(entry.subject);
-                            setCurriculumEditing(null);
-                            setCurriculumConfirmDelete(null);
                           }}
                           title={
                             entry.canUpload
@@ -1745,8 +1500,7 @@ export default function SchoolDashboard({ session, onLogout }) {
                   <div className="eg-cc-empty">
                     <strong>No subjects registered for {curriculumClassName}</strong>
                     <p>
-                      Subjects appear here as soon as a teacher is registered for this class. Add the subject teacher
-                      first, then come back to upload units.
+                      Subjects appear when curriculum is published for this class or a teacher is assigned.
                     </p>
                   </div>
                 )}
@@ -1794,175 +1548,6 @@ export default function SchoolDashboard({ session, onLogout }) {
 
               {curriculumSelectedSubject ? (
                 <>
-              <div className="eg-cc-upload-modes" role="group" aria-label="Curriculum upload method">
-                <button type="button" aria-pressed={!curriculumImportMode} disabled={!!curriculumImportBusy || curriculumPdfUploading} onClick={() => setCurriculumImportMode(false)}>
-                  Add one unit manually
-                </button>
-                <button type="button" aria-pressed={curriculumImportMode} disabled={!!curriculumImportBusy || curriculumPdfUploading} onClick={() => setCurriculumImportMode(true)}>
-                  <span aria-hidden="true">✦</span> Upload Multi-Unit PDF
-                </button>
-              </div>
-              {curriculumImportMode ? (
-                <section className="eg-cc-form eg-cc-import" aria-label="Multi-unit PDF upload">
-                  <div className="eg-cc-import-heading">
-                    <span className="eg-cc-import-icon" aria-hidden="true">PDF</span>
-                    <div>
-                      <h4>One PDF. Separate units.</h4>
-                      <p>Upload a book or part containing several units. Detect and review the unit names, then add them in order to {curriculumSelectedSubject.subject} · {curriculumClassName}.</p>
-                    </div>
-                  </div>
-                  <p className="eg-cc-import-safety">Sam uses only the text and diagram descriptions assigned to each unit, not the entire book. Existing units are unchanged. Diagram processing can take several minutes; keep this page open.</p>
-                  <div className="eg-cc-field">
-                    <label htmlFor="cc-multi-pdf">Multi-unit PDF (up to 100 MB)</label>
-                    <input id="cc-multi-pdf" ref={curriculumImportInput} type="file" accept="application/pdf,.pdf" disabled={!!curriculumImportBusy || !curriculumSubjectMatch}
-                      onChange={(e) => {
-                        const file = e.target.files?.[0] || null;
-                        setCurriculumImportPreview(null);
-                        setCurriculumImportReviewed(false);
-                        setCurriculumImportError('');
-                        if (file && (!/\.pdf$/i.test(file.name) || !file.size || file.size > 100 * 1024 * 1024)) {
-                          setCurriculumImportFile(null);
-                          setCurriculumImportError('Choose one PDF no larger than 100 MB.');
-                          e.target.value = '';
-                        } else setCurriculumImportFile(file);
-                      }}
-                    />
-                    <span className="eg-cc-import-hint">Use searchable PDFs with clear unit/chapter headings. Scanned pages need OCR first; units sharing a page need separate manual uploads.</span>
-                  </div>
-                  {!curriculumSubjectMatch ? <p className="eg-cc-msg is-error">Register a {curriculumSelectedSubject.subject} teacher for {curriculumClassName} before importing.</p> : null}
-                  {curriculumImportError ? <div className="eg-cc-import-error" role="alert">{curriculumImportError}</div> : null}
-                  <button type="button" className="eg-cc-primary" disabled={!curriculumImportFile || !curriculumSubjectMatch || !!curriculumImportBusy} onClick={onPreviewCurriculumPdf}>
-                    {curriculumImportBusy === 'analyse' ? 'Analysing & validating…' : 'Detect units'}
-                  </button>
-                  {curriculumImportPreview ? (
-                    <div className="eg-cc-import-preview" aria-label="Detected units">
-                      <h4>{curriculumImportPreview.lessons.length} units detected · {curriculumImportPreview.pageCount} PDF pages</h4>
-                      <p>No units have been created yet. Check each unit&apos;s first and last page before publishing. Preview expires after 15 minutes.</p>
-                      <p><a href={`${curriculumImportUrl}#page=1`} target="_blank" rel="noopener noreferrer">Review complete source PDF, including excluded pages</a></p>
-                      <div className="eg-cc-import-table">
-                        <table>
-                          <thead><tr><th>Continues as</th><th>Unit name</th><th>Source PDF pages</th><th>Review</th></tr></thead>
-                          <tbody>{curriculumImportPreview.lessons.map((lesson) => (
-                            <tr key={lesson.startPage}>
-                              <td>Unit {lesson.lessonNumber}</td><td>{lesson.title}</td><td>{lesson.startPage}–{lesson.endPage}</td>
-                              <td><a href={`${curriculumImportUrl}#page=${lesson.startPage}`} target="_blank" rel="noopener noreferrer">Open first page</a>{' · '}<a href={`${curriculumImportUrl}#page=${lesson.endPage}`} target="_blank" rel="noopener noreferrer">Last page</a></td>
-                            </tr>
-                          ))}</tbody>
-                        </table>
-                      </div>
-                      {curriculumImportPreview.excludedPages?.length ? <p className="eg-cc-import-excluded">Not imported: PDF pages {curriculumImportPreview.excludedPages.join(', ')}. Check that these are only cover/contents/end-matter pages.</p> : null}
-                      <label className="eg-cc-import-review">
-                        <input type="checkbox" checked={curriculumImportReviewed} disabled={!!curriculumImportBusy} onChange={(e) => setCurriculumImportReviewed(e.target.checked)} />
-                        <span>I checked the unit names, page boundaries and excluded pages. Each unit contains only the pages that belong to it.</span>
-                      </label>
-                      <button type="button" className="eg-cc-primary" disabled={!curriculumImportReviewed || !!curriculumImportBusy} onClick={onPublishCurriculumPdf}>
-                        {curriculumImportBusy === 'publish' ? 'Creating separate lessons…' : `Create ${curriculumImportPreview.lessons.length} units`}
-                      </button>
-                    </div>
-                  ) : null}
-                </section>
-              ) : (
-              <form className="eg-cc-form" onSubmit={onAddCurriculumLesson}>
-                <div className="eg-cc-field">
-                  <label>Subject</label>
-                  {curriculumSubjectMatch ? (
-                    <p className="eg-cc-msg is-ok">
-                      <span aria-hidden="true">✓</span>
-                      <span>
-                        <strong>{curriculumSubjectMatch.teacherName}</strong> teaches {curriculumSubjectMatch.subject} for{' '}
-                        {curriculumClassName}. This lesson will be filed under them.
-                      </span>
-                    </p>
-                  ) : (
-                    <p className="eg-cc-msg is-error">
-                      <span aria-hidden="true">!</span>
-                      <span>
-                        Students in {curriculumClassName} see <strong>{curriculumSelectedSubject.subject}</strong>, but no{' '}
-                        {curriculumSelectedSubject.subject} teacher is registered for this class yet. Register the subject
-                        teacher for {curriculumClassName} first — then units can be uploaded here.
-                      </span>
-                    </p>
-                  )}
-                </div>
-
-                <div className="eg-cc-field">
-                  <label htmlFor="cc-title">Unit name</label>
-                  <input
-                    id="cc-title"
-                    value={curriculumLessonTitle}
-                    onChange={(e) => setCurriculumLessonTitle(e.target.value)}
-                    placeholder="e.g. The Best Christmas Present in the World"
-                  />
-                </div>
-
-                <div className="eg-cc-field">
-                  <label htmlFor="cc-desc">Description <em>(optional)</em></label>
-                  <textarea
-                    id="cc-desc"
-                    rows={2}
-                    value={curriculumLessonDescription}
-                    onChange={(e) => setCurriculumLessonDescription(e.target.value)}
-                    placeholder="A short note for teachers about this unit"
-                  />
-                </div>
-
-                <div className="eg-cc-field">
-                  <label htmlFor="cc-pdf">Unit PDFs (up to 100 MB each; unit content, revision notes, question banks, etc.)</label>
-                  <input
-                    id="cc-pdf"
-                    type="file"
-                    accept="application/pdf"
-                    multiple
-                    onChange={(e) => {
-                      const files = Array.from(e.target.files || []);
-                      if (files.some((file) => !/\.pdf$/i.test(file.name) || !file.size || file.size > 100 * 1024 * 1024)) {
-                        setNote('Choose PDFs no larger than 100 MB each.');
-                        setCurriculumPdfFiles([]);
-                        e.target.value = '';
-                      } else setCurriculumPdfFiles(files);
-                    }}
-                  />
-                  <span className="eg-cc-import-hint">New PDFs include diagram understanding for Sam. Image processing can take several minutes; keep this page open. Sam does not display the images. Scanned PDFs need OCR first.</span>
-                  {curriculumPdfFiles.length > 1 && (
-                    <span className="eg-cc-file-count">{curriculumPdfFiles.length} files selected</span>
-                  )}
-                </div>
-
-                <div className="eg-cc-field eg-cc-paste">
-                  <label htmlFor="cc-content">Or paste unit content <em>(no PDF required)</em></label>
-                  <p id="cc-content-help">Paste only this lesson&apos;s teaching content, including any questions or examples. Sam will use it as this lesson&apos;s source material. You can also attach PDFs above.</p>
-                  <textarea
-                    id="cc-content"
-                    rows={8}
-                    value={curriculumLessonContent}
-                    onChange={(e) => setCurriculumLessonContent(e.target.value)}
-                    placeholder="Copy and paste the complete content of this unit here..."
-                    aria-describedby="cc-content-help"
-                    disabled={curriculumPdfUploading}
-                  />
-                  <span className="eg-cc-content-count">{curriculumLessonContent.length.toLocaleString()} / 200,000 characters · Saved as a text document and indexed for Sam</span>
-                  {curriculumLessonContent.length > 200000 ? (
-                    <span className="eg-cc-import-error" role="alert">This content exceeds 200,000 characters. Nothing has been truncated; split it into separate units before saving.</span>
-                  ) : null}
-                </div>
-
-                <div className="eg-cc-submit">
-                  <button
-                    type="submit"
-                    className="eg-cc-primary"
-                    disabled={curriculumPdfUploading || !curriculumSubjectMatch || !curriculumLessonTitle.trim() || curriculumLessonContent.length > 200000 || (!curriculumPdfFiles.length && !curriculumLessonContent.trim())}
-                  >
-                    {curriculumPdfUploading ? 'Adding unit…' : 'Add Unit'}
-                  </button>
-                  {curriculumNextNumber ? (
-                    <span className="eg-cc-nextnum">
-                      Saves as unit <strong>{curriculumNextNumber}</strong> of {curriculumSubjectMatch.subject} · {curriculumClassName}
-                    </span>
-                  ) : null}
-                </div>
-              </form>
-              )}
-
               <div className="eg-cc-library">
                 <div className="eg-cc-library-head">
                   <h4>
@@ -1979,117 +1564,28 @@ export default function SchoolDashboard({ session, onLogout }) {
                         ? `No ${curriculumSelectedSubject.subject} lessons for ${curriculumClassName} yet`
                         : `Nothing uploaded for ${curriculumClassName} yet`}
                     </strong>
-                    <p>Add the first unit above — it will be saved as unit 1 and appear here.</p>
+                    <p>Units published for this class will appear here.</p>
                   </div>
                 ) : (
                   <>
                     <ul className="eg-cc-lessons">
                       {(curriculumVisibleGroup?.lessons || []).map((lesson, index) => {
                         const docs = curriculumDocumentsByLesson[String(lesson.id)] || [];
-                        const isEditing = curriculumEditing?.lessonId === lesson.id;
-                        const isConfirming = curriculumConfirmDelete === lesson.id;
-                        const busyRow = curriculumRowBusy === lesson.id;
                         return (
                           <li key={lesson.id} className="eg-cc-lesson">
                             <span className="eg-cc-num">{index + 1}</span>
                             <div className="eg-cc-lesson-body">
-                              {isEditing ? (
-                                <div className="eg-cc-edit">
-                                  <input
-                                    value={curriculumEditing.title}
-                                    onChange={(e) => setCurriculumEditing((c) => ({ ...c, title: e.target.value }))}
-                                    placeholder="Unit name"
-                                  />
-                                  <textarea
-                                    rows={2}
-                                    value={curriculumEditing.description}
-                                    onChange={(e) => setCurriculumEditing((c) => ({ ...c, description: e.target.value }))}
-                                    placeholder="Description (optional)"
-                                  />
-                                  <label className="eg-cc-replace">
-                                    <span>Add more documents (revision notes, question banks, etc.)</span>
-                                    <input
-                                      type="file"
-                                      accept="application/pdf"
-                                      multiple
-                                      onChange={(e) => setCurriculumEditing((c) => ({ ...c, additionalFiles: Array.from(e.target.files || []) }))}
-                                    />
-                                  </label>
-                                  <div className="eg-cc-edit-actions">
-                                    <button type="button" className="eg-cc-primary" onClick={onSaveCurriculumLessonEdit} disabled={busyRow}>
-                                      {busyRow ? 'Saving…' : 'Save changes'}
-                                    </button>
-                                    <button type="button" className="eg-cc-ghost" onClick={() => setCurriculumEditing(null)} disabled={busyRow}>
-                                      Cancel
-                                    </button>
-                                  </div>
-                                </div>
-                              ) : (
-                                <>
-                                  <strong className="eg-cc-lesson-title">{lesson.title}</strong>
-                                  {lesson.description ? <p className="eg-cc-lesson-desc">{lesson.description}</p> : null}
-                                  <ul className="eg-cc-docs">
-                                    {docs.map((doc) => (
-                                      <li key={doc.id} className={`eg-cc-doc is-${doc.extraction_status || 'pending'}`}>
-                                        <a href={doc.file_url} target="_blank" rel="noreferrer">{doc.file_name}</a>
-                                        <span className="eg-cc-doc-status">{doc.extraction_status || 'pending'}</span>
-                                        <button
-                                          type="button"
-                                          className="eg-cc-doc-remove"
-                                          title="Remove this document"
-                                          disabled={!!curriculumRowBusy}
-                                          onClick={async () => {
-                                            setCurriculumRowBusy(lesson.id);
-                                            try {
-                                              await deleteCurriculumLessonDocument(lesson.id, doc.id);
-                                              await loadCurriculumPanel();
-                                            } catch (err) {
-                                              setNote(err?.message || 'Failed to remove document');
-                                            } finally {
-                                              setCurriculumRowBusy('');
-                                            }
-                                          }}
-                                        >✕</button>
-                                      </li>
-                                    ))}
-                                    {!docs.length ? <li className="eg-cc-doc is-missing">No PDF attached</li> : null}
-                                  </ul>
-                                </>
-                              )}
+                              <strong className="eg-cc-lesson-title">{lesson.title}</strong>
+                              {lesson.description && <p className="eg-cc-lesson-desc">{lesson.description}</p>}
+                              <ul className="eg-cc-docs">
+                                {docs.map((doc) => (
+                                  <li key={doc.id} className="eg-cc-doc">
+                                    <CurriculumDocumentLink document={doc} lessonId={lesson.id} onError={setCurriculumLoadError} />
+                                  </li>
+                                ))}
+                                {!docs.length && <li className="eg-cc-doc is-missing">No document attached</li>}
+                              </ul>
                             </div>
-
-                            {!isEditing ? (
-                              <div className="eg-cc-actions">
-                                {isConfirming ? (
-                                  <>
-                                    <button type="button" className="eg-cc-danger" onClick={() => onDeleteCurriculumLesson(lesson)} disabled={busyRow}>
-                                      {busyRow ? 'Deleting…' : 'Confirm delete'}
-                                    </button>
-                                    <button type="button" className="eg-cc-ghost" onClick={() => setCurriculumConfirmDelete(null)} disabled={busyRow}>
-                                      Cancel
-                                    </button>
-                                  </>
-                                ) : (
-                                  <>
-                                    <button
-                                      type="button"
-                                      className="eg-cc-ghost"
-                                      onClick={() => setCurriculumEditing({
-                                        lessonId: lesson.id,
-                                        title: lesson.title || '',
-                                        description: lesson.description || '',
-                                        additionalFiles: []
-                                      })}
-                                    >
-                                      Edit
-                                    </button>
-                                    <button type="button" className="eg-cc-ghost is-danger" onClick={() => setCurriculumConfirmDelete(lesson.id)}>
-                                      Delete
-                                    </button>
-                                  </>
-                                )}
-                              </div>
-                            ) : null}
                           </li>
                         );
                       })}
