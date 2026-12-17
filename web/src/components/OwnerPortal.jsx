@@ -5,6 +5,11 @@ import TechnicalSupport from './TechnicalSupport';
 import SchoolEnquiriesInbox from './SchoolEnquiriesInbox';
 import RegistrationContactField, { EMPTY_REGISTRATION_PHONE, isRegistrationVerified, registrationPhoneNumber } from './RegistrationContactField';
 import OwnerSchoolManagement from './OwnerSchoolManagement';
+import OwnerDashboard from './OwnerDashboard';
+
+function clearOwnerHash() {
+  if (window.location.hash) window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
+}
 
 function OwnerPasswordField({ label, ...inputProps }) {
   const id = useId();
@@ -45,7 +50,6 @@ export default function OwnerPortal() {
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [ownerTab, setOwnerTab] = useState('schools');
   const epoch = useRef(0);
 
   useEffect(() => () => {
@@ -66,7 +70,7 @@ export default function OwnerPortal() {
     setQr('');
     setCode('');
     setBusy(false);
-    setOwnerTab('schools');
+    clearOwnerHash();
   }, []);
 
   const signOut = useCallback(async (message = '') => {
@@ -160,8 +164,21 @@ export default function OwnerPortal() {
       setSession({ ...data, expires_at: Math.floor(Date.now() / 1000) + data.expires_in });
       setQr('');
       setCode('');
+      clearOwnerHash();
       setPhase('register');
     });
+  }
+
+  if (client && phase === 'register') {
+    const token = session.access_token;
+    return <OwnerDashboard token={token} email={session.user?.email || email.trim()} onSignOut={signOut}
+      renderSection={(section) => (
+        section === 'support-inbox' ? <TechnicalSupport ownerToken={token} onAuthError={signOut} /> :
+          section === 'school-enquiries' ? <SchoolEnquiriesInbox token={token} onAuthError={signOut} /> :
+            section === 'registered-schools' ? <OwnerSchoolManagement token={token} onSessionExpired={signOut} /> :
+              <OwnerSchoolRegistration token={token} onSessionExpired={signOut} />
+      )}
+    />;
   }
 
   return (
@@ -170,12 +187,7 @@ export default function OwnerPortal() {
         <header className="rg-head">
           <img src="/logo.png" alt="AcademiX" className="rg-logo" />
           <p className="rg-kicker">Private owner access</p>
-          <h1>{phase === 'register'
-            ? ownerTab === 'support' ? 'Support Inbox'
-              : ownerTab === 'enquiries' ? 'School enquiries'
-                : ownerTab === 'manage' ? 'Registered schools'
-                  : 'Register a school'
-            : 'AcademiX Owner'}</h1>
+          <h1>AcademiX Owner</h1>
           <p>Only the configured owner can register schools. Authenticator verification is required.</p>
         </header>
         {!client ? (
@@ -186,19 +198,6 @@ export default function OwnerPortal() {
             <OwnerPasswordField label="Password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
             <button type="submit" className="rg-submit" disabled={busy}>{busy ? 'Signing in...' : 'Owner sign in'}</button>
           </form>
-        ) : phase === 'register' ? (
-          <>
-            <nav className="eg-owner-tabs" aria-label="Owner tools">
-              <button type="button" aria-pressed={ownerTab === 'schools'} onClick={() => setOwnerTab('schools')}>Register school</button>
-              <button type="button" aria-pressed={ownerTab === 'manage'} onClick={() => setOwnerTab('manage')}>Registered schools</button>
-              <button type="button" aria-pressed={ownerTab === 'support'} onClick={() => setOwnerTab('support')}>Support Inbox</button>
-              <button type="button" aria-pressed={ownerTab === 'enquiries'} onClick={() => setOwnerTab('enquiries')}>School enquiries</button>
-            </nav>
-            {ownerTab === 'support' ? <TechnicalSupport ownerToken={session.access_token} onAuthError={signOut} /> :
-              ownerTab === 'enquiries' ? <SchoolEnquiriesInbox token={session.access_token} onAuthError={signOut} /> :
-              ownerTab === 'manage' ? <OwnerSchoolManagement token={session.access_token} onSessionExpired={signOut} /> :
-              <OwnerSchoolRegistration token={session.access_token} onSessionExpired={signOut} />}
-          </>
         ) : (
           <form className="rg-form" onSubmit={verify}>
             {phase === 'setup' ? (

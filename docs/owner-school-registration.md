@@ -57,7 +57,8 @@ accounts do not become owners merely by signing in.
 1. Open `https://academix.now/owner`.
 2. Sign in with your **owner** email and password.
 3. Enter the current six-digit code from your authenticator app.
-4. Fill in the school name, branch, location, school administrator email and
+4. Open **Register school** from the owner dashboard sidebar. Fill in the school
+   name, branch, location, school administrator email and
    a new school password (at least eight characters).
 5. Select **Send school verification code**. The code goes to the **school's
    email**, not necessarily your owner email. The existing email service must
@@ -75,6 +76,21 @@ accounts do not become owners merely by signing in.
 The owner session is memory-only, separate from `AcademiX.session`. Refreshing
 the page requires signing in and completing MFA again. Token expiry also returns
 you to owner sign-in; there is no silent refresh that bypasses that UI check.
+
+After MFA, the dashboard shows school, student and teacher totals and the most
+recently registered schools from the owner school directory. Use the sidebar
+to open **Register school**, **Registered schools**, **Support Inbox** or
+**School enquiries** without leaving `/owner`. Section navigation uses URL
+hashes; signing out clears the selected section.
+
+**Registered schools** also shows recorded input and output tokens per school
+for the current UTC day and the preceding 29 days. Tracking starts after
+applying [the additive token usage migration](../backend/db/migrations/20261217_school_token_usage.sql)
+and deploying the backend with its existing Supabase service role. No historical
+usage is backfilled. Counts come from OpenAI chat/embedding and Ollama chat
+responses that report usage on an authenticated school-scoped request. Public,
+owner and unscoped jobs, speech/audio, and requests without provider counts are
+not included. This is a usage report, not a billing statement or a quota.
 
 The school email OTP proves access to the school's inbox. It is separate from
 your owner authenticator code and never substitutes for owner MFA.

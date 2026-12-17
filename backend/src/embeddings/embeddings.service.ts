@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import * as crypto from 'crypto';
 import fetch from 'node-fetch';
+import { recordSchoolTokenUsage } from '../shared/school-token-usage';
 
 @Injectable()
 export class EmbeddingsService {
@@ -94,6 +95,7 @@ export class EmbeddingsService {
           body: JSON.stringify({ input: trimmed, model })
         });
         const data: any = await res.json();
+        if (res.ok) recordSchoolTokenUsage(data?.usage?.prompt_tokens, 0);
         if (data && data.data && data.data[0] && Array.isArray(data.data[0].embedding)) {
           const emb = data.data[0].embedding as number[];
           // If the model produces a different dim, down/up-sample to targetDim by pooling.

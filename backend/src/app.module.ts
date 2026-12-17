@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { APP_INTERCEPTOR } from '@nestjs/core';
 import { RequestPerformanceInterceptor } from './shared/request-performance';
+import { SchoolTokenUsage, SchoolTokenUsageInterceptor } from './shared/school-token-usage';
 import { ExamControlModule } from './exams/exam-control.module';
 import { ChatModule } from './chat/chat.module';
 import { DashboardController } from './controllers/dashboard.controller';
@@ -76,6 +77,6 @@ import { SchoolManagementService } from './auth/school-management.service';
     AttendanceController,
     TimetableController
   ],
-  providers: [{ provide: APP_INTERCEPTOR, useClass: RequestPerformanceInterceptor }, SupabaseService, AuthGuard, OwnerAuthService, OwnerGuard, OwnerIdentityGuard, StudentAuthService, SchoolManagementService, EmailService, RegistrationPhoneService, RegistrationEmailService, PasswordResetService, CurriculumService, EmbeddingsService, OrchardService, FlashcardsService, QuizRushService, LlmService, LearningScoreService, SupportService, VisitorService, FcmService, StudentDigestService, NotificationsService, AbsenceEmailService]
+  providers: [{ provide: APP_INTERCEPTOR, useClass: RequestPerformanceInterceptor }, { provide: APP_INTERCEPTOR, useClass: SchoolTokenUsageInterceptor }, SchoolTokenUsage, SupabaseService, AuthGuard, OwnerAuthService, OwnerGuard, OwnerIdentityGuard, StudentAuthService, SchoolManagementService, EmailService, RegistrationPhoneService, RegistrationEmailService, PasswordResetService, CurriculumService, EmbeddingsService, OrchardService, FlashcardsService, QuizRushService, LlmService, LearningScoreService, SupportService, VisitorService, FcmService, StudentDigestService, NotificationsService, AbsenceEmailService]
 })
 export class AppModule {}

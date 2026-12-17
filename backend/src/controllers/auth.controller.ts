@@ -5,6 +5,7 @@ import { RegistrationPhoneService } from '../auth/registration-phone.service';
 import { PasswordResetService } from '../auth/password-reset.service';
 import { SchoolManagementService } from '../auth/school-management.service';
 import { AuthGuard } from '../auth/auth.guard';
+import { SchoolTokenUsage } from '../shared/school-token-usage';
 
 type ClientRequest = { ip?: string; headers?: Record<string, string | string[] | undefined> };
 
@@ -23,7 +24,8 @@ export class AuthController {
     private readonly studentAuth: StudentAuthService,
     private readonly registrationPhone: RegistrationPhoneService,
     private readonly passwordReset: PasswordResetService,
-    @Optional() private readonly schoolManagement?: SchoolManagementService
+    @Optional() private readonly schoolManagement?: SchoolManagementService,
+    @Optional() private readonly schoolTokenUsage?: SchoolTokenUsage,
   ) {}
 
   private ownerScope(req: { owner: { id: string } }) {
@@ -65,6 +67,13 @@ export class AuthController {
   listOwnerSchools() {
     if (!this.schoolManagement) throw new BadRequestException('School management is not configured.');
     return this.schoolManagement.listSchools();
+  }
+
+  @Get('owner/schools/token-usage')
+  @UseGuards(OwnerGuard)
+  async listOwnerSchoolTokenUsage() {
+    if (!this.schoolTokenUsage) throw new BadRequestException('School token usage is not configured.');
+    return { success: true, usage: await this.schoolTokenUsage.summary() };
   }
 
   @Post('owner/schools/:schoolId')

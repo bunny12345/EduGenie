@@ -4,6 +4,7 @@ import { performance } from 'perf_hooks';
 import { CallHandler, ExecutionContext, Injectable, NestInterceptor } from '@nestjs/common';
 import { Observable, finalize, tap } from 'rxjs';
 import { Response } from 'express';
+import { recordSchoolTokenUsage } from './school-token-usage';
 
 type Stage = 'chat_context' | 'chat_model' | 'homework_safety' | 'speech_script' |
   'speech_verification' | 'tts_audio' | 'transcription' | 'history_reads' |
@@ -82,6 +83,10 @@ export async function measurePerformanceStage<T>(stage: Stage, work: () => Promi
 }
 
 export function recordModelUsage(model: string, usage: unknown): void {
+  if (usage && typeof usage === 'object') {
+    const data = usage as Record<string, unknown>;
+    recordSchoolTokenUsage(data.prompt_tokens, data.completion_tokens);
+  }
   storage.getStore()?.modelUsage(model, usage);
 }
 

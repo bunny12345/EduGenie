@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   listOwnerSchools,
+  listOwnerSchoolTokenUsage,
   updateOwnerSchool,
   deleteOwnerSchool,
   requestOwnerSchoolEmailCode,
@@ -28,6 +29,11 @@ export default function OwnerSchoolManagement({ token, onSessionExpired }) {
   const [editing, setEditing] = useState(null);
   const [deleting, setDeleting] = useState(null);
   const [confirmation, setConfirmation] = useState('');
+  const [query, setQuery] = useState('');
+  const [sort, setSort] = useState('recent');
+  const [usage, setUsage] = useState(null);
+  const [usageError, setUsageError] = useState('');
+  const [usageRefresh, setUsageRefresh] = useState(0);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -46,6 +52,29 @@ export default function OwnerSchoolManagement({ token, onSessionExpired }) {
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    let active = true;
+    async function loadUsage() {
+      try {
+        const result = await listOwnerSchoolTokenUsage(token);
+        if (!Array.isArray(result?.usage)) throw new Error('Invalid token usage response.');
+        if (active) setUsage(new Map(result.usage.map((row) => [row.schoolId, row])));
+      } catch (e) {
+        if (!active) return;
+        if (isAuthError(e)) await onSessionExpired(e.message);
+        else setUsageError(e.message || 'Could not load token usage.');
+      }
+    }
+    loadUsage();
+    return () => { active = false; };
+  }, [token, onSessionExpired, usageRefresh]);
+
+  function refreshUsage() {
+    setUsage(null);
+    setUsageError('');
+    setUsageRefresh((value) => value + 1);
+  }
 
   function beginEdit(school) {
     if (editing?.id === school.id) {
@@ -245,31 +274,65 @@ export default function OwnerSchoolManagement({ token, onSessionExpired }) {
     }
   }
 
+  const tokenTotal = (schoolId) => {
+    const row = usage?.get(schoolId);
+    return row ? row.inputTokens + row.outputTokens : 0;
+  };
+  const visibleSchools = schools.filter((school) =>
+    [school.schoolName, school.branch, school.location, school.email]
+      .some((value) => value?.toLowerCase().includes(query.trim().toLowerCase())) ||
+      school.id === editing?.id || school.id === deleting?.id);
+  if (sort === 'usage' && usage) visibleSchools.sort((a, b) => tokenTotal(b.id) - tokenTotal(a.id));
+  if (sort === 'name') visibleSchools.sort((a, b) => (a.schoolName || '').localeCompare(b.schoolName || ''));
+  const stats = [
+    ['Registered schools', schools.length],
+    ['Students', schools.reduce((total, school) => total + Number(school.studentCount || 0), 0)],
+    ['Teachers', schools.reduce((total, school) => total + Number(school.teacherCount || 0), 0)],
+    ['AI tokens · 30 days', usage && !usageError ? schools.reduce((total, school) => total + tokenTotal(school.id), 0) : null],
+  ];
+
   return (
     <section className="eg-owner-school-management">
       <div className="eg-owner-school-header">
         <div>
           <span className="eg-owner-school-eyebrow">Owner administration</span>
-          <h2>Registered schools</h2>
-          <p>View, edit or permanently remove an individual school.</p>
+          <h2>School directory &amp; usage</h2>
+          <p>Manage your schools and compare AI token usage over the last 30 UTC days.</p>
         </div>
-        <button type="button" className="eg-owner-school-refresh" disabled={loading || !!busy} onClick={load}>
+        <button type="button" className="eg-owner-school-refresh" disabled={loading || !!busy} onClick={() => { load(); refreshUsage(); }}>
           {loading ? 'Refreshing...' : 'Refresh'}
         </button>
       </div>
       {note ? <p className="rg-otp-note" role="status">{note}</p> : null}
       {error ? <p className="rg-error" role="alert">{error}</p> : null}
+      <dl className="eg-owner-directory-stats" aria-label="School directory totals">
+        {stats.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{loading || error || value === null ? '—' : value.toLocaleString()}</dd></div>)}
+      </dl>
+      <p className="eg-owner-directory-caption">AI token totals cover the current UTC day and the previous 29 days, starting from when tracking was enabled.</p>
+      {usageError ? <div className="eg-owner-dash-error" role="alert">
+        <span>{usageError}</span><button type="button" className="eg-owner-dash-link" onClick={refreshUsage}>Retry token usage</button>
+      </div> : null}
+      <div className="eg-owner-directory-filters">
+        <label>Search schools<input type="search" placeholder="School, location or email" value={query} onChange={(e) => setQuery(e.target.value)} /></label>
+        <label>Sort by<select value={sort} onChange={(e) => setSort(e.target.value)}>
+          <option value="recent">Newest registered</option>
+          <option value="name">School name</option>
+          <option value="usage" disabled={!usage || Boolean(usageError)}>Highest token usage</option>
+        </select></label>
+      </div>
 
       {loading ? (
         <div className="eg-owner-school-list" aria-label="Registered schools list">
           <div className="eg-owner-school-skeleton" />
           <div className="eg-owner-school-skeleton" />
         </div>
-      ) : schools.length === 0 ? (
+      ) : error && schools.length === 0 ? null : schools.length === 0 ? (
         <p className="eg-owner-school-empty">No schools are registered yet.</p>
+      ) : visibleSchools.length === 0 ? (
+        <p className="eg-owner-school-empty">No schools match your search.</p>
       ) : (
         <div className="eg-owner-school-list">
-          {schools.map((school) => (
+          {visibleSchools.map((school) => (
             <article className="eg-owner-school-card" key={school.id}>
               <div className="eg-owner-school-details">
                 <h3>{school.schoolName || 'Unnamed school'}</h3>
@@ -278,6 +341,11 @@ export default function OwnerSchoolManagement({ token, onSessionExpired }) {
                 <p><strong>Email:</strong> {school.email || 'Not set'}</p>
                 <p><strong>Phone:</strong> {school.phone || 'Not set'}</p>
                 <p className="eg-owner-school-counts">{Number(school.teacherCount || 0)} teachers · {Number(school.studentCount || 0)} students</p>
+              </div>
+              <div className="eg-owner-directory-usage" role="group" aria-label={`${school.schoolName || 'School'} token usage`}>
+                <span>AI tokens · Last 30 days</span>
+                <strong>{usage && !usageError ? tokenTotal(school.id).toLocaleString() : '—'}</strong>
+                {usage && !usageError ? <small>{(usage.get(school.id)?.inputTokens ?? 0).toLocaleString()} input · {(usage.get(school.id)?.outputTokens ?? 0).toLocaleString()} output</small> : null}
               </div>
               <div className="eg-owner-school-actions">
                 <button type="button" className="eg-owner-school-edit" disabled={!!busy} onClick={() => beginEdit(school)}>Edit</button>

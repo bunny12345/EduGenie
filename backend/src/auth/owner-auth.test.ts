@@ -10,6 +10,9 @@ import { OwnerGuard, OwnerIdentityGuard } from './owner.guard';
 import { StudentAuthService } from './student-auth.service';
 import { RegistrationPhoneService } from './registration-phone.service';
 import { PasswordResetService } from './password-reset.service';
+import { SupabaseService } from '../supabase.service';
+import { ExamControlService } from '../exams/exam-control.service';
+import { SchoolTokenUsage } from '../shared/school-token-usage';
 
 function envelope(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected a JSON response object');
@@ -47,6 +50,7 @@ test('school registration requires the configured Supabase owner and verified TO
     }) },
   } });
   let registrations = 0;
+  let usageReads = 0;
   const schoolResult = () => {
     registrations += 1;
     return { ok: true, token: 'school-token-must-not-leak', school: { id: 'new-school', schoolName: 'Test school' } };
@@ -56,6 +60,12 @@ test('school registration requires the configured Supabase owner and verified TO
     providers: [
       OwnerGuard, OwnerIdentityGuard,
       { provide: OwnerAuthService, useValue: ownerAuth },
+      { provide: SupabaseService, useValue: {} },
+      { provide: ExamControlService, useValue: {} },
+      { provide: SchoolTokenUsage, useValue: { summary: () => {
+        usageReads++;
+        return [{ schoolId: 'school-a', inputTokens: 10, outputTokens: 2 }];
+      } } },
       { provide: RegistrationPhoneService, useValue: {
         normalize: () => '+919876543210',
         request: () => ({ success: true, challengeId: 'school-phone' }),
@@ -101,6 +111,16 @@ test('school registration requires the configured Supabase owner and verified TO
     assert.equal(response.status, 200);
     assert.equal(envelope(await response.json()).mfaVerified, false);
     assert.equal((await request('owner/access', otherUser, 'GET')).status, 403);
+  });
+  await t.test('token usage totals are returned only to the MFA-verified owner', async () => {
+    for (const [token, expected] of [[undefined, 401], [otherUser, 403], [ownerPasswordOnly, 403], [removedFactor, 403]] as const) {
+      assert.equal((await request('owner/schools/token-usage', token, 'GET')).status, expected);
+    }
+    assert.equal(usageReads, 0);
+    const response = await request('owner/schools/token-usage', ownerMfa, 'GET');
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { success: true, usage: [{ schoolId: 'school-a', inputTokens: 10, outputTokens: 2 }] });
+    assert.equal(usageReads, 1);
   });
   await t.test('MFA owner can register without receiving a school login token', async () => {
     assert.equal((await request('school/register', ownerMfa)).status, 400);

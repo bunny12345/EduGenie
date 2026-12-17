@@ -3,6 +3,7 @@ import fetch from 'node-fetch';
 import { Readable } from 'stream';
 import { readOpenAiStream } from './openai-stream';
 import { recordModelUsage, startPerformanceStage } from '../shared/request-performance';
+import { recordSchoolTokenUsage } from '../shared/school-token-usage';
 
 @Injectable()
 export class LlmService {
@@ -35,6 +36,7 @@ export class LlmService {
 
       if (res.ok) {
         const data: any = await res.json();
+        recordSchoolTokenUsage(data?.prompt_eval_count, data?.eval_count);
         const reply = data?.message?.content || data?.response;
         return { ok: !!reply, reply: reply ? String(reply).trim() : '' };
       }

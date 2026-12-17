@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import OwnerPortal from './OwnerPortal';
 import RoleGateway from './RoleGateway';
 import { createOwnerClient } from '../ownerAuthClient';
@@ -10,8 +10,10 @@ import {
   requestSchoolPhoneCode,
   verifySchoolPhoneCode,
   listOwnerSchools,
-  updateOwnerSchool,
-  deleteOwnerSchool
+  listOwnerSchoolTokenUsage,
+  deleteOwnerSchool,
+  listSupportTickets,
+  listSchoolEnquiries
 } from '../api';
 
 jest.mock('../ownerAuthClient', () => ({ createOwnerClient: jest.fn() }));
@@ -22,13 +24,18 @@ jest.mock('../api', () => ({
   requestSchoolPhoneCode: jest.fn(),
   verifySchoolPhoneCode: jest.fn(),
   listOwnerSchools: jest.fn(),
+  listOwnerSchoolTokenUsage: jest.fn(),
   updateOwnerSchool: jest.fn(),
   deleteOwnerSchool: jest.fn(),
+  listSupportTickets: jest.fn(),
+  listSchoolEnquiries: jest.fn(),
 }));
 
 let client;
 beforeEach(() => {
   jest.clearAllMocks();
+  window.history.replaceState(null, '', '/owner');
+  jest.spyOn(window, 'scrollTo').mockImplementation(() => {});
   client = { auth: {
     signInWithPassword: jest.fn().mockResolvedValue({
       data: { session: { access_token: 'password-only-token', expires_at: Math.floor(Date.now() / 1000) + 3600 } },
@@ -46,11 +53,19 @@ beforeEach(() => {
   } };
   createOwnerClient.mockReturnValue(client);
   getOwnerAccess.mockImplementation(async (token) => ({ success: true, mfaVerified: token === 'mfa-token' }));
+  listOwnerSchools.mockResolvedValue({ schools: [] });
+  listOwnerSchoolTokenUsage.mockResolvedValue({ usage: [] });
+  listSupportTickets.mockResolvedValue({ tickets: [], nextOffset: null });
+  listSchoolEnquiries.mockResolvedValue({ enquiries: [], nextOffset: null });
   requestSchoolPhoneCode.mockResolvedValue({ success: true, challengeId: 'school-sms', resendAfter: 60 });
   verifySchoolPhoneCode.mockResolvedValue({
     success: true, verificationId: 'school-phone-proof', phone: '+919876543210', expiresAt: new Date(Date.now() + 600000).toISOString()
   });
-});
+  });
+
+  afterEach(() => {
+    window.scrollTo.mockRestore();
+  });
 
 async function login() {
   fireEvent.change(screen.getByLabelText('Owner email'), { target: { value: 'owner@example.test' } });
@@ -59,10 +74,11 @@ async function login() {
   await screen.findByLabelText('Authenticator code');
 }
 
-async function verify() {
+async function verify({ openRegistration = true } = {}) {
   fireEvent.change(screen.getByLabelText('Authenticator code'), { target: { value: '123456' } });
   fireEvent.click(screen.getByRole('button', { name: 'Verify & continue' }));
-  await screen.findByRole('heading', { name: 'Register a school' });
+  await screen.findByRole('heading', { name: 'Welcome, Admin' });
+  if (openRegistration) fireEvent.click(screen.getByRole('button', { name: 'Register school' }));
 }
 
 async function verifySchoolMobile() {
@@ -156,6 +172,95 @@ test('invalid MFA does not expose the registration form', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Verify & continue' }));
   await screen.findByRole('alert');
   expect(screen.queryByLabelText('School name')).not.toBeInTheDocument();
+  expect(screen.queryByRole('navigation', { name: 'Owner tools' })).not.toBeInTheDocument();
+  expect(listOwnerSchools).not.toHaveBeenCalled();
+});
+
+test('verified owner lands on a live overview and can open the existing inboxes in the same shell', async () => {
+  listOwnerSchools.mockResolvedValue({
+    schools: [
+      { id: 'one', schoolName: 'North School', branch: 'Main', location: 'North', studentCount: 20, teacherCount: 3 },
+      { id: 'two', schoolName: 'South School', branch: 'Main', location: 'South', studentCount: 14, teacherCount: 2 },
+    ],
+  });
+  render(<OwnerPortal />);
+  await login();
+  expect(listOwnerSchools).not.toHaveBeenCalled();
+  await verify({ openRegistration: false });
+  const nav = screen.getByRole('navigation', { name: 'Owner tools' });
+  expect(within(nav).getByRole('button', { name: 'Dashboard' })).toHaveAttribute('aria-current', 'page');
+  expect(await screen.findByRole('rowheader', { name: /North School/ })).toBeInTheDocument();
+  const stats = within(screen.getByRole('region', { name: 'School statistics' }));
+  expect(stats.getByText('34')).toBeInTheDocument();
+  expect(stats.getByText('5')).toBeInTheDocument();
+  expect(listOwnerSchools).toHaveBeenCalledWith('mfa-token');
+
+  fireEvent.click(within(nav).getByRole('button', { name: 'Support Inbox' }));
+  expect(window.location.hash).toBe('#support-inbox');
+  expect(listSupportTickets).toHaveBeenCalledWith(0, 'mfa-token', expect.any(AbortSignal));
+  fireEvent.click(within(nav).getByRole('button', { name: 'School enquiries' }));
+  expect(await screen.findByRole('heading', { name: 'Prospective schools' })).toBeInTheDocument();
+  expect(listSchoolEnquiries).toHaveBeenCalledWith('mfa-token', 0, expect.any(AbortSignal));
+  expect(within(nav).getByRole('button', { name: 'School enquiries' })).toHaveAttribute('aria-current', 'page');
+  act(() => {
+    window.history.replaceState(null, '', '/owner#register-school');
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+  });
+  expect(screen.getByRole('heading', { name: 'Register a school' })).toBeInTheDocument();
+});
+
+test('an unavailable overview shows a retry without reporting zero schools', async () => {
+  listOwnerSchools.mockRejectedValueOnce(new Error('Could not load registered schools.'));
+  render(<OwnerPortal />);
+  await login();
+  await verify({ openRegistration: false });
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not load registered schools.');
+  expect(screen.queryByText('No schools have been registered yet.')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Retry overview' }));
+  expect(await screen.findByText('No schools have been registered yet.')).toBeInTheDocument();
+});
+
+test('school directory matches token totals by school, sorts by usage, and supports search', async () => {
+  listOwnerSchools.mockResolvedValue({ schools: [
+    { id: 'one', schoolName: 'North School' },
+    { id: 'two', schoolName: 'South School', location: 'Riverside' },
+    { id: 'three', schoolName: 'West School' },
+  ] });
+  listOwnerSchoolTokenUsage.mockResolvedValue({ usage: [
+    { schoolId: 'two', inputTokens: 700, outputTokens: 300 },
+    { schoolId: 'one', inputTokens: 35, outputTokens: 15 },
+  ] });
+  render(<OwnerPortal />);
+  await login();
+  await verify({ openRegistration: false });
+  fireEvent.click(screen.getByRole('button', { name: 'Registered schools' }));
+  const south = within(await screen.findByRole('group', { name: 'South School token usage' }));
+  expect(south.getByText('1,000')).toBeInTheDocument();
+  expect(south.getByText('700 input · 300 output')).toBeInTheDocument();
+  expect(within(screen.getByRole('group', { name: 'North School token usage' })).getByText('50')).toBeInTheDocument();
+  expect(within(screen.getByRole('group', { name: 'West School token usage' })).getByText('0')).toBeInTheDocument();
+  expect(listOwnerSchoolTokenUsage).toHaveBeenCalledWith('mfa-token');
+  fireEvent.change(screen.getByLabelText('Sort by'), { target: { value: 'usage' } });
+  expect(screen.getAllByRole('heading', { level: 3 }).map((node) => node.textContent)).toEqual(['South School', 'North School', 'West School']);
+  fireEvent.change(screen.getByLabelText('Search schools'), { target: { value: 'riverside' } });
+  expect(screen.getByRole('heading', { name: 'South School' })).toBeInTheDocument();
+  expect(screen.queryByRole('heading', { name: 'North School' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Edit' })).toBeEnabled();
+});
+
+test('unavailable token data does not block the directory or show a false zero', async () => {
+  listOwnerSchools.mockResolvedValue({ schools: [{ id: 'one', schoolName: 'North School' }] });
+  listOwnerSchoolTokenUsage.mockRejectedValueOnce(new Error('School token usage is unavailable.'));
+  render(<OwnerPortal />);
+  await login();
+  await verify({ openRegistration: false });
+  fireEvent.click(screen.getByRole('button', { name: 'Registered schools' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('School token usage is unavailable.');
+  const usage = within(await screen.findByRole('group', { name: 'North School token usage' }));
+  expect(usage.getByText('—')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Edit' })).toBeEnabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Retry token usage' }));
+  expect(await usage.findByText('0')).toBeInTheDocument();
 });
 
 test('owner school management expands delete inline and requires the exact school-name phrase', async () => {
@@ -180,7 +285,7 @@ test('owner school management expands delete inline and requires the exact schoo
   fireEvent.click(screen.getByRole('button', { name: 'Delete permanently' }));
   expect(screen.getByText(/Permanent deletion warning/)).toBeInTheDocument();
   const confirmation = screen.getByLabelText(/delete Owner Test School permanently/i);
-  const submit = document.querySelector('.eg-owner-school-delete-confirm');
+  const submit = screen.getAllByRole('button', { name: 'Delete permanently' }).find((button) => button.disabled);
   expect(submit).toBeDisabled();
   fireEvent.change(confirmation, { target: { value: 'delete permanently' } });
   expect(submit).toBeDisabled();

@@ -9392,11 +9392,115 @@ textarea {
 .eg-owner-qr { display: block; width: min(240px, 100%); height: auto; margin: 12px auto; padding: 12px; background: #fff; border-radius: 12px; }
 .eg-owner-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; margin-top: 24px; }
 
-.eg-owner-tabs { display: flex; gap: 8px; margin: 18px 0; }
-.eg-owner-tabs button { flex: 1; border: 1px solid #ccd3f8; border-radius: 12px; padding: 12px; background: #f2f4ff; color: #303a79; font-weight: 700; cursor: pointer; }
-.eg-owner-tabs button[aria-pressed="true"] { background: #3546cb; color: #fff; border-color: #3546cb; }
-.eg-owner-card:has(.eg-support-owner) { max-width: 1100px; }
-.eg-owner-card:has(.eg-owner-school-management) { max-width: 1100px; }
+.eg-owner-dash {
+  --owner-ink: #20174a;
+  --owner-muted: #625a7a;
+  --owner-accent: #6935ce;
+  --owner-line: #e7e0f7;
+  display: grid;
+  grid-template-columns: 228px minmax(0, 1fr);
+  min-height: 100vh;
+  color: var(--owner-ink);
+  background: radial-gradient(ellipse at 87% 0%, #ebe3ff, transparent 56%), linear-gradient(135deg, #f8f6ff, #f4f3fc);
+}
+.eg-owner-dash-sidebar {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  box-sizing: border-box;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  padding: 28px 14px 18px;
+  color: #fff;
+  background: radial-gradient(ellipse at 12% 105%, #6938c7, transparent 54%), linear-gradient(165deg, #302364, #21164c 64%, #37216e);
+}
+.eg-owner-dash-brand { display: flex; align-items: center; gap: 12px; margin: 0 8px 34px; }
+.eg-owner-dash-brand-mark { display: grid; place-items: center; width: 43px; height: 43px; flex: 0 0 43px; border-radius: 13px; background: #ffffff19; border: 1px solid #ffffff24; }
+.eg-owner-dash-brand-mark svg { width: 34px; height: 34px; }
+.eg-owner-dash-brand strong { display: block; font-size: 21px; letter-spacing: -.5px; }
+.eg-owner-dash-brand small, .eg-owner-dash-sidebar-foot small { color: #e2d7fc; font-size: 12px; }
+.eg-owner-dash-nav { display: grid; gap: 7px; }
+.eg-owner-dash :is(.eg-owner-dash-nav button, .eg-owner-dash-tiles button, .eg-owner-dash-link) { font-family: inherit; }
+.eg-owner-dash-nav button {
+  display: flex; align-items: center; gap: 11px; text-align: left;
+  border: 1px solid transparent; border-radius: 11px; padding: 12px;
+  background: transparent; color: #f0e9ff; font-size: 14px; font-weight: 650; cursor: pointer;
+}
+.eg-owner-dash-nav button:hover { background: #ffffff16; }
+.eg-owner-dash-nav button[aria-current="page"] { color: #fff; border-color: #ffffff36; background: linear-gradient(115deg, #7136d3, #7643c7); box-shadow: 0 5px 16px #170e464d; }
+.eg-owner-dash-nav svg, .eg-owner-dash-sidebar-foot svg, .eg-owner-dash-account svg { width: 20px; height: 20px; flex: 0 0 20px; }
+.eg-owner-dash-sidebar-foot { display: flex; align-items: center; gap: 10px; margin-top: auto; padding: 16px 8px 2px; font-size: 13px; }
+.eg-owner-dash-main { min-width: 0; width: 100%; max-width: 1510px; margin: 0 auto; box-sizing: border-box; padding: clamp(18px, 3vw, 42px); }
+.eg-owner-dash-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 18px; margin-bottom: 24px; }
+.eg-owner-dash-eyebrow { margin: 0 0 5px; color: var(--owner-accent); text-transform: uppercase; letter-spacing: .13em; font-weight: 800; font-size: 11px; }
+.eg-owner-dash-top h1 { margin: 0; font-size: clamp(25px, 3vw, 37px); line-height: 1.15; letter-spacing: -.035em; }
+.eg-owner-dash-description { margin: 8px 0 0; color: var(--owner-muted); line-height: 1.5; }
+.eg-owner-dash-account { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 7px 8px 7px 10px; border: 1px solid var(--owner-line); border-radius: 18px; background: #ffffffcf; box-shadow: 0 4px 14px #39236d0d; }
+.eg-owner-dash-account div { min-width: 0; overflow-wrap: anywhere; }
+.eg-owner-dash-account strong, .eg-owner-dash-account small { display: block; }
+.eg-owner-dash-account strong { font-size: 13px; }
+.eg-owner-dash-account small { color: var(--owner-muted); font-size: 12px; }
+.eg-owner-dash-avatar { display: grid; place-items: center; width: 36px; height: 36px; flex: 0 0 36px; border-radius: 50%; background: #6935ce; color: #fff; font-weight: 800; }
+.eg-owner-dash-account button { display: grid; place-items: center; flex: 0 0 40px; height: 40px; border-radius: 11px; border: 0; color: var(--owner-accent); background: transparent; cursor: pointer; }
+.eg-owner-dash-account button:hover { background: #f0e8ff; }
+.eg-owner-dash-card { min-width: 0; border: 1px solid var(--owner-line); border-radius: 18px; background: #ffffffdf; box-shadow: 0 4px 18px #3a227a0b; }
+.eg-owner-dash-stats, .eg-owner-dash-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.eg-owner-dash-stats, .eg-owner-dash-quick { margin-bottom: 16px; }
+.eg-owner-dash-stat { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 5px 14px; padding: 18px; }
+.eg-owner-dash-stat dl, .eg-owner-dash-stat dd { margin: 0; }
+.eg-owner-dash-stat dt { font-weight: 750; font-size: 13px; }
+.eg-owner-dash-stat dd { font-weight: 800; font-size: clamp(24px, 3vw, 34px); letter-spacing: -.04em; overflow-wrap: anywhere; }
+.eg-owner-dash-stat small { grid-column: 2; color: var(--owner-muted); }
+.eg-owner-dash-icon { display: grid; place-items: center; flex: 0 0 auto; width: 40px; height: 40px; border-radius: 11px; color: var(--owner-accent); background: #eee5ff; }
+.eg-owner-dash-icon svg { width: 21px; height: 21px; }
+.eg-owner-dash-stat .eg-owner-dash-icon { width: 47px; height: 47px; color: #fff; background: linear-gradient(150deg, #9253ef, #6c36cb); }
+.eg-owner-dash-stat .is-students { background: linear-gradient(150deg, #7d62ea, #5845b0); }
+.eg-owner-dash-stat .is-teachers { background: linear-gradient(150deg, #497bdc, #3b50b5); }
+.eg-owner-dash-section-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 18px 20px 14px; }
+.eg-owner-dash-section-head h2 { margin: 0; font-size: 18px; letter-spacing: -.025em; }
+.eg-owner-dash-section-head p { margin: 4px 0 0; color: var(--owner-muted); font-size: 13px; }
+.eg-owner-dash-tiles { padding: 0 20px 20px; }
+.eg-owner-dash-tiles button { min-width: 0; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 12px; text-align: left; color: var(--owner-ink); background: #faf8ff; border: 1px solid var(--owner-line); border-radius: 13px; cursor: pointer; }
+.eg-owner-dash-tiles button:hover { border-color: #ae8be9; background: #f4edff; }
+.eg-owner-dash-tiles strong { display: block; font-size: 14px; }
+.eg-owner-dash-tiles small, .eg-owner-dash-school-cell small { display: block; margin-top: 4px; color: var(--owner-muted); font-weight: 400; line-height: 1.4; }
+.eg-owner-dash-link { display: inline-flex; align-items: center; gap: 7px; padding: 6px; border: 0; background: transparent; color: var(--owner-accent); font-weight: 750; cursor: pointer; }
+.eg-owner-dash-link:hover { text-decoration: underline; }
+.eg-owner-dash-link svg, .eg-owner-dash-tiles button > svg { width: 17px; height: 17px; color: var(--owner-accent); }
+.eg-owner-dash-table-wrap { overflow-x: auto; padding: 0 20px 14px; }
+.eg-owner-dash-table { width: 100%; min-width: 490px; border-collapse: collapse; text-align: left; font-size: 14px; }
+.eg-owner-dash-table :is(th, td) { padding: 11px 12px; }
+.eg-owner-dash-table thead th { background: #f0ebfb; color: #504468; font-size: 12px; }
+.eg-owner-dash-table tbody tr + tr { border-top: 1px solid var(--owner-line); }
+.eg-owner-dash-school-cell { display: flex; align-items: center; gap: 9px; }
+.eg-owner-dash-school-cell .eg-owner-dash-icon { width: 32px; height: 32px; }
+.eg-owner-dash-school-cell svg { width: 17px; height: 17px; }
+.eg-owner-dash-empty { padding: 4px 20px 18px; color: var(--owner-muted); }
+.eg-owner-dash-placeholder { height: 56px; margin: 0 20px 20px; background: #f2edf9; border-radius: 11px; }
+.eg-owner-dash-error { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; padding: 10px 14px; border: 1px solid #f0c4c9; border-radius: 12px; background: #fff4f5; color: #86293a; }
+.eg-owner-dash-panel { padding: clamp(14px, 2.4vw, 28px); }
+.eg-owner-dash-panel.is-register-school { max-width: 760px; }
+.eg-owner-dash-panel :is(.eg-owner-school-management, .eg-support-owner), .eg-owner-dash-panel > .rg-form { margin-top: 0; }
+.eg-owner-dash-panel .rg-submit { background: #6935ce; }
+.eg-owner-dash :focus-visible { outline: 2px solid #8245de; outline-offset: 3px; }
+.eg-owner-dash-sidebar :focus-visible { outline-color: #fff; }
+@media (max-width: 1080px) {
+  .eg-owner-dash-tiles { grid-template-columns: 1fr; }
+}
+@media (max-width: 780px) {
+  .eg-owner-dash { grid-template-columns: minmax(0, 1fr); }
+  .eg-owner-dash-sidebar { position: static; height: auto; padding: 12px; }
+  .eg-owner-dash-brand { margin: 0 4px 10px; }
+  .eg-owner-dash-nav { grid-template-columns: repeat(auto-fit, minmax(138px, 1fr)); gap: 4px; }
+  .eg-owner-dash-sidebar-foot { display: none; }
+}
+@media (max-width: 540px) {
+  .eg-owner-dash-top { flex-direction: column; }
+  .eg-owner-dash-stats { grid-template-columns: 1fr; gap: 8px; }
+  .eg-owner-dash-stat { padding: 12px; }
+  .eg-owner-dash-nav button { padding: 10px 8px; }
+}
 .eg-owner-school-management { margin-top: 18px; text-align: left; }
 .eg-owner-school-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 20px; border: 1px solid #d9def3; border-radius: 18px; background: linear-gradient(135deg, #edf4ff, #f6f1ff); }
 .eg-owner-school-header h2 { margin: 4px 0 6px; color: #17254a; }
@@ -9411,6 +9515,28 @@ textarea {
 .eg-owner-school-details h3 { margin: 0 0 8px; color: #17254a; }
 .eg-owner-school-details p { margin: 3px 0; color: #53617e; font-size: 14px; }
 .eg-owner-school-counts { margin-top: 8px !important; color: #354acb !important; font-weight: 800; }
+.eg-owner-directory-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin: 16px 0 8px; }
+.eg-owner-directory-stats > div { background: #f8f5ff; border: 1px solid #e7dff7; border-radius: 14px; padding: 14px; }
+.eg-owner-directory-stats dt, .eg-owner-directory-usage > span { color: #564970; font-weight: 700; font-size: 13px; }
+.eg-owner-directory-stats dd { margin: 4px 0 0; color: #251849; font-size: 26px; font-weight: 800; }
+.eg-owner-directory-caption { margin: 0 0 16px; color: #625a7a; font-size: 13px; }
+.eg-owner-directory-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.eg-owner-directory-filters label { display: grid; gap: 6px; min-width: 0; color: #4a3d66; font-size: 13px; font-weight: 700; }
+.eg-owner-directory-filters label:first-child { flex: 1 1 220px; }
+.eg-owner-directory-filters :is(input, select) { box-sizing: border-box; width: 100%; padding: 10px 12px; border: 1px solid #dcd3ee; border-radius: 10px; background: #fff; color: #251849; font: inherit; }
+.eg-owner-school-list .eg-owner-school-card { grid-template-columns: minmax(0, 1fr) minmax(145px, .55fr) auto; align-items: center; }
+.eg-owner-school-details { overflow-wrap: anywhere; }
+.eg-owner-directory-usage { display: grid; align-content: center; gap: 3px; border-left: 1px solid #e7dff7; padding-left: 14px; }
+.eg-owner-directory-usage strong { color: #6935ce; font-size: 23px; font-variant-numeric: tabular-nums; }
+.eg-owner-directory-usage small { color: #625a7a; }
+@media (max-width: 1050px) {
+  .eg-owner-school-list .eg-owner-school-card { grid-template-columns: minmax(0, 1fr) auto; }
+  .eg-owner-school-list .eg-owner-school-actions { grid-column: 1 / -1; justify-content: flex-start; }
+}
+@media (max-width: 540px) {
+  .eg-owner-school-list .eg-owner-school-card { grid-template-columns: minmax(0, 1fr); }
+  .eg-owner-directory-usage { border-left: 0; border-top: 1px solid #e7dff7; padding: 10px 0 0; }
+}
 .eg-owner-school-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 .eg-owner-school-delete, .eg-owner-school-delete-confirm { color: #a32020; border-color: #efc1c1; background: #fff5f5; }
 .eg-owner-school-save { background: #354acb; color: #fff; border-color: #354acb; }

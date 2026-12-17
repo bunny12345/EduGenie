@@ -26,9 +26,10 @@ export class AuthGuard implements CanActivate {
         if (result?.error || !Array.isArray(result?.data) || !result.data.length) {
           throw new UnauthorizedException('This school account is no longer active.');
         }
+        req.usageSchoolId = result.data[0].id;
       } else if (role === 'teacher') {
         const teacherId = String(payload.sub || '');
-        const result: any = await this.supabase.client.from('teachers').select('id').eq('id', teacherId).limit(1);
+        const result: any = await this.supabase.client.from('teachers').select('id,school_id').eq('id', teacherId).limit(1);
         if (result?.error || !Array.isArray(result?.data) || !result.data.length) {
           throw new UnauthorizedException('This teacher account is no longer active.');
         }
@@ -40,12 +41,14 @@ export class AuthGuard implements CanActivate {
             throw new UnauthorizedException('This teacher account is no longer active for this school.');
           }
         }
+        req.usageSchoolId = result.data[0].school_id;
       } else if (role === 'student') {
         const studentId = String(payload.sub || '');
-        const result: any = await this.supabase.client.from('students').select('id').eq('id', studentId).limit(1);
+        const result: any = await this.supabase.client.from('students').select('id,school_id').eq('id', studentId).limit(1);
         if (result?.error || !Array.isArray(result?.data) || !result.data.length) {
           throw new UnauthorizedException('This student account is no longer active.');
         }
+        req.usageSchoolId = result.data[0].school_id;
       }
     }
 

@@ -152,6 +152,7 @@ export const schoolRegisterVerifyOtp = (email, otp, token, phoneVerificationId) 
 export const requestSchoolPhoneCode = (payload, token) => ownerRequest('school/register/phone/request', token, payload);
 export const verifySchoolPhoneCode = (payload, token) => ownerRequest('school/register/phone/verify', token, payload);
 export const listOwnerSchools = (token) => ownerRequest('owner/schools', token);
+export const listOwnerSchoolTokenUsage = (token) => ownerRequest('owner/schools/token-usage', token);
 export const updateOwnerSchool = (schoolId, payload, token) => ownerRequest(`owner/schools/${encodeURIComponent(schoolId)}`, token, payload);
 export const deleteOwnerSchool = (schoolId, confirmation, token) => ownerRequest(`owner/schools/${encodeURIComponent(schoolId)}/delete`, token, { confirmation });
 export const requestOwnerSchoolEmailCode = (schoolId, email, token) =>
@@ -1798,6 +1799,7 @@ const api = {
   schoolRegisterRequestOtp,
   schoolRegisterVerifyOtp,
   listOwnerSchools,
+  listOwnerSchoolTokenUsage,
   updateOwnerSchool,
   deleteOwnerSchool,
   requestOwnerSchoolEmailCode,
