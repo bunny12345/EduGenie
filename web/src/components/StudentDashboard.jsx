@@ -1478,6 +1478,8 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
   }, []);
   const greetingName = dashboard?.greetingName || sessionProfile?.name || 'Student';
   const classTeachers = Array.isArray(dashboard?.classTeachers) ? dashboard.classTeachers : [];
+  // Until the dashboard loads, assume a teacher exists so the notice never flashes.
+  const activeSubjectHasTeacher = !dashboard || classTeachers.some((t) => String(t?.subject || '').trim().toLowerCase() === String(activeView || '').trim().toLowerCase());
   const className = dashboard?.className || sessionProfile?.className || '';
   const studentGender = (dashboard?.gender || studentProfile?.gender || '').toLowerCase();
   const studentLoginId = dashboard?.loginId || studentProfile?.loginId || '';
@@ -4867,6 +4869,11 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
                 </button>
               </div>
               {panelError.homework ? <p className="eg-loading">{panelError.homework}</p> : null}
+              {!activeSubjectHasTeacher ? (
+                <p className="eg-subject-no-teacher" role="status">
+                  <strong>Teacher not assigned yet.</strong> New homework for {activeView} will appear here once your school assigns a teacher. You can still learn with the AI Tutor, games and Units.
+                </p>
+              ) : null}
               {(() => {
                 const allHomework = homeworkBySubject.get(activeView) || [];
                 const visibleHomework = allHomework.filter((h) => !getHomeworkState(h).hide);
@@ -5479,7 +5486,7 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
                 );
               })()}
               {!panelLoading.homework && !(homeworkBySubject.get(activeView) || []).some((h) => !getHomeworkState(h).hide) ? (
-                  <p style={{ color: '#999' }}>No homework assigned for this subject.</p>
+                  activeSubjectHasTeacher ? <p style={{ color: '#999' }}>No homework assigned for this subject.</p> : null
                 ) : null}
               {homeworkInfo ? <p className="eg-inline-note">{homeworkInfo}</p> : null}
             </article>

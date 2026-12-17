@@ -328,12 +328,15 @@ class _HomeworkScreenState extends ConsumerState<HomeworkScreen> {
     final subjects = ref.watch(studentSubjectsProvider);
     final homeworkAsync = ref.watch(homeworkProvider);
     final testsAsync = ref.watch(testsProvider);
+    final dashboard = ref.watch(dashboardProvider).value;
     if (subjects.isNotEmpty && !subjects.contains(_selectedSubject)) {
       _selectedSubject = subjects.firstWhere(
         (s) => _subjectKey(s) == _subjectKey(widget.initialSubject),
         orElse: () => subjects.first,
       );
     }
+    final teacherNotAssigned = dashboard != null && _selectedSubject != null &&
+        !dashboard.classTeachers.any((t) => _subjectKey(t.subject) == _subjectKey(_selectedSubject));
     final theme = _subjectTheme(_selectedSubject ?? '');
     final iconColor = SubjectPalette.colorFor(_selectedSubject ?? '');
 
@@ -527,6 +530,7 @@ class _HomeworkScreenState extends ConsumerState<HomeworkScreen> {
                                         ),
                                       ],
                                     ),
+                                    if (teacherNotAssigned) _TeacherNotAssignedNotice(subject: _selectedSubject!),
                                     const SizedBox(height: 6),
                                     Text('Filter assignments', style: TextStyle(fontSize: 12, color: AppColors.of(context).muted)),
                                     const SizedBox(height: 8),
@@ -688,7 +692,7 @@ class _HomeworkScreenState extends ConsumerState<HomeworkScreen> {
                                           onSubmit: () => _submit(h),
                                           onAskSam: () => openHomeSam(context, ref, homeworkId: h.id),
                                         ),
-                                    if (visible.isEmpty)
+                                    if (visible.isEmpty && !teacherNotAssigned)
                                       Padding(
                                         padding: const EdgeInsets.only(top: 8),
                                         child: Text(
@@ -1615,6 +1619,44 @@ class _ImageThumbRow extends StatelessWidget {
             ],
           ),
       ],
+    );
+  }
+}
+
+/// Shown for a syllabus subject that has no registered teacher yet; Units,
+/// AI Tutor and games for the subject keep working from its curriculum.
+class _TeacherNotAssignedNotice extends StatelessWidget {
+  const _TeacherNotAssignedNotice({required this.subject});
+
+  final String subject;
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return Semantics(
+      liveRegion: true,
+      child: Container(
+        margin: const EdgeInsets.only(top: 8),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: dark ? const Color(0xFF2A2342) : const Color(0xFFF5F3FF),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: dark ? const Color(0xFF5B4B8A) : const Color(0xFFC4B5FD)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Teacher not assigned yet',
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: dark ? const Color(0xFFE9E3FF) : const Color(0xFF4C1D95))),
+            const SizedBox(height: 4),
+            Text(
+              'New homework for $subject will appear here once your school assigns a teacher. '
+              'You can still learn with the AI Tutor, games and Units.',
+              style: TextStyle(fontSize: 13, height: 1.4, color: dark ? const Color(0xFFCFC6F0) : const Color(0xFF5B3A9E)),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

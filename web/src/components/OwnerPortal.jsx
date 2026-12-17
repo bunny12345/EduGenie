@@ -9,6 +9,58 @@ import OwnerCurriculum from './OwnerCurriculum';
 import SchoolSyllabusField from './SchoolSyllabusField';
 import OwnerDashboard from './OwnerDashboard';
 
+// The MFA-verified owner session survives a page refresh in this browser tab
+// only (sessionStorage), and is removed on sign-out, expiry or inactivity.
+// While the owner keeps using the portal it is renewed before it expires;
+// an hour without activity signs the owner out.
+const OWNER_SESSION_KEY = 'AcademiX.ownerSession';
+const OWNER_IDLE_LIMIT_MS = 60 * 60 * 1000;
+const OWNER_REFRESH_LEAD_MS = 2 * 60 * 1000;
+const OWNER_REFRESH_RETRY_MS = 30 * 1000;
+const OWNER_EXPIRED_MESSAGE = 'Your owner session expired. Sign in and verify MFA again.';
+const OWNER_IDLE_MESSAGE = 'You were signed out after an hour of inactivity. Sign in and verify MFA again.';
+const OWNER_ACTIVITY_EVENTS = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart', 'scroll'];
+
+function readStoredOwnerSession() {
+  try {
+    const stored = JSON.parse(window.sessionStorage.getItem(OWNER_SESSION_KEY) || 'null');
+    const now = Date.now();
+    const lastActivity = Number.isFinite(stored?.last_activity) ? stored.last_activity : now;
+    const usable = stored?.access_token && Number.isFinite(stored.expires_at) &&
+      (stored.expires_at * 1000 > now + 5000 || stored.refresh_token);
+    if (usable && now - lastActivity < OWNER_IDLE_LIMIT_MS) return { ...stored, last_activity: lastActivity };
+  } catch (_) { /* unreadable storage means no stored session */ }
+  forgetOwnerSession();
+  return null;
+}
+
+function rememberOwnerSession(session, lastActivity) {
+  try {
+    window.sessionStorage.setItem(OWNER_SESSION_KEY, JSON.stringify({
+      access_token: session.access_token,
+      refresh_token: session.refresh_token || '',
+      expires_at: session.expires_at,
+      last_activity: lastActivity,
+      user: { email: session.user?.email || '' },
+    }));
+  } catch (_) { /* storage unavailable: the session stays in memory only */ }
+}
+
+function rememberOwnerActivity(lastActivity) {
+  try {
+    const stored = JSON.parse(window.sessionStorage.getItem(OWNER_SESSION_KEY) || 'null');
+    if (stored) window.sessionStorage.setItem(OWNER_SESSION_KEY, JSON.stringify({ ...stored, last_activity: lastActivity }));
+  } catch (_) { /* ignore */ }
+}
+
+function isOwnerAuthFailure(failure) {
+  return [400, 401, 403].includes(failure?.status) || failure?.name === 'AuthApiError';
+}
+
+function forgetOwnerSession() {
+  try { window.sessionStorage.removeItem(OWNER_SESSION_KEY); } catch (_) { /* ignore */ }
+}
+
 function clearOwnerHash() {
   if (window.location.hash) window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
 }
@@ -43,16 +95,24 @@ function OwnerPasswordField({ label, ...inputProps }) {
 
 export default function OwnerPortal() {
   const [client] = useState(createOwnerClient);
-  const [phase, setPhase] = useState('login');
+  const [restored] = useState(() => (client ? readStoredOwnerSession() : null));
+  // An expired stored token is renewed before any owner page renders.
+  const [restoredFresh] = useState(() => !!restored && restored.expires_at * 1000 > Date.now() + 5000);
+  const [phase, setPhase] = useState(restored ? (restoredFresh ? 'register' : 'restoring') : 'login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [session, setSession] = useState(null);
+  const [session, setSession] = useState(restored);
   const [factorId, setFactorId] = useState('');
   const [qr, setQr] = useState('');
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const epoch = useRef(0);
+  const sessionRef = useRef(restored);
+  const lastActivity = useRef(restored?.last_activity || Date.now());
+  const lastActivitySaved = useRef(0);
+  const refreshing = useRef(null);
+  sessionRef.current = session;
 
   useEffect(() => () => {
     epoch.current += 1;
@@ -65,6 +125,7 @@ export default function OwnerPortal() {
 
   const clearSession = useCallback(() => {
     epoch.current += 1;
+    forgetOwnerSession();
     setSession(null);
     setPhase('login');
     setPassword('');
@@ -82,13 +143,116 @@ export default function OwnerPortal() {
     if (signOutError) setError(message || signOutError.message);
   }, [client, clearSession]);
 
+  // Renews the MFA session with its refresh token. Auth failures (or an
+  // already expired token) sign out; transient failures are retried.
+  const extendSession = useCallback(() => {
+    if (refreshing.current) return refreshing.current;
+    const current = epoch.current;
+    const previous = sessionRef.current;
+    refreshing.current = (async () => {
+      try {
+        if (!previous?.refresh_token) throw Object.assign(new Error(OWNER_EXPIRED_MESSAGE), { status: 401 });
+        const { data, error: refreshError } = await client.auth.refreshSession({ refresh_token: previous.refresh_token });
+        if (refreshError) throw refreshError;
+        if (!data?.session?.access_token) throw new Error('The owner session could not be renewed.');
+        const access = await getOwnerAccess(data.session.access_token);
+        if (!access?.mfaVerified) throw Object.assign(new Error(OWNER_EXPIRED_MESSAGE), { status: 403 });
+        if (current !== epoch.current) return;
+        const next = {
+          ...data.session,
+          expires_at: data.session.expires_at || Math.floor(Date.now() / 1000) + data.session.expires_in,
+        };
+        rememberOwnerSession(next, lastActivity.current);
+        setSession(next);
+        setPhase('register');
+      } catch (failure) {
+        if (current !== epoch.current) return;
+        if (isOwnerAuthFailure(failure) || !previous || previous.expires_at * 1000 <= Date.now()) {
+          await signOut(OWNER_EXPIRED_MESSAGE);
+        }
+      } finally {
+        refreshing.current = null;
+      }
+    })();
+    return refreshing.current;
+  }, [client, signOut]);
+
+  // A restored session opens immediately; confirm it is still a valid,
+  // MFA-verified owner session in the background.
   useEffect(() => {
-    if (!session) return undefined;
+    if (!restored || !restoredFresh) return undefined;
+    let active = true;
+    getOwnerAccess(restored.access_token).then((access) => {
+      if (active && !access?.mfaVerified) signOut('Verify your authenticator again to continue.');
+    }).catch((accessError) => {
+      if (active && [401, 403].includes(accessError?.status)) signOut(accessError.message);
+    });
+    return () => { active = false; };
+  }, [restored, restoredFresh, signOut]);
+
+  // Before MFA completes, the password-only session simply expires.
+  useEffect(() => {
+    if (!session || phase === 'register' || phase === 'restoring') return undefined;
     const timeout = setTimeout(() => {
-      signOut('Your owner session expired. Sign in and verify MFA again.');
+      signOut(OWNER_EXPIRED_MESSAGE);
     }, Math.max(0, session.expires_at * 1000 - Date.now()));
     return () => clearTimeout(timeout);
-  }, [session, signOut]);
+  }, [session, phase, signOut]);
+
+  // Verified sessions: renew shortly before expiry while the owner is active;
+  // sign out after an hour without activity.
+  const verifiedSession = phase === 'register' || phase === 'restoring' ? session : null;
+  useEffect(() => {
+    if (!verifiedSession) return undefined;
+    let timer;
+    let cancelled = false;
+    const schedule = (minimumDelay = 0) => {
+      const idleAt = lastActivity.current + OWNER_IDLE_LIMIT_MS;
+      const refreshAt = verifiedSession.expires_at * 1000 - OWNER_REFRESH_LEAD_MS;
+      timer = setTimeout(tick, Math.max(minimumDelay, Math.min(idleAt, refreshAt) - Date.now()));
+    };
+    const tick = async () => {
+      const now = Date.now();
+      if (now - lastActivity.current >= OWNER_IDLE_LIMIT_MS) {
+        signOut(OWNER_IDLE_MESSAGE);
+        return;
+      }
+      if (now >= verifiedSession.expires_at * 1000 - OWNER_REFRESH_LEAD_MS) {
+        await extendSession();
+        // A successful renewal replaces the session and reschedules.
+        if (!cancelled) schedule(OWNER_REFRESH_RETRY_MS);
+        return;
+      }
+      schedule();
+    };
+    schedule();
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [verifiedSession, extendSession, signOut]);
+
+  useEffect(() => {
+    if (phase !== 'register') return undefined;
+    const markActivity = () => {
+      const now = Date.now();
+      // Activity after the idle limit (for example on waking a sleeping
+      // computer) must not revive the session.
+      if (now - lastActivity.current >= OWNER_IDLE_LIMIT_MS) {
+        signOut(OWNER_IDLE_MESSAGE);
+        return;
+      }
+      lastActivity.current = now;
+      if (now - lastActivitySaved.current > 15000) {
+        lastActivitySaved.current = now;
+        rememberOwnerActivity(now);
+      }
+    };
+    const options = { capture: true, passive: true };
+    OWNER_ACTIVITY_EVENTS.forEach((name) => window.addEventListener(name, markActivity, options));
+    return () => OWNER_ACTIVITY_EVENTS.forEach((name) => window.removeEventListener(name, markActivity, options));
+  }, [phase, signOut]);
+
+  useEffect(() => {
+    if (phase === 'restoring') extendSession();
+  }, [phase, extendSession]);
 
   async function run(action) {
     const current = epoch.current;
@@ -163,13 +327,18 @@ export default function OwnerPortal() {
       const access = await getOwnerAccess(data.access_token);
       if (!active()) return;
       if (!access.mfaVerified) throw new Error('MFA verification is required. Please try again.');
-      setSession({ ...data, expires_at: Math.floor(Date.now() / 1000) + data.expires_in });
+      const verified = { ...data, expires_at: Math.floor(Date.now() / 1000) + data.expires_in };
+      lastActivity.current = Date.now();
+      setSession(verified);
+      rememberOwnerSession(verified, lastActivity.current);
       setQr('');
       setCode('');
       clearOwnerHash();
       setPhase('register');
     });
   }
+
+  if (client && phase === 'restoring') return <div className="rg-shell" aria-busy="true" />;
 
   if (client && phase === 'register') {
     const token = session.access_token;

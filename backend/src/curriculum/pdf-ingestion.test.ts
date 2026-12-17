@@ -335,3 +335,27 @@ test('scanned ending pages require visual confirmation of unrelated back matter;
   interior[1].imageOnly = true;
   await assert.rejects(validatePdfUnits(interior, llm, data), /Page 2 is image-only/);
 });
+
+test('running "Unit N : Title" headers anchor large-title openers when the contents layout is scrambled', () => {
+  const titles = ['Nomenclature of Organic Compounds', 'Chemical Reactions', 'Gas Laws and Mole Concept'];
+  const page = (pageNumber: number, lines: Array<[string, number, number]>): PdfSourcePage => ({
+    pageNumber, height: 750, text: lines.map(([text]) => text).join('\n'), lines: lines.map(([text, size, y]) => ({ text, size, y })),
+  });
+  const body: Array<[string, number, number]> = Array.from({ length: 8 }, (_, i) => ['Teaching content continues here.', 13, 500 - i * 20]);
+  const pages: PdfSourcePage[] = [
+    page(1, [['Unit 1 : Nomenclature of Organic Compounds', 11, 709], ['Foreword', 16, 630], ...body]),
+    page(2, [['CONTENTS', 22, 645], ['NOMENCLATURE OF ORGANIC', 17, 599], ['COMPOUNDS 03', 18, 581], ['01', 15, 575], ['02 CHEMICAL REACTIONS 05', 18, 526], ['GAS LAWS AND MOLE CONCEPT 07', 18, 420], ['03', 15, 414]]),
+  ];
+  titles.forEach((title, i) => {
+    const header = `Unit${i ? ' ' : ''}${i + 1} : ${i === 0 ? 'Nomenclature of O rganic Compounds' : title}`;
+    pages.push(page(pages.length + 1, [[header, 11, 709], [title.toUpperCase(), 25, 615], ...body]));
+    pages.push(page(pages.length + 1, [['Chemistry Standard-X', 11, 709], ['1. Exercise heading', 20, 660], ...body]));
+    pages.push(page(pages.length + 1, [[`Unit ${i + 1} : ${title}`, 11, 709], ...body]));
+  });
+  const starts = findPdfUnitStarts(pages);
+  assert.deepEqual(starts.map((start) => [start.number, start.page, start.title]), titles.map((title, i) => [i + 1, 3 + i * 3, title]));
+
+  const misplaced = structuredClone(pages);
+  misplaced[misplaced.length - 1].lines[0].text = 'Unit 1 : Nomenclature of Organic Compounds';
+  assert.throws(() => findPdfUnitStarts(misplaced), /could not be matched|No clear|out of order|disagree/);
+});

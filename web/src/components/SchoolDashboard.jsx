@@ -29,6 +29,7 @@ import {
   schoolDeduplicateTeachers
 } from '../api';
 import './CurriculumContent.css';
+import { SUBJECT_SUGGESTIONS } from '../subjectSuggestions';
 
 function shortDate(value) {
   if (!value) return 'TBD';
@@ -38,13 +39,6 @@ function shortDate(value) {
 }
 
 const GRADE_OPTIONS = [5, 6, 7, 8, 9, 10, 11, 12];
-const TEACHER_SUBJECT_SUGGESTIONS = [
-  'Accountancy', 'Art', 'Biology', 'Business Studies', 'Chemistry',
-  'Computer', 'Economics', 'English', 'Environmental Studies', 'Geography',
-  'Hindi', 'History', 'Kannada', 'Malayalam', 'Mathematics', 'Music',
-  'Physical Education', 'Physics', 'Political Science', 'Sanskrit', 'Science',
-  'Social Studies', 'Tamil', 'Telugu'
-];
 
 function profileEditForm(account = {}) {
   const phone = phoneFieldValue(account.phone);
@@ -1616,7 +1610,7 @@ export default function SchoolDashboard({ session, onLogout }) {
               value={teacherSubject} onChange={(e) => setTeacherSubject(e.target.value)}
               placeholder="Subject" autoComplete="off" />
             <datalist id="school-teacher-subject-suggestions">
-              {TEACHER_SUBJECT_SUGGESTIONS.map((subject) => <option key={subject} value={subject} />)}
+              {SUBJECT_SUGGESTIONS.map((subject) => <option key={subject} value={subject} />)}
             </datalist>
             <label className="sd-field-label">Gender</label>
             <select value={teacherGender} onChange={(e) => setTeacherGender(e.target.value)}>

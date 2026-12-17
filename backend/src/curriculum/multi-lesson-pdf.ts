@@ -139,7 +139,60 @@ function contentsStarts(pages: PdfSourcePage[], candidates: PdfUnitStart[]): Pdf
   return starts;
 }
 
+// Books (e.g. Kerala SCERT) whose pages carry a "Unit N : Title" running header and whose
+// unit-opening page shows only a large title. Returns undefined unless every check agrees.
+function runningHeaderStarts(pages: PdfSourcePage[]): PdfUnitStart[] | undefined {
+  const units = new Map<number, { keys: Map<string, string>; pages: number[] }>();
+  for (const page of pages) {
+    if (isContents(page)) continue;
+    const header = page.lines.slice(0, 2).find((line) => line.y >= page.height * .85)?.text || '';
+    const labelled = clean(header).match(/^unit\s*(\d+|[IVXLCDM]+)\s*[:.-]\s*(\S.*)$/i);
+    if (!labelled) continue;
+    const unit = units.get(unitNumber(labelled[1])) || { keys: new Map(), pages: [] };
+    unit.keys.set(titleKey(labelled[2]), unit.keys.get(titleKey(labelled[2])) || clean(labelled[2]));
+    unit.pages.push(page.pageNumber);
+    units.set(unitNumber(labelled[1]), unit);
+  }
+  const numbers = [...units.keys()].sort((a, b) => a - b);
+  if (numbers.length < 2 || numbers.some((n) => (units.get(n)!.pages.length < 2))) return;
+  const starts: PdfUnitStart[] = [];
+  for (const number of numbers) {
+    const keys = units.get(number)!.keys;
+    let opener: { page: PdfSourcePage; heading: string; title: string } | undefined;
+    for (const page of pages) {
+      if (isContents(page) || page.pageNumber <= (starts[starts.length - 1]?.page || 0)) continue;
+      const sizes = page.lines.map((line) => line.size).sort((a, b) => a - b);
+      const bodySize = sizes[Math.floor(sizes.length / 2)] || 12;
+      const big = page.lines.slice(1, 12).filter((line) => line.size >= Math.max(18, bodySize * 1.5) && line.y >= page.height * .45);
+      for (let from = 0; from < big.length && !opener; from++) {
+        for (let to = from + 1; to <= big.length; to++) {
+          const heading = big.slice(from, to).map((line) => clean(line.text)).join(' ');
+          if (keys.has(titleKey(heading))) { opener = { page, heading, title: keys.get(titleKey(heading))! }; break; }
+        }
+      }
+      if (opener) break;
+    }
+    if (!opener) return;
+    starts.push({ page: opener.page.pageNumber, number, title: opener.title, heading: opener.heading, kind: 'unit' });
+  }
+  if (starts.some((start, i) => i && (start.number !== starts[i - 1].number + 1 || start.page <= starts[i - 1].page))) return;
+  // A unit's running header must not appear inside another unit's pages (front matter before unit 1 is excluded).
+  for (const [i, start] of starts.entries()) {
+    const end = starts[i + 1]?.page ?? Infinity;
+    if (units.get(start.number)!.pages.some((page) => page >= starts[0].page && (page < start.page || page >= end))) return;
+  }
+  const contents = pages.slice(0, 40).filter(isContents).map((page) => page.text).join(' ');
+  if (contents) {
+    const words = new Set(comparable(contents).match(/\p{L}+/gu) || []);
+    if (starts.some((start) => (comparable(start.title).match(/\p{L}+/gu) || []).some((word) => !words.has(word)))) return;
+  }
+  if (starts.length > 50) throw new Error('Import at most 50 units at once. Divide this PDF into smaller parts.');
+  return starts;
+}
+
 export function findPdfUnitStarts(pages: PdfSourcePage[]): PdfUnitStart[] {
+  const running = runningHeaderStarts(pages);
+  if (running) return running;
   const candidates: PdfUnitStart[] = [];
   for (const page of pages) {
     if (isContents(page)) continue;

@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useId, useState } from 'react';
 import { ownerCurriculumPdf, ownerCurriculumRequest } from '../api';
 import SchoolSyllabusField from './SchoolSyllabusField';
 import CurriculumDocumentLink from './CurriculumDocumentLink';
+import { subjectSuggestions } from '../subjectSuggestions';
 
 export default function OwnerCurriculum({ token, onSessionExpired, school }) {
   const [syllabus, setSyllabus] = useState('');
@@ -24,6 +25,7 @@ function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
   const [busy, setBusy] = useState(false);
   const [className, setClassName] = useState('');
   const [subject, setSubject] = useState('');
+  const subjectListId = `${useId()}-subject-suggestions`;
   const [title, setTitle] = useState('');
   const [mode, setMode] = useState('unit-pdf');
   const [file, setFile] = useState(null);
@@ -150,7 +152,10 @@ function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
           <option value="">Choose a class</option>
           {Array.from({ length: 12 }, (_, i) => <option key={i}>Class {i + 1}</option>)}
         </select></label>
-        <label>Subject<input required maxLength={120} value={subject} onChange={(event) => { setSubject(event.target.value); invalidatePreview(); }} placeholder="e.g. Mathematics or Information Technology" /></label>
+        <label>Subject<input required maxLength={120} list={subjectListId} autoComplete="off" value={subject} onChange={(event) => { setSubject(event.target.value); invalidatePreview(); }} placeholder="e.g. Mathematics or Information Technology" /></label>
+        <datalist id={subjectListId}>
+          {subjectSuggestions((units || []).map((unit) => unit.subject)).map((name) => <option key={name} value={name} />)}
+        </datalist>
         <label>Upload type<select value={mode} onChange={(event) => { setMode(event.target.value); setFile(null); invalidatePreview(); }}>
           <option value="unit-pdf">Single unit PDF</option><option value="preview">Multi-unit PDF</option><option value="unit-text">Plain text file or pasted text</option>
         </select></label>

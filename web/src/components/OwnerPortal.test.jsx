@@ -37,6 +37,7 @@ jest.mock('../api', () => ({
 let client;
 beforeEach(() => {
   jest.clearAllMocks();
+  sessionStorage.clear();
   window.history.replaceState(null, '', '/owner');
   jest.spyOn(window, 'scrollTo').mockImplementation(() => {});
   client = { auth: {
@@ -50,9 +51,13 @@ beforeEach(() => {
       enroll: jest.fn().mockResolvedValue({ data: { id: 'new-factor', totp: { qr_code: 'data:image/svg+xml;utf-8,<svg />' } }, error: null }),
       unenroll: jest.fn().mockResolvedValue({ error: null }),
       challengeAndVerify: jest.fn().mockResolvedValue({
-        data: { access_token: 'mfa-token', expires_in: 3600 }, error: null,
+        data: { access_token: 'mfa-token', refresh_token: 'refresh-1', expires_in: 3600 }, error: null,
       }),
     },
+    refreshSession: jest.fn().mockImplementation(async ({ refresh_token: token }) => ({
+      data: { session: { access_token: 'mfa-token', refresh_token: `${token}-next`, expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600 } },
+      error: null,
+    })),
   } };
   createOwnerClient.mockReturnValue(client);
   getOwnerAccess.mockImplementation(async (token) => ({ success: true, mfaVerified: token === 'mfa-token' }));
@@ -105,6 +110,23 @@ test('verified owner opens the shared syllabus library and publishes a text unit
     syllabus: 'CBSE', className: 'Class 6', subject: 'Computing', title: 'Algorithms',
     text: 'An algorithm is a set of instructions.',
   });
+});
+
+test('owner subject field suggests standard subjects and subjects already in the library', async () => {
+  ownerCurriculumRequest.mockResolvedValue({ success: true, units: [
+    { id: 'u1', subject: 'Robotics', class_name: 'Class 6', title: 'Sensors', order_index: 1, documents: [] },
+  ] });
+  render(<OwnerPortal />);
+  await login();
+  await verify({ openRegistration: false });
+  fireEvent.click(screen.getByRole('button', { name: 'Curriculum Upload' }));
+  fireEvent.change(screen.getByLabelText('Syllabus'), { target: { value: 'CBSE' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Open syllabus library' }));
+  await screen.findByText('Sensors');
+  expect(screen.getByLabelText('Subject')).toHaveAttribute('list');
+  const options = screen.getAllByRole('option', { hidden: true }).map((option) => option.value);
+  expect(options).toEqual(expect.arrayContaining(['Mathematics', 'Science', 'English', 'Robotics']));
+  expect(options.filter((option) => option === 'Robotics')).toHaveLength(1);
 });
 
 async function verifySchoolMobile() {
@@ -388,17 +410,18 @@ test('owner can add a custom syllabus to an existing school', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Registered schools' }));
   await screen.findByRole('heading', { name: 'Legacy School' });
   fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
-  fireEvent.change(screen.getByLabelText('Syllabus'), { target: { value: '__other__' } });
-  fireEvent.change(screen.getByLabelText('Specify syllabus'), { target: { value: '   ' } });
+  const editForm = within(screen.getByRole('form', { name: 'Edit Legacy School' }));
+  fireEvent.change(editForm.getByLabelText('Syllabus'), { target: { value: '__other__' } });
+  fireEvent.change(editForm.getByLabelText('Specify syllabus'), { target: { value: '   ' } });
   fireEvent.submit(screen.getByRole('form', { name: 'Edit Legacy School' }));
   expect(updateOwnerSchool).not.toHaveBeenCalled();
-  fireEvent.change(screen.getByLabelText('Specify syllabus'), { target: { value: 'Special State Board' } });
+  fireEvent.change(editForm.getByLabelText('Specify syllabus'), { target: { value: 'Special State Board' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
   await screen.findByText(/Legacy School was updated successfully/);
   expect(updateOwnerSchool).toHaveBeenCalledWith('legacy', expect.objectContaining({ syllabus: 'Special State Board' }), 'mfa-token');
   expect(await screen.findByText('Special State Board')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
-  expect(screen.getByLabelText('Specify syllabus')).toHaveValue('Special State Board');
+  expect(within(screen.getByRole('form', { name: 'Edit Legacy School' })).getByLabelText('Specify syllabus')).toHaveValue('Special State Board');
 });
 
 test('sign out clears the owner page without touching the regular portal session', async () => {
@@ -417,7 +440,102 @@ test('sign out clears the owner page without touching the regular portal session
   }
 });
 
-test('expired owner session requires a fresh login and MFA', async () => {
+test('a refresh keeps the verified owner signed in on the same section until sign-out', async () => {
+  const { unmount } = render(<OwnerPortal />);
+  await login();
+  await verify({ openRegistration: false });
+  fireEvent.click(within(screen.getByRole('navigation', { name: 'Owner tools' })).getByRole('button', { name: 'School enquiries' }));
+  unmount();
+  getOwnerAccess.mockClear();
+
+  render(<OwnerPortal />);
+  expect(await screen.findByRole('heading', { name: 'Prospective schools' })).toBeInTheDocument();
+  expect(screen.queryByLabelText('Owner email')).not.toBeInTheDocument();
+  expect(getOwnerAccess).toHaveBeenCalledWith('mfa-token');
+  fireEvent.click(screen.getByRole('button', { name: 'Owner sign out' }));
+  expect(await screen.findByRole('button', { name: 'Owner sign in' })).toBeInTheDocument();
+  expect(sessionStorage.getItem('AcademiX.ownerSession')).toBeNull();
+});
+
+test('a restored owner session that the server rejects returns to sign-in', async () => {
+  sessionStorage.setItem('AcademiX.ownerSession', JSON.stringify({
+    access_token: 'revoked-token', expires_at: Math.floor(Date.now() / 1000) + 3600, user: { email: 'owner@example.test' },
+  }));
+  getOwnerAccess.mockRejectedValue(Object.assign(new Error('Owner session expired or invalid. Sign in again.'), { status: 401 }));
+  render(<OwnerPortal />);
+  expect(await screen.findByRole('button', { name: 'Owner sign in' })).toBeInTheDocument();
+  expect(screen.getByRole('alert')).toHaveTextContent('Owner session expired or invalid.');
+  expect(sessionStorage.getItem('AcademiX.ownerSession')).toBeNull();
+});
+
+test('switching owner sections keeps an opened section where it was left', async () => {
+  ownerCurriculumRequest.mockResolvedValue({ success: true, units: [] });
+  render(<OwnerPortal />);
+  await login();
+  await verify({ openRegistration: false });
+  const nav = within(screen.getByRole('navigation', { name: 'Owner tools' }));
+  fireEvent.click(nav.getByRole('button', { name: 'Curriculum Upload' }));
+  fireEvent.change(screen.getByLabelText('Syllabus'), { target: { value: 'CBSE' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Open syllabus library' }));
+  await screen.findByText('No units have been published here yet.');
+  fireEvent.click(nav.getByRole('button', { name: 'Dashboard' }));
+  expect(screen.queryByText('No units have been published here yet.')).not.toBeVisible();
+  fireEvent.click(nav.getByRole('button', { name: 'Curriculum Upload' }));
+  expect(screen.getByText('No units have been published here yet.')).toBeVisible();
+  expect(ownerCurriculumRequest).toHaveBeenCalledTimes(1);
+  expect(listOwnerSchools).toHaveBeenCalledTimes(1);
+});
+
+test('an active owner stays signed in past token expiry, and an idle hour signs out', async () => {
+  jest.useFakeTimers();
+  try {
+    render(<OwnerPortal />);
+    await login();
+    await verify({ openRegistration: false });
+    for (let minute = 0; minute < 130; minute += 10) {
+      await act(async () => { jest.advanceTimersByTime(10 * 60 * 1000); });
+      fireEvent.keyDown(window, { key: 'Shift' });
+    }
+    expect(client.auth.refreshSession).toHaveBeenCalledWith({ refresh_token: 'refresh-1' });
+    expect(client.auth.refreshSession).toHaveBeenCalledWith({ refresh_token: 'refresh-1-next' });
+    expect(screen.getByRole('heading', { name: 'Welcome, Admin' })).toBeInTheDocument();
+    expect(JSON.parse(sessionStorage.getItem('AcademiX.ownerSession')).refresh_token).toBe('refresh-1-next-next');
+
+    for (let minute = 0; minute < 61; minute += 1) {
+      await act(async () => { jest.advanceTimersByTime(60 * 1000); });
+    }
+    expect(screen.getByRole('button', { name: 'Owner sign in' })).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('an hour of inactivity');
+    expect(sessionStorage.getItem('AcademiX.ownerSession')).toBeNull();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test('a refresh after the token expired renews it before opening the dashboard', async () => {
+  sessionStorage.setItem('AcademiX.ownerSession', JSON.stringify({
+    access_token: 'old-token', refresh_token: 'stored-refresh', expires_at: Math.floor(Date.now() / 1000) - 60,
+    last_activity: Date.now() - 5 * 60 * 1000, user: { email: 'owner@example.test' },
+  }));
+  render(<OwnerPortal />);
+  expect(await screen.findByRole('heading', { name: 'Welcome, Admin' })).toBeInTheDocument();
+  expect(client.auth.refreshSession).toHaveBeenCalledWith({ refresh_token: 'stored-refresh' });
+  expect(listOwnerSchools).toHaveBeenCalledWith('mfa-token');
+  expect(listOwnerSchools).not.toHaveBeenCalledWith('old-token');
+});
+
+test('a stored session idle for an hour is not restored', () => {
+  sessionStorage.setItem('AcademiX.ownerSession', JSON.stringify({
+    access_token: 'mfa-token', refresh_token: 'stored-refresh', expires_at: Math.floor(Date.now() / 1000) + 3000,
+    last_activity: Date.now() - 61 * 60 * 1000,
+  }));
+  render(<OwnerPortal />);
+  expect(screen.getByRole('button', { name: 'Owner sign in' })).toBeInTheDocument();
+  expect(client.auth.refreshSession).not.toHaveBeenCalled();
+});
+
+test('an owner session that cannot be renewed requires a fresh login and MFA', async () => {
+  client.auth.refreshSession.mockResolvedValue({ data: { session: null }, error: Object.assign(new Error('Invalid Refresh Token'), { status: 400 }) });
   jest.useFakeTimers();
   try {
     render(<OwnerPortal />);

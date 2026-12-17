@@ -160,22 +160,19 @@ export class SchoolManagementService {
     });
 
     const enriched = await Promise.all(schools.map(async (school) => {
-      let teacherCount = 0;
-      let studentCount = 0;
-      try {
-        const teacherResult: any = await this.db.client
-          .from('teachers')
-          .select('id', { count: 'exact', head: true })
-          .eq('school_id', school.id);
-        if (!teacherResult?.error) teacherCount = Number(teacherResult?.count || 0);
-        const studentResult: any = await this.db.client
-          .from('students')
-          .select('id', { count: 'exact', head: true })
-          .eq('school_id', school.id);
-        if (!studentResult?.error) studentCount = Number(studentResult?.count || 0);
-      } catch (_error) {
-        // Counts are informational; profile listing must remain usable.
-      }
+      // Counts are informational; profile listing must remain usable.
+      const count = async (table: 'teachers' | 'students') => {
+        try {
+          const result: any = await this.db.client
+            .from(table)
+            .select('id', { count: 'exact', head: true })
+            .eq('school_id', school.id);
+          return result?.error ? 0 : Number(result?.count || 0);
+        } catch (_error) {
+          return 0;
+        }
+      };
+      const [teacherCount, studentCount] = await Promise.all([count('teachers'), count('students')]);
       return { ...school, teacherCount, studentCount };
     }));
 

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mobile/models/dashboard.dart';
 import 'package:mobile/models/homework_item.dart';
 import 'package:mobile/models/test_item.dart';
 import 'package:mobile/models/session.dart';
@@ -489,4 +490,43 @@ void main() {
       });
     }
   }
+
+  testWidgets('a syllabus subject without a teacher explains that homework awaits a teacher', (tester) async {
+    Future<void> pump(List<Map<String, dynamic>> teachers, {List<HomeworkItem> homework = const []}) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          key: UniqueKey(),
+          overrides: [
+            examAccessProvider.overrideWith((ref) => Stream.value(const ExamAccess())),
+            sessionProvider.overrideWith(_Session.new),
+            studentApiServiceProvider.overrideWithValue(_HomeworkApi()),
+            dashboardProvider.overrideWith((ref) async => DashboardData.fromJson({
+              'curriculumSubjects': ['Science'],
+              'classTeachers': teachers,
+            })),
+            studentSubjectsProvider.overrideWith((ref) => ['Science']),
+            homeworkProvider.overrideWith((ref) async => homework),
+            testsProvider.overrideWith((ref) async => []),
+          ],
+          child: MaterialApp(theme: AppTheme.light(), home: const HomeworkScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await pump([]);
+    expect(find.text('Teacher not assigned yet'), findsOneWidget);
+    expect(find.textContaining('AI Tutor, games and Units'), findsOneWidget);
+    expect(find.text('No homework assigned for this subject.'), findsNothing);
+
+    // Homework left by a former teacher still shows, with the notice above it.
+    await pump([], homework: [HomeworkItem.fromJson({'id': 'old', 'title': 'Old worksheet', 'subject': 'Science'})]);
+    expect(find.text('Teacher not assigned yet'), findsOneWidget);
+    expect(find.text('Old worksheet'), findsWidgets);
+
+    await pump([{'id': 't', 'name': 'Ms Rao', 'subject': 'science'}]);
+    expect(find.text('Teacher not assigned yet'), findsNothing);
+    expect(find.text('No homework assigned for this subject.'), findsOneWidget);
+    expect(find.text('Ms Rao'), findsNothing);
+  });
 }

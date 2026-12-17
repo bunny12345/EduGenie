@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { listOwnerSchools } from '../api';
 
 const sections = [
@@ -52,8 +52,8 @@ function OwnerOverview({ token, onSessionExpired, onNavigate }) {
 
   const stats = [
     { icon: 'registered-schools', label: 'Registered schools', value: schools?.length, detail: 'Schools on AcademiX' },
-    { icon: 'students', label: 'Total students', value: schools?.reduce((total, school) => total + school.studentCount, 0), detail: 'Across registered schools' },
-    { icon: 'teachers', label: 'Total teachers', value: schools?.reduce((total, school) => total + school.teacherCount, 0), detail: 'Across registered schools' },
+    { icon: 'students', label: 'Total students', value: schools?.reduce((total, school) => total + Number(school.studentCount || 0), 0), detail: 'Across registered schools' },
+    { icon: 'teachers', label: 'Total teachers', value: schools?.reduce((total, school) => total + Number(school.teacherCount || 0), 0), detail: 'Across registered schools' },
   ];
 
   return (
@@ -96,8 +96,8 @@ function OwnerOverview({ token, onSessionExpired, onNavigate }) {
                 <tr key={school.id}>
                   <th scope="row"><span className="eg-owner-dash-school-cell"><span className="eg-owner-dash-icon"><OwnerIcon name="registered-schools" /></span><span>{school.schoolName || 'Unnamed school'}<small>{school.branch || '—'}</small></span></span></th>
                   <td>{school.location || '—'}</td>
-                  <td>{school.studentCount.toLocaleString()}</td>
-                  <td>{school.teacherCount.toLocaleString()}</td>
+                  <td>{Number(school.studentCount || 0).toLocaleString()}</td>
+                  <td>{Number(school.teacherCount || 0).toLocaleString()}</td>
                 </tr>
               ))}</tbody>
             </table>
@@ -112,6 +112,10 @@ const sectionFromHash = () => sections.find(({ id }) => window.location.hash ===
 
 export default function OwnerDashboard({ token, email, onSignOut, renderSection }) {
   const [activeSection, setActiveSection] = useState(sectionFromHash);
+  // Sections stay mounted once opened so switching back keeps their state.
+  const [visited, setVisited] = useState(() => [sectionFromHash()]);
+  const scrollPositions = useRef({});
+  const restoreScroll = useRef(false);
   const section = sections.find(({ id }) => id === activeSection);
 
   useEffect(() => {
@@ -120,11 +124,20 @@ export default function OwnerDashboard({ token, email, onSignOut, renderSection 
     return () => window.removeEventListener('hashchange', sync);
   }, []);
 
+  useEffect(() => {
+    setVisited((ids) => (ids.includes(activeSection) ? ids : [...ids, activeSection]));
+    if (restoreScroll.current) {
+      restoreScroll.current = false;
+      window.scrollTo(0, scrollPositions.current[activeSection] || 0);
+    }
+  }, [activeSection]);
+
   function navigate(id) {
     if (id === activeSection) return;
+    scrollPositions.current[activeSection] = window.scrollY;
+    restoreScroll.current = true;
     window.location.hash = id;
     setActiveSection(id);
-    window.scrollTo(0, 0);
   }
 
   return (
@@ -152,9 +165,9 @@ export default function OwnerDashboard({ token, email, onSignOut, renderSection 
             <button type="button" aria-label="Owner sign out" title="Owner sign out" onClick={() => onSignOut()}><OwnerIcon name="logout" /></button>
           </div>
         </header>
-        {activeSection === 'dashboard'
-          ? <OwnerOverview token={token} onSessionExpired={onSignOut} onNavigate={navigate} />
-          : <div className={`eg-owner-dash-card eg-owner-dash-panel is-${activeSection}`}>{renderSection(activeSection)}</div>}
+        {visited.map((id) => (id === 'dashboard'
+          ? <div key={id} className="eg-owner-dash-view" hidden={id !== activeSection}><OwnerOverview token={token} onSessionExpired={onSignOut} onNavigate={navigate} /></div>
+          : <div key={id} className={`eg-owner-dash-card eg-owner-dash-panel is-${id}`} hidden={id !== activeSection}>{renderSection(id)}</div>))}
       </main>
     </div>
   );

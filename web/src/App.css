@@ -9479,6 +9479,7 @@ textarea {
 .eg-owner-dash-empty { padding: 4px 20px 18px; color: var(--owner-muted); }
 .eg-owner-dash-placeholder { height: 56px; margin: 0 20px 20px; background: #f2edf9; border-radius: 11px; }
 .eg-owner-dash-error { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; padding: 10px 14px; border: 1px solid #f0c4c9; border-radius: 12px; background: #fff4f5; color: #86293a; }
+.eg-owner-dash-main > [hidden] { display: none !important; }
 .eg-owner-dash-panel { padding: clamp(14px, 2.4vw, 28px); }
 .eg-owner-dash-panel.is-register-school { max-width: 760px; }
 .eg-owner-dash-panel :is(.eg-owner-school-management, .eg-support-owner), .eg-owner-dash-panel > .rg-form { margin-top: 0; }
@@ -9777,3 +9778,6 @@ textarea {
 .eg-lb-list { display: grid; gap: 8px; list-style: none; margin: 16px 0 0; padding: 0; }.eg-lb-list li { display: flex; align-items: center; gap: 12px; padding: 12px; border: 1px solid #efedf7; border-radius: 14px; background: #faf9ff; }.eg-lb-list li.eg-lb-self { border-color: #9c88ef; background: #f1edff; }.eg-lb-list li strong { flex: 1; min-width: 0; overflow-wrap: anywhere; }.eg-lb-list em { color: #6546d6; font-size: 11px; font-style: normal; }.eg-lb-list li > b { color: #543ab0; }.eg-lb-rank { width: 40px; font-weight: 800; color: #6c5aab; }.eg-lb-initial { display: grid; flex: 0 0 36px; height: 36px; place-items: center; border-radius: 50%; color: #5e49a5; background: #e7e0ff; font-weight: 800; }
 .eg-leaderboard-message { max-width: 900px; padding: 24px; border-radius: 18px; color: #41366c; background: #f2efff; }.eg-leaderboard-message p { margin-bottom: 0; }
 @media (max-width: 600px) { .eg-lb-hero { padding: 22px 16px 0; }.eg-lb-content { padding: 20px 16px; }.eg-lb-trophy { font-size: 36px; }.eg-rc-view-tabs button { padding: 10px 13px; }.eg-lb-place-names { font-size: 11px; } }
+
+.eg-subject-no-teacher { margin: 4px 0 0; padding: 12px 14px; border: 1px dashed #c4b5fd; border-radius: 12px; background: #f5f3ff; color: #4c1d95; font-size: 13px; line-height: 1.5; }
+.eg-subject-no-teacher strong { display: block; margin-bottom: 2px; }
