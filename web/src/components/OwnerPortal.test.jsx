@@ -14,6 +14,7 @@ import {
   updateOwnerSchool,
   deleteOwnerSchool,
   ownerCurriculumRequest,
+  ownerCurriculumPdf,
   listSupportTickets,
   listSchoolEnquiries
 } from '../api';
@@ -30,6 +31,7 @@ jest.mock('../api', () => ({
   updateOwnerSchool: jest.fn(),
   deleteOwnerSchool: jest.fn(),
   ownerCurriculumRequest: jest.fn(),
+  ownerCurriculumPdf: jest.fn(),
   listSupportTickets: jest.fn(),
   listSchoolEnquiries: jest.fn(),
 }));
@@ -110,6 +112,35 @@ test('verified owner opens the shared syllabus library and publishes a text unit
     syllabus: 'CBSE', className: 'Class 6', subject: 'Computing', title: 'Algorithms',
     text: 'An algorithm is a set of instructions.',
   });
+});
+
+test('a multi-unit preview shows continuation numbers and is discarded when the server no longer has it', async () => {
+  URL.createObjectURL = jest.fn(() => 'blob:preview');
+  URL.revokeObjectURL = jest.fn();
+  ownerCurriculumRequest.mockResolvedValue({ success: true, units: [] });
+  ownerCurriculumPdf.mockImplementation(async (token, mode) => {
+    if (mode === 'preview') return { previewId: 'p1', lessons: [{ title: 'Tangents', startPage: 7, endPage: 36, lessonNumber: 8 }], excludedPages: [] };
+    throw new Error('This PDF preview is not available. Analyse the PDF again.');
+  });
+  render(<OwnerPortal />);
+  await login();
+  await verify({ openRegistration: false });
+  fireEvent.click(screen.getByRole('button', { name: 'Curriculum Upload' }));
+  fireEvent.change(screen.getByLabelText('Syllabus'), { target: { value: 'CBSE' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Open syllabus library' }));
+  await screen.findByText('No units have been published here yet.');
+  fireEvent.change(screen.getByLabelText('Class'), { target: { value: 'Class 10' } });
+  fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'Mathematics' } });
+  fireEvent.change(screen.getByLabelText('Upload type'), { target: { value: 'preview' } });
+  fireEvent.change(screen.getByLabelText('PDF file (up to 100 MiB)'), { target: { files: [new File(['%PDF-'], 'part2.pdf', { type: 'application/pdf' })] } });
+  fireEvent.click(screen.getByRole('button', { name: 'Analyse PDF' }));
+  const unit = await screen.findByText(/Tangents/);
+  expect(unit.closest('li')).toHaveAttribute('value', '8');
+  fireEvent.click(screen.getByLabelText('I reviewed the units and page ranges.'));
+  fireEvent.click(screen.getByRole('button', { name: 'Publish curriculum' }));
+  expect(await screen.findByText(/no longer available/)).toBeInTheDocument();
+  expect(screen.queryByText(/Tangents/)).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Analyse PDF' })).toBeEnabled();
 });
 
 test('owner subject field suggests standard subjects and subjects already in the library', async () => {

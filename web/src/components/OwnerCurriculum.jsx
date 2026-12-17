@@ -83,7 +83,15 @@ function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
       }
       if (mode === 'preview') {
         if (!reviewed) throw new Error('Review the detected unit boundaries before publishing.');
-        await ownerCurriculumPdf(token, 'publish', { previewId: preview.previewId, confirmed: true });
+        try { await ownerCurriculumPdf(token, 'publish', { previewId: preview.previewId, confirmed: true }); }
+        catch (failure) {
+          // Previews live in server memory; after expiry, a server restart or a curriculum change they must be re-analysed.
+          if (/Analyse (?:the PDF|it) again/i.test(String(failure?.message || ''))) {
+            invalidatePreview();
+            throw new Error('This analysis is no longer available (it expired or the server restarted). Click "Analyse PDF" to analyse it again, then publish.');
+          }
+          throw failure;
+        }
       } else if (mode === 'unit-text') {
         if (file && (file.size > 1024 * 1024 || !/\.txt$/i.test(file.name))) throw new Error('Choose a plain text (.txt) file no larger than 1 MB.');
         await ownerCurriculumRequest(token, mode, {}, { ...options, text: file ? await file.text() : text });
@@ -168,7 +176,7 @@ function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
         {preview && <div className="eg-owner-curriculum-preview">
           <h4>Review detected units</h4>
           <p><a href={previewUrl} target="_blank" rel="noreferrer">Review the complete source PDF</a></p>
-          <ol>{preview.lessons.map((unit) => <li key={unit.startPage}>{unit.title} · <a href={`${previewUrl}#page=${unit.startPage}`} target="_blank" rel="noreferrer">pages {unit.startPage}–{unit.endPage}</a></li>)}</ol>
+          <ol>{preview.lessons.map((unit) => <li key={unit.startPage} value={unit.lessonNumber || undefined}>{unit.title} · <a href={`${previewUrl}#page=${unit.startPage}`} target="_blank" rel="noreferrer">pages {unit.startPage}–{unit.endPage}</a></li>)}</ol>
           {preview.excludedPages?.length > 0 && <p>Excluded pages: {preview.excludedPages.join(', ')}</p>}
           <label><input type="checkbox" checked={reviewed} onChange={(event) => setReviewed(event.target.checked)} /> I reviewed the units and page ranges.</label>
         </div>}

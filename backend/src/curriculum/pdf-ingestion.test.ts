@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+import { PDFDocument, PDFName, StandardFonts, rgb } from 'pdf-lib';
 import { createCanvas } from '@napi-rs/canvas';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -10,7 +10,7 @@ import { AddressInfo } from 'net';
 import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import { CurriculumService } from './curriculum.service';
-import { findPdfUnitStarts, readMultiLessonPdf, splitPdfUnits, validatePdfUnits, PdfSourcePage } from './multi-lesson-pdf';
+import { findPdfUnitStarts, readMultiLessonPdf, scanPdfPageVisuals, splitPdfUnits, validatePdfUnits, PdfSourcePage } from './multi-lesson-pdf';
 import { describePdfVisuals } from './pdf-visuals';
 import { PDF_MAX_BYTES, receivePdf, streamPdfOperation } from './pdf-transfer';
 import { LlmService } from '../llm/llm.service';
@@ -30,6 +30,26 @@ async function samplePdf() {
   pdf.addPage().drawText('Unit 2 Forces', { font, size: 24, y: 740 });
   return Buffer.from(await pdf.save());
 }
+
+test('content-stream visual scan matches pdf.js without decoding page images', async () => {
+  const pdf = await PDFDocument.create();
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  const textOnly = pdf.addPage();
+  textOnly.drawText('Plain unit text', { font, y: 700 });
+  const tricky = pdf.addPage();
+  tricky.node.set(PDFName.of('Contents'), pdf.context.register(pdf.context.stream('% 0 0 10 10 re f\nBT /F1 12 Tf 72 700 Td (m l c re h \\) BI \\( Do) Tj <72652066> Tj ET\n')));
+  pdf.addPage().drawRectangle({ x: 100, y: 100, width: 100, height: 100 });
+  const canvas = createCanvas(20, 20);
+  canvas.getContext('2d').fillRect(0, 0, 20, 20);
+  pdf.addPage().drawImage(await pdf.embedPng(canvas.toBuffer('image/png')), { x: 50, y: 50, width: 20, height: 20 });
+  const inner = await PDFDocument.create();
+  inner.addPage([200, 200]).drawCircle({ x: 100, y: 100, size: 40 });
+  pdf.addPage().drawPage(await pdf.embedPage(inner.getPage(0)));
+  const data = Buffer.from(await pdf.save());
+  const expected = [false, false, true, true, true];
+  assert.deepEqual(await scanPdfPageVisuals(data), expected);
+  assert.deepEqual((await readMultiLessonPdf(data)).map((page) => !!page.hasVisuals), expected);
+});
 
 test('PDF text/visual extraction preserves blank pages and indexes raster/vector evidence by source page', async () => {
   const data = await samplePdf();
@@ -358,4 +378,27 @@ test('running "Unit N : Title" headers anchor large-title openers when the conte
   const misplaced = structuredClone(pages);
   misplaced[misplaced.length - 1].lines[0].text = 'Unit 1 : Nomenclature of Organic Compounds';
   assert.throws(() => findPdfUnitStarts(misplaced), /could not be matched|No clear|out of order|disagree/);
+});
+
+test('diagram pages are read concurrently (at most four), keep their own page, and failures wait for in-flight reads', async () => {
+  const data = await samplePdf();
+  const source = (await readMultiLessonPdf(data)).map((page) => ({ ...page, hasVisuals: true }));
+  let active = 0;
+  let maxActive = 0;
+  const llm = (fail?: number): Pick<LlmService, 'query'> => ({
+    async query(messages) {
+      const page = Number(/page (\d+)/.exec(JSON.stringify(messages))![1]);
+      active++;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((resolve) => setTimeout(resolve, 30 - page * 5));
+      active--;
+      if (page === fail) throw new Error('vision unavailable');
+      return JSON.stringify({ description: `Diagram from page ${page}` });
+    },
+  });
+  const pages = await describePdfVisuals(data, source, llm());
+  assert(maxActive > 1 && maxActive <= 4);
+  pages.forEach((page) => assert.match(page.text, new RegExp(`Diagram from page ${page.pageNumber}$`)));
+  await assert.rejects(describePdfVisuals(data, source, llm(1)), /PDF page 1.*vision unavailable/);
+  assert.equal(active, 0);
 });
