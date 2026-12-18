@@ -292,6 +292,19 @@ test('contents anchor seven shadowed small-cap openings, wrapped titles and prin
   assert.deepEqual(batches, [[1, 12], [13, 16]]);
   assert.deepEqual(units.map((unit) => [unit.page, unit.endPage]), titles.map((_, i) => [i * 2 + 3, i * 2 + 4]));
   await assert.rejects(validatePdfUnits(pages, { query: async () => '{"error":"An undetected unit starts in this batch."}' }), /undetected unit/);
+  const replies = new Map<number, number>();
+  const flaky: Pick<LlmService, 'query'> = {
+    async query(messages, options) {
+      assert(Array.isArray(messages));
+      if (!messages[0].content.includes('MISSED')) return llm.query(messages, options);
+      const start = JSON.parse(messages[1].content).batch.startPage;
+      replies.set(start, (replies.get(start) || 0) + 1);
+      return start === 1 && replies.get(start) === 1 ? '{"verified":false,"error":null}' : '{"verified":true}';
+    },
+  };
+  assert.equal((await validatePdfUnits(pages, flaky)).length, 7);
+  assert.deepEqual([...replies.entries()].sort(), [[1, 2], [13, 1]]);
+  await assert.rejects(validatePdfUnits(pages, { query: async (messages) => Array.isArray(messages) && messages[0].content.includes('MISSED') ? '{}' : '' }), /header check was not confirmed/);
   const split = [];
   for await (const document of splitPdfUnits(data, pages, units)) split.push(document);
   assert.equal(split.length, 7);
@@ -401,4 +414,23 @@ test('diagram pages are read concurrently (at most four), keep their own page, a
   pages.forEach((page) => assert.match(page.text, new RegExp(`Diagram from page ${page.pageNumber}$`)));
   await assert.rejects(describePdfVisuals(data, source, llm(1)), /PDF page 1.*vision unavailable/);
   assert.equal(active, 0);
+});
+
+test('contents entries with dash leaders keep clean unit titles', () => {
+  const page = (pageNumber: number, lines: Array<[string, number, number]>): PdfSourcePage => ({
+    pageNumber, height: 750, text: lines.map(([text]) => text).join('\n'), lines: lines.map(([text, size, y]) => ({ text, size, y })),
+  });
+  const body: Array<[string, number, number]> = Array.from({ length: 8 }, (_, i) => ['Teaching content continues here.', 13, 500 - i * 20]);
+  const pages = [
+    page(1, [['Contents', 21, 631], ['1 Sound Waves-------------------------- 3', 21, 569], ['2 Lenses --------------------------------- 5', 22, 523], ['3 The World of Colours and Vision---7', 22, 477]]),
+    page(2, body),
+    page(3, [['Sound Waves', 38, 669], ['1', 56, 655], ...body]),
+    page(4, body),
+    page(5, [['Lenses', 38, 669], ['2', 56, 655], ...body]),
+    page(6, body),
+    page(7, [['The World of', 38, 669], ['3', 56, 655], ['Colours and Vision', 38, 637], ...body]),
+    page(8, body),
+  ];
+  assert.deepEqual(findPdfUnitStarts(pages).map((start) => [start.page, start.title]),
+    [[3, 'Sound Waves'], [5, 'Lenses'], [7, 'The World of Colours and Vision']]);
 });

@@ -1,8 +1,13 @@
-import React, { useEffect, useId, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { ownerCurriculumPdf, ownerCurriculumRequest } from '../api';
 import SchoolSyllabusField from './SchoolSyllabusField';
 import CurriculumDocumentLink from './CurriculumDocumentLink';
-import { subjectSuggestions } from '../subjectSuggestions';
+import { classSubjectSuggestions, subjectSuggestions } from '../subjectSuggestions';
+
+const CLASSES = Array.from({ length: 12 }, (_, i) => `Class ${i + 1}`);
+const UNASSIGNED = 'Unassigned class';
+const classOrder = (name) => { const match = /^Class (\d+)$/.exec(name); return match ? Number(match[1]) : 100; };
+const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 
 export default function OwnerCurriculum({ token, onSessionExpired, school }) {
   const [syllabus, setSyllabus] = useState('');
@@ -35,6 +40,9 @@ function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
   const [reviewed, setReviewed] = useState(false);
   const [fileVersion, setFileVersion] = useState(0);
   const [confirmId, setConfirmId] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [browseClass, setBrowseClass] = useState('');
+  const manualRefresh = useRef(false);
   const schoolId = school?.id;
 
   useEffect(() => {
@@ -46,12 +54,19 @@ function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
 
   useEffect(() => {
     let active = true;
+    setLoading(true);
     ownerCurriculumRequest(token, '', schoolId ? { schoolId } : { syllabus }).then((result) => {
-      if (active) setUnits(result.units);
+      if (!active) return;
+      setUnits(result.units);
+      if (manualRefresh.current) setNotice('Units refreshed.');
     }).catch((failure) => {
       if (!active) return;
       if ([401, 403].includes(failure.status)) onSessionExpired(failure.message);
       else setError(failure.message);
+    }).finally(() => {
+      if (!active) return;
+      manualRefresh.current = false;
+      setLoading(false);
     });
     return () => { active = false; };
   }, [token, onSessionExpired, schoolId, syllabus, revision]);
@@ -71,6 +86,23 @@ function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
   function reload(message) {
     setNotice(message);
     setRevision((value) => value + 1);
+  }
+
+  function refresh() {
+    manualRefresh.current = true;
+    setError(''); setNotice('');
+    setRevision((value) => value + 1);
+  }
+
+  function chooseClass(value) {
+    setClassName(value);
+    if (value) setBrowseClass(value);
+    invalidatePreview();
+  }
+
+  function chooseSubject(value) {
+    setSubject(value);
+    invalidatePreview();
   }
 
   function submit(event) {
@@ -104,27 +136,32 @@ function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
     });
   }
 
-  const groups = new Map();
+  const library = new Map();
   for (const unit of units || []) {
-    const name = `${unit.subject} · ${unit.class_name || 'Unassigned class'}`;
-    if (!groups.has(name)) groups.set(name, []);
-    groups.get(name).push(unit);
+    const classKey = unit.class_name || UNASSIGNED;
+    if (!library.has(classKey)) library.set(classKey, new Map());
+    const subjects = library.get(classKey);
+    if (!subjects.has(unit.subject)) subjects.set(unit.subject, []);
+    subjects.get(unit.subject).push(unit);
   }
+  const classTabs = [...new Set([...CLASSES, ...library.keys()])].sort((a, b) => classOrder(a) - classOrder(b) || a.localeCompare(b));
+  const firstFilled = classTabs.find((name) => library.has(name));
+  const viewClass = browseClass || className || firstFilled || CLASSES[0];
+  const subjectsOf = (name) => [...(library.get(name) || new Map()).entries()]
+    .map(([subjectName, lessons]) => ({ name: subjectName, lessons: [...lessons].sort((a, b) => a.order_index - b.order_index) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const classSubjects = className ? subjectsOf(className) : [];
+  const uploadedKeys = new Set(classSubjects.map((entry) => entry.name.toLowerCase()));
+  const missingSubjects = [...new Set([...library.entries()].filter(([name]) => name !== className)
+    .flatMap(([, subjects]) => [...subjects.keys()]))]
+    .filter((name) => !uploadedKeys.has(name.toLowerCase())).sort((a, b) => a.localeCompare(b));
+  const missingKeys = new Set(missingSubjects.map((name) => name.toLowerCase()));
+  const commonEmptySubjects = classSubjectSuggestions(className)
+    .filter((name) => !uploadedKeys.has(name.toLowerCase()) && !missingKeys.has(name.toLowerCase()))
+    .sort((a, b) => a.localeCompare(b));
+  const matchingSubject = classSubjects.find((entry) => entry.name.toLowerCase() === subject.trim().toLowerCase());
 
-  return <>
-    <header className="eg-owner-school-header"><div>
-      <span className="eg-owner-school-eyebrow">{school ? 'School curriculum' : 'Shared syllabus'}</span>
-      <h2>{school?.schoolName || syllabus}</h2>
-      <p>{school ? `Inherited syllabus: ${school.syllabus || 'Not set'}. Uploads here are available only to this school.`
-        : 'Publish once for every school assigned to this syllabus. No teacher assignment is required to publish.'}</p>
-    </div><button className="eg-owner-school-refresh" type="button" disabled={busy} onClick={() => { setError(''); setRevision((value) => value + 1); }}>Refresh units</button></header>
-    {error && <p className="rg-error" role="alert">{error}</p>}
-    {notice && <p className="rg-otp-note" role="status">{notice}</p>}
-    <div className="eg-owner-curriculum-subjects" aria-busy={units === null && !error}>
-      {units?.length === 0 && <p className="eg-owner-school-empty">No units have been published here yet.</p>}
-      {Array.from(groups.entries()).sort(([a], [b]) => a.localeCompare(b)).map(([name, lessons]) => <details key={name}>
-        <summary>{name} <small>{lessons.length} {lessons.length === 1 ? 'unit' : 'units'}</small></summary>
-        {lessons.sort((a, b) => a.order_index - b.order_index).map((unit) => <article key={unit.id}>
+  const renderUnit = (unit) => <article key={unit.id}>
           <div><strong>{unit.title}</strong><span className="eg-owner-curriculum-badge">
             {unit.source === 'legacy' ? 'Existing school upload' : unit.source === 'school' ? 'School only' : unit.hidden ? 'Hidden at this school' : 'Shared syllabus'}
           </span>
@@ -150,17 +187,50 @@ function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
               })}>Confirm removal {school ? '' : 'for all matching schools'}</button>
               <button className="eg-owner-school-edit" type="button" disabled={busy} onClick={() => setConfirmId('')}>Cancel</button>
             </div> : <button className="eg-owner-school-delete" type="button" disabled={busy} onClick={() => setConfirmId(unit.id)}>Remove unit</button>)}
-        </article>)}
-      </details>)}
-    </div>
+        </article>;
+
+  return <>
+    <header className="eg-owner-school-header"><div>
+      <span className="eg-owner-school-eyebrow">{school ? 'School curriculum' : 'Shared syllabus'}</span>
+      <h2>{school?.schoolName || syllabus}</h2>
+      <p>{school ? `Inherited syllabus: ${school.syllabus || 'Not set'}. Uploads here are available only to this school.`
+        : 'Publish once for every school assigned to this syllabus. No teacher assignment is required to publish.'}</p>
+    </div><button className="eg-owner-school-refresh" type="button" disabled={busy || loading} aria-busy={loading} onClick={refresh}>
+      {loading && units !== null ? 'Refreshing…' : 'Refresh units'}</button></header>
+    {error && <p className="rg-error" role="alert">{error}</p>}
+    {notice && <p className="rg-otp-note" role="status">{notice}</p>}
     <form className="rg-form eg-owner-curriculum-form" onSubmit={submit}>
       <h3>{school ? 'Add a school-only unit' : 'Upload to this syllabus'}</h3>
       <fieldset disabled={busy}>
-        <label>Class<select required value={className} onChange={(event) => { setClassName(event.target.value); invalidatePreview(); }}>
+        <label>Class<select required value={className} onChange={(event) => chooseClass(event.target.value)}>
           <option value="">Choose a class</option>
-          {Array.from({ length: 12 }, (_, i) => <option key={i}>Class {i + 1}</option>)}
+          {CLASSES.map((name) => <option key={name}>{name}</option>)}
         </select></label>
-        <label>Subject<input required maxLength={120} list={subjectListId} autoComplete="off" value={subject} onChange={(event) => { setSubject(event.target.value); invalidatePreview(); }} placeholder="e.g. Mathematics or Information Technology" /></label>
+        {className && units && <div className="eg-owner-class-status" aria-label={`${className} upload status`}>
+          <p className="eg-owner-class-status-title">{className} status</p>
+          {classSubjects.length ? <>
+            <span className="eg-owner-class-status-label">Already uploaded — pick one to add more units</span>
+            <div className="eg-owner-subject-chips">{classSubjects.map((entry) => <button key={entry.name} type="button"
+              className={`eg-owner-subject-chip is-done${matchingSubject?.name === entry.name ? ' is-selected' : ''}`}
+              aria-pressed={matchingSubject?.name === entry.name} onClick={() => chooseSubject(entry.name)}>
+              ✓ {entry.name} <small>{plural(entry.lessons.length, 'unit')}</small></button>)}</div>
+          </> : <p className="eg-owner-class-status-empty">Nothing uploaded for {className} yet.</p>}
+          {missingSubjects.length > 0 && <>
+            <span className="eg-owner-class-status-label">Still empty — taught in other classes</span>
+            <div className="eg-owner-subject-chips">{missingSubjects.map((name) => <button key={name} type="button"
+              className={`eg-owner-subject-chip is-empty${subject.trim().toLowerCase() === name.toLowerCase() ? ' is-selected' : ''}`}
+              onClick={() => chooseSubject(name)}>{name} <small>empty</small></button>)}</div>
+          </>}
+          {commonEmptySubjects.length > 0 && <>
+            <span className="eg-owner-class-status-label">Still empty — common {className} subjects not uploaded yet</span>
+            <div className="eg-owner-subject-chips">{commonEmptySubjects.map((name) => <button key={name} type="button"
+              className={`eg-owner-subject-chip is-empty${subject.trim().toLowerCase() === name.toLowerCase() ? ' is-selected' : ''}`}
+              onClick={() => chooseSubject(name)}>{name} <small>empty</small></button>)}</div>
+            <small className="eg-owner-class-status-note">Another subject? Type it in Subject below.</small>
+          </>}
+        </div>}
+        <label>Subject<input required maxLength={120} list={subjectListId} autoComplete="off" value={subject} onChange={(event) => chooseSubject(event.target.value)} placeholder="e.g. Mathematics or Information Technology" /></label>
+        {matchingSubject && <p className="eg-owner-subject-hint">{matchingSubject.name} already has {plural(matchingSubject.lessons.length, 'unit')} in {className}. New units are added after them.</p>}
         <datalist id={subjectListId}>
           {subjectSuggestions((units || []).map((unit) => unit.subject)).map((name) => <option key={name} value={name} />)}
         </datalist>
@@ -185,5 +255,27 @@ function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
         </button>
       </fieldset>
     </form>
+    <section className="eg-owner-library" aria-label="Uploaded curriculum">
+      <div className="eg-owner-library-head"><h3>Uploaded curriculum</h3>
+        {units && <small>{plural(library.size, 'class')} · {plural(units.length, 'unit')}</small>}</div>
+      {units?.length === 0 && <p className="eg-owner-school-empty">No units have been published here yet.</p>}
+      {units && <div className="eg-owner-class-tabs" role="group" aria-label="Choose a class to view">
+        {classTabs.map((name) => {
+          const count = library.get(name)?.size || 0;
+          return <button key={name} type="button" aria-pressed={viewClass === name} onClick={() => setBrowseClass(name)}
+            className={`eg-owner-class-tab${count ? ' is-filled' : ''}${viewClass === name ? ' is-active' : ''}`}>
+            <strong>{name}</strong>
+            <small>{count ? plural(count, 'subject') : 'Empty'}</small>
+          </button>;
+        })}
+      </div>}
+      <div className="eg-owner-curriculum-subjects" aria-busy={units === null && !error}>
+        {units && units.length > 0 && !library.has(viewClass) && <p className="eg-owner-school-empty">No PDFs uploaded for {viewClass} yet.</p>}
+        {subjectsOf(viewClass).map(({ name, lessons }) => <details key={`${viewClass}:${name}`}>
+          <summary><span className="eg-owner-subject-name">{name}</span> <small>{plural(lessons.length, 'unit')} · {plural(lessons.reduce((sum, unit) => sum + unit.documents.length, 0), 'document')}</small></summary>
+          {lessons.map(renderUnit)}
+        </details>)}
+      </div>
+    </section>
   </>;
 }

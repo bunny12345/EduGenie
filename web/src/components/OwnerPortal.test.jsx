@@ -143,6 +143,45 @@ test('a multi-unit preview shows continuation numbers and is discarded when the 
   expect(screen.getByRole('button', { name: 'Analyse PDF' })).toBeEnabled();
 });
 
+test('choosing a class shows uploaded and still-empty subjects, the class library sits below, and refresh reloads', async () => {
+  ownerCurriculumRequest.mockResolvedValue({ success: true, units: [
+    { id: 'm1', subject: 'Mathematics', class_name: 'Class 10', title: 'Arithmetic', order_index: 1, documents: [{ id: 'd1' }] },
+    { id: 'm2', subject: 'Mathematics', class_name: 'Class 10', title: 'Circles', order_index: 2, documents: [{ id: 'd2' }] },
+    { id: 's1', subject: 'Science', class_name: 'Class 9', title: 'Matter', order_index: 1, documents: [] },
+  ] });
+  render(<OwnerPortal />);
+  await login();
+  await verify({ openRegistration: false });
+  fireEvent.click(screen.getByRole('button', { name: 'Curriculum Upload' }));
+  fireEvent.change(screen.getByLabelText('Syllabus'), { target: { value: 'Kerala State Board' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Open syllabus library' }));
+  const library = await screen.findByRole('region', { name: 'Uploaded curriculum' });
+  const form = screen.getByLabelText('Class').closest('form');
+  expect(form.compareDocumentPosition(library) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(within(library).getByRole('button', { name: /Class 1\s*Empty/ })).toBeInTheDocument();
+  expect(within(library).getByRole('button', { name: /Class 10\s*1 subject/ })).toBeInTheDocument();
+
+  fireEvent.change(screen.getByLabelText('Class'), { target: { value: 'Class 10' } });
+  const status = screen.getByLabelText('Class 10 upload status');
+  fireEvent.click(within(status).getByRole('button', { name: /Mathematics\s*2 units/ }));
+  expect(screen.getByLabelText('Subject')).toHaveValue('Mathematics');
+  expect(screen.getByText(/Mathematics already has 2 units in Class 10/)).toBeInTheDocument();
+  expect(within(status).getByText(/taught in other classes/)).toBeInTheDocument();
+  expect(within(status).getByRole('button', { name: /English\s*empty/ })).toBeInTheDocument();
+  expect(within(status).queryByRole('button', { name: /Mathematics\s*empty/ })).not.toBeInTheDocument();
+  expect(within(status).getAllByRole('button', { name: /Science\s*empty/ })).toHaveLength(1);
+  fireEvent.click(within(status).getByRole('button', { name: /Science\s*empty/ }));
+  expect(screen.getByLabelText('Subject')).toHaveValue('Science');
+  expect(within(library).getByRole('button', { name: /Class 10/ })).toHaveAttribute('aria-pressed', 'true');
+  expect(within(library).getByText('Circles')).toBeInTheDocument();
+  expect(within(library).queryByText('Matter')).not.toBeInTheDocument();
+
+  const calls = ownerCurriculumRequest.mock.calls.length;
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh units' }));
+  expect(await screen.findByText('Units refreshed.')).toBeInTheDocument();
+  expect(ownerCurriculumRequest.mock.calls.length).toBe(calls + 1);
+});
+
 test('owner subject field suggests standard subjects and subjects already in the library', async () => {
   ownerCurriculumRequest.mockResolvedValue({ success: true, units: [
     { id: 'u1', subject: 'Robotics', class_name: 'Class 6', title: 'Sensors', order_index: 1, documents: [] },
