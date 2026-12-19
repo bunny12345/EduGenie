@@ -2,8 +2,9 @@ import { createCanvas } from '@napi-rs/canvas';
 import * as path from 'path';
 import { LlmService } from '../llm/llm.service';
 import type { PdfSourcePage } from './multi-lesson-pdf';
+import { renderMaskHeavyPage } from './pdf-render-worker';
 
-export async function* renderPdfPages(buffer: Buffer, pages: PdfSourcePage[]) {
+export async function* renderPdfPages(buffer: Buffer, pages: PdfSourcePage[], maxDimension = 1600, textOnly = false) {
   const pdfjs: typeof import('pdfjs-dist') = require('pdfjs-dist/legacy/build/pdf.mjs');
   const root = path.resolve(path.dirname(require.resolve('pdfjs-dist/legacy/build/pdf.mjs')), '../..');
   const loading = pdfjs.getDocument({
@@ -12,19 +13,29 @@ export async function* renderPdfPages(buffer: Buffer, pages: PdfSourcePage[]) {
     standardFontDataUrl: `${path.join(root, 'standard_fonts')}${path.sep}`,
     cMapUrl: `${path.join(root, 'cmaps')}${path.sep}`, cMapPacked: true,
   });
+  const excluded = new Set(Object.entries(pdfjs.OPS).filter(([name]) =>
+    name === 'constructPath' || name === 'shadingFill' || /^paint.*(?:Image|Jpeg)/.test(name)).map(([, value]) => value));
   try {
     const document = await loading.promise;
     for (const source of pages) {
       const page = await document.getPage(source.pageNumber);
       const original = page.getViewport({ scale: 1 });
-      const viewport = page.getViewport({ scale: 1600 / Math.max(original.width, original.height) });
+      const viewport = page.getViewport({ scale: maxDimension / Math.max(original.width, original.height) });
       const canvas = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
       try {
-        await page.render({
-          canvas: null, viewport,
-          canvasContext: canvas.getContext('2d'),
-        }).promise;
-        yield { source, imageBase64: canvas.toBuffer('image/png').toString('base64') };
+        const operators = await page.getOperatorList();
+        const maskCount = operators.fnArray.reduce((count, operator, index) =>
+          count + (operator === pdfjs.OPS.beginGroup && operators.argsArray[index][0]?.smask ? 1 : 0), 0);
+        if (maskCount > 16) {
+          const image = await renderMaskHeavyPage(buffer, source.pageNumber, maxDimension, textOnly);
+          yield { source, imageBase64: image.toString('base64') };
+        } else {
+          await page.render({
+            canvas: null, viewport, canvasContext: canvas.getContext('2d'),
+            ...(textOnly ? { operationsFilter: (index, list) => !excluded.has(list.fnArray[index]) } : {}),
+          }).promise;
+          yield { source, imageBase64: canvas.toBuffer('image/png').toString('base64') };
+        }
       } finally {
         canvas.width = 1;
         canvas.height = 1;

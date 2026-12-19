@@ -122,11 +122,19 @@ export async function ownerCurriculumPdf(token, action, options, file) {
   if (file) validateCurriculumPdf(file);
   const url = file ? withQuery(`/auth/owner/curriculum/${action}`, { ...options, fileName: file.name })
     : `${API_BASE}/auth/owner/curriculum/${action}`;
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': file ? 'application/pdf' : 'application/json' },
-    body: file || JSON.stringify(options),
-  });
+  let response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': file ? 'application/pdf' : 'application/json' },
+      body: file || JSON.stringify(options),
+    });
+  } catch (cause) {
+    const error = new Error('The PDF processing connection was interrupted. Refresh the curriculum and check whether the units were published before retrying.');
+    error.curriculumStatusUnknown = true;
+    error.cause = cause;
+    throw error;
+  }
   try { return checkSuccess(await readCurriculumPdfStream(response), 'ownerCurriculumPdf'); }
   catch (error) { error.status = response.status; throw error; }
 }

@@ -31,6 +31,18 @@ test('processing errors, incomplete streams and HTML responses never look succes
   await expect(readCurriculumPdfStream({ ok: true, headers: new Headers({ 'content-type': 'text/html' }) })).rejects.toThrow('backend deployment');
 });
 
+test('a network failure during the response reports an uncertain outcome and releases the reader', async () => {
+  const failure = new TypeError('network error');
+  const reader = {
+    read: jest.fn().mockRejectedValue(failure), cancel: jest.fn().mockResolvedValue(), releaseLock: jest.fn(),
+  };
+  await expect(readCurriculumPdfStream({
+    ok: true, headers: new Headers({ 'content-type': 'application/x-ndjson' }), body: { getReader: () => reader },
+  })).rejects.toMatchObject({ curriculumStatusUnknown: true, cause: failure });
+  expect(reader.cancel).toHaveBeenCalledTimes(1);
+  expect(reader.releaseLock).toHaveBeenCalledTimes(1);
+});
+
 test('a busy PDF server explains that an earlier operation may still be running', async () => {
   await expect(readCurriculumPdfStream({
     ok: false, status: 503, headers: new Headers({ 'content-type': 'application/json' }),

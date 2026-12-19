@@ -117,6 +117,11 @@ function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
         if (!reviewed) throw new Error('Review the detected unit boundaries before publishing.');
         try { await ownerCurriculumPdf(token, 'publish', { previewId: preview.previewId, confirmed: true }); }
         catch (failure) {
+          if (failure.curriculumStatusUnknown) {
+            invalidatePreview();
+            refresh();
+            throw failure;
+          }
           // Previews live in server memory; after expiry, a server restart or a curriculum change they must be re-analysed.
           if (/Analyse (?:the PDF|it) again/i.test(String(failure?.message || ''))) {
             invalidatePreview();

@@ -13,6 +13,17 @@ set up manually in the AWS console/CLI:
 - Route 53 records for all of the above
 - Daily EC2 disk snapshots and private S3 database-backup storage, retained seven days
 
+The backend uses `t3.medium` (4 GiB RAM, 2 vCPUs) with a 40 GiB gp3
+root disk. Changing instance type requires a stop/start and a brief backend
+outage; it clears in-memory PDF previews. The public IP can change, but the
+ALB continues to target the same instance.
+
+When increasing the root disk, verify both `lsblk` and `df -h /` after the
+change. If the filesystem has not expanded automatically, run
+`sudo -A growpart /dev/nvme0n1 1` followed by `sudo -A xfs_growfs /` for
+the current NVMe/XFS layout. Never replace the instance or shrink its disk
+to perform a capacity upgrade.
+
 See [`/DEPLOYMENT_PLAN.md`](../../DEPLOYMENT_PLAN.md) at the repo root for the
 full narrative history of how this was built.
 

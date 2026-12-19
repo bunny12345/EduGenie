@@ -33,7 +33,15 @@ export async function readCurriculumPdfStream(response) {
   let ended = false;
   try {
     while (true) {
-      const { value, done } = await reader.read();
+      let chunk;
+      try { chunk = await reader.read(); }
+      catch (failure) {
+        const error = new Error('The PDF processing connection was interrupted. Refresh the curriculum and check whether the units were published before retrying.');
+        error.curriculumStatusUnknown = true;
+        error.cause = failure;
+        throw error;
+      }
+      const { value, done } = chunk;
       ended = done;
       buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
       let boundary;
@@ -52,7 +60,11 @@ export async function readCurriculumPdfStream(response) {
         throw new Error('PDF processing returned an invalid response.');
       }
       if (buffer.length > 256 * 1024) throw new Error('PDF processing returned an oversized response.');
-      if (done) throw new Error('PDF processing was interrupted. Refresh the curriculum and check document status before retrying.');
+      if (done) {
+        const error = new Error('PDF processing was interrupted. Refresh the curriculum and check document status before retrying.');
+        error.curriculumStatusUnknown = true;
+        throw error;
+      }
     }
   } finally {
     if (!ended) await reader.cancel().catch(() => console.warn('PDF response stream could not be cancelled.'));

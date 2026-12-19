@@ -12,6 +12,7 @@ import { LlmService } from '../llm/llm.service';
 import { normalizeGrades } from '../auth/student-auth.service';
 import { decodeMultiLessonPdf, readMultiLessonPdf, validatePdfUnits, splitPdfUnits, PdfSourcePage, PdfUnit } from './multi-lesson-pdf';
 import { describePdfVisuals } from './pdf-visuals';
+import { nativeTeachingPages } from './native-pdf';
 import { PDF_MAX_BYTES } from './pdf-transfer';
 import { assertManagedUnitAccess, curriculumKey, curriculumRows, isManagedUnit, managedSchoolUnits, syllabusKey, ManagedUnit } from './curriculum-scope';
 
@@ -138,7 +139,7 @@ export class CurriculumService {
 
   private async extractPdfPages(buffer: Buffer): Promise<{ pages: Array<{ pageNumber: number; text: string }>; pageCount: number }> {
     const source = await readMultiLessonPdf(buffer);
-    return { pages: await describePdfVisuals(buffer, source, this.llm), pageCount: source.length };
+    return { pages: await describePdfVisuals(buffer, await nativeTeachingPages(buffer, source), this.llm), pageCount: source.length };
   }
 
   private async embedPdfChunks(chunks: Array<{ text: string; pageNumber: number }>) {
@@ -595,7 +596,7 @@ export class CurriculumService {
         documentRows.push({ id: docId, lesson_id: lessonId, teacher_id: teacherId, file_name: saved.fileName, file_url: saved.relativeUrl, file_size_bytes: data.length, mime_type: 'application/pdf', extraction_status: 'completed' });
         const localPages = preview.pages.slice(unit.page - 1, unit.endPage)
           .map((page) => ({ ...page, pageNumber: page.pageNumber - unit.page + 1 }));
-        const teachingPages = await describePdfVisuals(data, localPages, this.llm);
+        const teachingPages = await describePdfVisuals(data, await nativeTeachingPages(data, localPages), this.llm);
         const chunks = teachingPages.flatMap((page) => this.chunkText(page.text)
           .map((text) => ({ text, pageNumber: page.pageNumber })));
         if (!chunks.length) throw new Error(`"${unit.title}" has no readable teaching content.`);

@@ -114,13 +114,14 @@ test('verified owner opens the shared syllabus library and publishes a text unit
   });
 });
 
-test('a multi-unit preview shows continuation numbers and is discarded when the server no longer has it', async () => {
+test.each(['expired', 'interrupted'])('a multi-unit preview shows continuation numbers and is discarded after an %s publish', async (outcome) => {
   URL.createObjectURL = jest.fn(() => 'blob:preview');
   URL.revokeObjectURL = jest.fn();
   ownerCurriculumRequest.mockResolvedValue({ success: true, units: [] });
   ownerCurriculumPdf.mockImplementation(async (token, mode) => {
     if (mode === 'preview') return { previewId: 'p1', lessons: [{ title: 'Tangents', startPage: 7, endPage: 36, lessonNumber: 8 }], excludedPages: [] };
-    throw new Error('This PDF preview is not available. Analyse the PDF again.');
+    if (outcome === 'expired') throw new Error('This PDF preview is not available. Analyse the PDF again.');
+    throw Object.assign(new Error('The PDF processing connection was interrupted. Refresh the curriculum before retrying.'), { curriculumStatusUnknown: true });
   });
   render(<OwnerPortal />);
   await login();
@@ -137,8 +138,10 @@ test('a multi-unit preview shows continuation numbers and is discarded when the 
   const unit = await screen.findByText(/Tangents/);
   expect(unit.closest('li')).toHaveAttribute('value', '8');
   fireEvent.click(screen.getByLabelText('I reviewed the units and page ranges.'));
+  const reads = ownerCurriculumRequest.mock.calls.length;
   fireEvent.click(screen.getByRole('button', { name: 'Publish curriculum' }));
-  expect(await screen.findByText(/no longer available/)).toBeInTheDocument();
+  expect(await screen.findByText(outcome === 'expired' ? /no longer available/ : /connection was interrupted/)).toBeInTheDocument();
+  if (outcome === 'interrupted') expect(ownerCurriculumRequest.mock.calls.length).toBe(reads + 1);
   expect(screen.queryByText(/Tangents/)).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Analyse PDF' })).toBeEnabled();
 });

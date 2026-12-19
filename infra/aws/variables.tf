@@ -52,7 +52,7 @@ variable "ssh_allowed_cidr" {
 variable "backend_instance_type" {
   description = "EC2 instance type for the backend."
   type        = string
-  default     = "t3.small"
+  default     = "t3.medium"
 }
 
 variable "backend_ami_id" {

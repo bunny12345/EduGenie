@@ -50,6 +50,9 @@ are labelled and indexed into existing page/document/unit-scoped
 There are no schema/RLS changes or separate public image assets. Diagram
 processing uses additional AI calls and may take several minutes; missing
 vision/rendering support fails indexing explicitly rather than claiming success.
+Pages with many transparency masks render in a short-lived, tiled subprocess
+at the same output resolution. Tiles are flattened before composition so native
+mask buffers cannot accumulate in the API process. Worker errors stop publication.
 Descriptions can be imperfect: Sam must disclose unclear source details, not
 invent them. Existing locked-homework review and unit boundaries still apply.
 
@@ -61,7 +64,26 @@ agree throughout. Repeated running headers and large exercise numbers alone
 are not contents-backed unit boundaries. Missing, repeated, inconsistent or
 shared-page boundaries remain rejected.
 
+English grouped-unit and Social Science contents ranges are matched to unique
+large-title opener pages, not their inner stories, poems or exercises.
+Every header-review batch also receives the contents hierarchy, so a separately
+titled story or poem within a listed unit is not mistaken for a missing unit.
+Hindi and Malayalam books use a separate native-script path: numbered contents
+and numbered opener layouts must agree; Malayalam printed pages and independently
+OCR-read contents/opener titles must also agree. Hindi contents may list only
+inner pieces, so its unit count is checked against sequential `इकाई` openers.
+Native-language text is OCR-read before indexing instead of indexing damaged
+font mappings. Original PDF pages and split verification stay unchanged.
+The runtime needs Tesseract with `hin` and `mal` language data (included in the
+Docker image); local development needs the same executable and language data.
+OCR renders the text layer without decorative artwork, one page at a time.
+Missing OCR support, unreadable titles or conflicting boundaries fail explicitly.
+OCR is not perfect; review the native-language titles in the preview.
+
 Scanned/image-only teaching pages still require OCR before multi-unit import.
+An English scanned suffix that cannot be confirmed as unrelated back matter
+may instead be retained when local OCR recovers substantial readable text;
+the original PDF and the OCR text both remain in the final unit.
 Scanned pages at the very end may be excluded only after individual visual
 confirmation that they are unrelated publisher/civic back matter, not teaching
 content, exercises or answer keys. Uncertain pages block the import. Excluded

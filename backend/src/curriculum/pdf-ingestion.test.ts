@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { PDFDocument, PDFName, StandardFonts, rgb } from 'pdf-lib';
-import { createCanvas } from '@napi-rs/canvas';
+import { createCanvas, loadImage } from '@napi-rs/canvas';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import express from 'express';
@@ -12,6 +12,8 @@ import { pipeline } from 'stream/promises';
 import { CurriculumService } from './curriculum.service';
 import { findPdfUnitStarts, readMultiLessonPdf, scanPdfPageVisuals, splitPdfUnits, validatePdfUnits, PdfSourcePage } from './multi-lesson-pdf';
 import { describePdfVisuals } from './pdf-visuals';
+import { nativePdfLayout } from './native-pdf';
+import { renderMaskHeavyPage } from './pdf-render-worker';
 import { PDF_MAX_BYTES, receivePdf, streamPdfOperation } from './pdf-transfer';
 import { LlmService } from '../llm/llm.service';
 
@@ -102,6 +104,22 @@ test('image interpretation failures reject indexing rather than silently claimin
   await assert.rejects(describePdfVisuals(data, pages, { query: async () => '{"description":42}' }), /invalid description/);
 });
 
+test('isolated tiled rendering preserves complete page pixels and reports invalid pages', async () => {
+  const data = await samplePdf();
+  const pages = await readMultiLessonPdf(data);
+  const { renderPdfPages } = await import('./pdf-visuals');
+  let expected = Buffer.alloc(0);
+  for await (const rendered of renderPdfPages(data, [pages[2]])) expected = Buffer.from(rendered.imageBase64, 'base64');
+  const actual = await renderMaskHeavyPage(data, 3, 1600, false);
+  const pixels = async (buffer: Buffer) => {
+    const image = await loadImage(buffer);
+    const canvas = createCanvas(image.width, image.height);
+    canvas.getContext('2d').drawImage(image, 0, 0);
+    return canvas.getContext('2d').getImageData(0, 0, image.width, image.height).data;
+  };
+  assert.deepEqual(await pixels(actual), await pixels(expected));
+  await assert.rejects(renderMaskHeavyPage(data, 99, 1600, false), /Could not safely render PDF page 99/);
+});
 test('binary upload accepts exactly 100 MiB, rejects larger or non-PDF input and cleans temporary files', async (t) => {
   const app = express();
   let savedPath = '';
@@ -369,6 +387,37 @@ test('scanned ending pages require visual confirmation of unrelated back matter;
   await assert.rejects(validatePdfUnits(interior, llm, data), /Page 2 is image-only/);
 });
 
+test('a readable scanned teaching suffix is retained and OCR text reaches indexing', async () => {
+  const pdf = await PDFDocument.load(await samplePdf());
+  const canvas = createCanvas(1000, 600);
+  const context = canvas.getContext('2d');
+  context.fillStyle = 'white';
+  context.fillRect(0, 0, 1000, 600);
+  context.fillStyle = 'black';
+  context.font = '28px sans-serif';
+  context.fillText('Children have the right to education and protection.', 30, 70);
+  context.fillText('Every child deserves respect and equal opportunity.', 30, 120);
+  context.fillText('Schools must provide a safe environment for learning.', 30, 170);
+  context.fillText('Children can express their views and participate.', 30, 220);
+  const image = await pdf.embedPng(canvas.toBuffer('image/png'));
+  pdf.addPage().drawImage(image, { x: 20, y: 150, width: 550, height: 330 });
+  const data = Buffer.from(await pdf.save());
+  const pages = await readMultiLessonPdf(data);
+  const llm: Pick<LlmService, 'query'> = {
+    async query(messages, options) {
+      assert(Array.isArray(messages));
+      if (options?.imageBase64List) return '{"nonTeaching":false}';
+      return messages[0].content.includes('MISSED') ? '{"verified":true}' : JSON.stringify({ units: JSON.parse(messages[1].content).starts });
+    },
+  };
+  const units = await validatePdfUnits(pages, llm, data);
+  assert.equal(units[1].endPage, 5);
+  assert.equal(pages[4].text, '');
+  assert.match(pages[4].ocrText || '', /right to education/);
+  const { nativeTeachingPages } = await import('./native-pdf');
+  assert.match((await nativeTeachingPages(data, pages))[4].text, /right to education/);
+});
+
 test('running "Unit N : Title" headers anchor large-title openers when the contents layout is scrambled', () => {
   const titles = ['Nomenclature of Organic Compounds', 'Chemical Reactions', 'Gas Laws and Mole Concept'];
   const page = (pageNumber: number, lines: Array<[string, number, number]>): PdfSourcePage => ({
@@ -391,6 +440,116 @@ test('running "Unit N : Title" headers anchor large-title openers when the conte
   const misplaced = structuredClone(pages);
   misplaced[misplaced.length - 1].lines[0].text = 'Unit 1 : Nomenclature of Organic Compounds';
   assert.throws(() => findPdfUnitStarts(misplaced), /could not be matched|No clear|out of order|disagree/);
+});
+
+test('contents page ranges anchor unit openers and give every reviewer the inner-piece hierarchy', async () => {
+  const page = (pageNumber: number, rows: Array<[string, number, number]>): PdfSourcePage => ({
+    pageNumber, height: 750, text: rows.map(([text]) => text).join('\n'),
+    lines: rows.map(([text, size, y]) => ({ text, size, y })),
+  });
+  const body: Array<[string, number, number]> = Array.from({ length: 8 }, (_, i) => ['Teaching text', 12, 400 - i * 20]);
+  const pages = [
+    page(1, [['Contents Pages', 22, 700], ['Unit I First Topic 3-4', 18, 650],
+      ['In the Attic 4', 15, 620], ['Unit II Second Topic 5-6', 18, 580], ['Worksheet 7-8', 15, 500]]),
+    page(2, [['CLASS X UNIT-I', 12, 710], ...body]),
+    page(3, [['FIRST TOPIC', 32, 620], ...body]),
+    page(4, [['CLASS X UNIT-I', 12, 710], ['In the Attic', 30, 620], ...body]),
+    page(5, [['Second', 30, 620], ['Topic', 30, 580], ...body]),
+    page(6, [['CLASS X UNIT-I', 12, 710], ...body]),
+  ];
+  assert.deepEqual(findPdfUnitStarts(pages).map((start) => [start.page, start.title, start.heading]),
+    [[3, 'First Topic', 'FIRST TOPIC'], [5, 'Second Topic', 'Second Topic']]);
+  const llm: Pick<LlmService, 'query'> = {
+    async query(messages) {
+      assert(Array.isArray(messages));
+      const payload = JSON.parse(messages[1].content);
+      assert.deepEqual(payload.contentsPages, [{ page: 1, text: pages[0].text }]);
+      if (messages[0].content.includes('MISSED')) {
+        assert.match(payload.pageHeaders[3].headers, /In the Attic/);
+        assert.doesNotMatch(payload.pageHeaders[3].headers, /CLASS X UNIT-I/);
+        assert.deepEqual(payload.pageHeaders[3].runningHeaders, ['CLASS X UNIT-I']);
+        return '{"verified":true}';
+      }
+      return JSON.stringify({ units: payload.starts });
+    },
+  };
+  assert.deepEqual((await validatePdfUnits(pages, llm)).map((unit) => [unit.page, unit.endPage]), [[3, 4], [5, 6]]);
+  const wrongOffset = structuredClone(pages);
+  wrongOffset[0].lines[3].text = 'Unit II Second Topic 6-7';
+  assert.throws(() => findPdfUnitStarts(wrongOffset), /ranges.*out of order/);
+  const shiftedOpening = structuredClone(pages);
+  shiftedOpening[4].lines = structuredClone(shiftedOpening[3].lines);
+  shiftedOpening[5].lines = structuredClone(pages[4].lines);
+  assert.throws(() => findPdfUnitStarts(shiftedOpening), /page numbers.*disagree/);
+  const duplicate = structuredClone(pages);
+  duplicate[3].lines = structuredClone(duplicate[2].lines);
+  assert.throws(() => findPdfUnitStarts(duplicate), /could not be matched/);
+  const missing = structuredClone(pages);
+  missing[4].lines = structuredClone(missing[3].lines);
+  assert.throws(() => findPdfUnitStarts(missing), /could not be matched/);
+});
+
+test('contents ranges support a separate chapter number and a duplicated rendered heading', () => {
+  const page = (pageNumber: number, rows: Array<[string, number, number]>): PdfSourcePage => ({
+    pageNumber, height: 750, text: rows.map(([text]) => text).join('\n'),
+    lines: rows.map(([text, size, y]) => ({ text, size, y })),
+  });
+  const body: Array<[string, number, number]> = Array.from({ length: 8 }, (_, i) => ['Teaching text', 12, 400 - i * 20]);
+  const pages = [
+    page(1, [['CONTENTS', 20, 700], ['Humanism 3-4', 18, 650], ['1', 24, 645], ['2 Public Opinion 5-6', 24, 590]]),
+    page(2, body),
+    page(3, [['HUMANISM', 32, 620], ...body]),
+    page(4, body),
+    page(5, [['PUBLIC OPINIONPUBLIC OPINION', 30, 620], ...body]),
+    page(6, body),
+  ];
+  assert.deepEqual(findPdfUnitStarts(pages).map((start) => [start.page, start.title]), [[3, 'Humanism'], [5, 'Public Opinion']]);
+});
+
+test('Malayalam contents match numbered unit layouts, not large inner-piece titles', () => {
+  const page = (pageNumber: number, rows: Array<[string, number, number]>): PdfSourcePage => ({
+    pageNumber, height: 750, text: rows.map(([text]) => text).join('\n'),
+    lines: rows.map(([text, size, y]) => ({ text, size, y })),
+  });
+  const body: Array<[string, number, number]> = Array.from({ length: 8 }, (_, i) => ['മലയാളം പാഠഭാഗം', 13, 350 - i * 20]);
+  const pages = [
+    page(1, [['1 ഭാഷ പൂത്തും 2', 18, 600], ['2 നമ്മുടെ ലോകം 4', 18, 500], ...body]),
+    page(2, [['1', 42, 650], ['ഭാഷ പൂത്തും', 35, 550], ...body]),
+    page(3, [['കഥ പറയുമ്പോൾ', 35, 550], ...body]),
+    page(4, [['2', 42, 650], ['നമ്മുടെ ലോകം', 35, 550], ...body]),
+  ];
+  const layout = nativePdfLayout(pages)!;
+  assert.equal(layout.language, 'mal');
+  assert.deepEqual(layout.entries.map((entry) => [entry.number, entry.page]), [[1, 2], [2, 4]]);
+  const wrongPage = structuredClone(pages);
+  wrongPage[0].lines[1].text = '2 നമ്മുടെ ലോകം 3';
+  assert.throws(() => nativePdfLayout(wrongPage), /page numbers disagree/);
+  const missing = structuredClone(pages);
+  missing[3].lines = missing[2].lines;
+  assert.throws(() => nativePdfLayout(missing), /could not be matched/);
+  const shared = structuredClone(pages);
+  shared[3].lines.push({ text: 'Previous unit teaching text', size: 13, y: 590 });
+  assert.throws(() => nativePdfLayout(shared), /Teaching text appears above/);
+});
+
+test('Hindi unit-word openers must agree with the complete contents unit count', () => {
+  const page = (pageNumber: number, rows: Array<[string, number, number]>): PdfSourcePage => ({
+    pageNumber, height: 750, text: rows.map(([text]) => text).join('\n'),
+    lines: rows.map(([text, size, y]) => ({ text, size, y })),
+  });
+  const body: Array<[string, number, number]> = Array.from({ length: 8 }, (_, i) => ['हिन्दी पाठ का विषय', 13, 350 - i * 20]);
+  const pages = [
+    page(1, [['इकाई', 14, 650], ['1', 24, 630], ['इकाई', 14, 550], ['2', 24, 530], ...body]),
+    page(2, [['इकाई : एक', 30, 650], ['सफ़रों की जुगलबंदी', 35, 550], ...body]),
+    page(3, [['इकाई : दो', 30, 650], ['उम्मीद की दुनिया', 35, 550], ...body]),
+  ];
+  assert.deepEqual(nativePdfLayout(pages)!.entries.map((entry) => [entry.number, entry.page]), [[1, 2], [2, 3]]);
+  const missing = structuredClone(pages);
+  missing[2].lines = body.map(([text, size, y]) => ({ text, size, y }));
+  assert.throws(() => nativePdfLayout(missing), /numbers.*disagree/);
+  const repeated = structuredClone(pages);
+  repeated[2].lines[0].text = 'इकाई : एक';
+  assert.throws(() => nativePdfLayout(repeated), /missing, repeated or out of order/);
 });
 
 test('diagram pages are read concurrently (at most four), keep their own page, and failures wait for in-flight reads', async () => {
