@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { test, TestContext } from 'node:test';
-import { BadRequestException, ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { SupabaseService } from '../supabase.service';
 import { RegistrationPhoneService } from './registration-phone.service';
 import { RegistrationEmailService } from './registration-email.service';
@@ -488,6 +488,23 @@ test('missing configuration, provider failures and malformed provider replies ar
   f.provider(200, { status: 'pending', sid: 'invalid' });
   await assert.rejects(f.service.request(scope, input), /invalid response/);
   assert.equal(f.rows.length, 0);
+});
+
+test('provider failures expose only a safe error code, never recipient, code or credential data', async (t) => {
+  const f = fixture(t);
+  const warnings = t.mock.method(Logger.prototype, 'warn', () => {});
+  const message = 'Blocked +919876543210 with OTP 123456 and fixture-only-not-a-real-secret';
+  f.provider(403, { code: 60209, message });
+  await assert.rejects(f.service.request(scope, input), /Twilio error 60209/);
+  assert.equal(f.rows.length, 0);
+  const logs = JSON.stringify(warnings.mock.calls.map((call) => call.arguments));
+  assert.match(logs, /HTTP 403.*Twilio error 60209/);
+  assert.doesNotMatch(logs, /9876543210|123456|fixture-only/);
+  f.advance(60001);
+  f.provider(403, { code: 919876543210, message });
+  await assert.rejects(f.service.request(scope, input), /SMS provider could not complete verification/);
+  assert.match(JSON.stringify(warnings.mock.calls.map((call) => call.arguments)), /Twilio error unavailable/);
+  assert.doesNotMatch(JSON.stringify(warnings.mock.calls.map((call) => call.arguments)), /9876543210|123456|fixture-only/);
 });
 
 test('manual registration requires verified phone for both roles and a real, nonfuture student date of birth', async (t) => {

@@ -506,6 +506,69 @@ test('contents ranges support a separate chapter number and a duplicated rendere
   assert.deepEqual(findPdfUnitStarts(pages).map((start) => [start.page, start.title]), [[3, 'Humanism'], [5, 'Public Opinion']]);
 });
 
+test('illustrated unit dividers match split contents rows, bottom titles and printed pages without mixing prose', async () => {
+  const page = (pageNumber: number, rows: Array<[string, number, number]>, hasVisuals = false): PdfSourcePage => ({
+    pageNumber, height: 750, hasVisuals, text: rows.map(([text]) => text).join('\n'),
+    lines: rows.map(([text, size, y]) => ({ text, size, y })),
+  });
+  const header: [string, number, number] = ['Biology - X', 11, 716];
+  const pages = [
+    page(1, [['Contents', 30, 650], ['1 Genetics of Life 3', 24, 596], ['2 5', 21, 555],
+      ['Paths of Evolution', 24, 550], ['3 Behind Sensations 7', 24, 490], ['Icons used in this textbook', 18, 420]]),
+    page(2, [header, ['Teaching text', 12, 600]]),
+    page(3, [header, ['Genetics of Life', 50, 67], ['3', 12, 30]], true),
+    page(4, [header, ['Teaching text', 12, 600]]),
+    page(5, [header, ['Paths of', 50, 346], ['Evolution', 50, 291], ['5', 12, 30]], true),
+    page(6, [header, ['Teaching text', 12, 600]]),
+    page(7, [header, ['Behind', 50, 137], ['Sensations', 50, 93], ['7', 12, 30]], true),
+    page(8, [header, ['Extended activities', 18, 600], ['Final teaching text', 12, 550]]),
+  ];
+  assert.deepEqual(findPdfUnitStarts(pages).map((start) => [start.number, start.page, start.title]),
+    [[1, 3, 'Genetics of Life'], [2, 5, 'Paths of Evolution'], [3, 7, 'Behind Sensations']]);
+  const pdf = await PDFDocument.create();
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  for (const source of pages) {
+    const output = pdf.addPage([560, 750]);
+    if (source.hasVisuals) output.drawRectangle({ x: 100, y: 400, width: 150, height: 150, color: rgb(0, .5, 0) });
+    for (const line of source.lines) output.drawText(line.text, { font, size: line.size, x: 50, y: line.y });
+  }
+  let imageReview = false;
+  const llm: Pick<LlmService, 'query'> = {
+    async query(messages, options) {
+      assert(Array.isArray(messages));
+      if (messages[0].content.includes('MISSED')) return '{"verified":true}';
+      const payload = JSON.parse(messages[1].content);
+      assert.deepEqual(payload.illustratedBoundaryPages, [3, 5, 7]);
+      assert.equal(options?.imageBase64List?.length, 3);
+      imageReview = true;
+      return JSON.stringify({ units: payload.starts });
+    },
+  };
+  const data = Buffer.from(await pdf.save());
+  assert.deepEqual((await validatePdfUnits(pages, llm, data)).map((unit) => [unit.page, unit.endPage]), [[3, 4], [5, 6], [7, 8]]);
+  assert(imageReview);
+  await assert.rejects(validatePdfUnits(pages, llm), /original PDF is required/);
+  await assert.rejects(validatePdfUnits(pages, {
+    async query(messages) {
+      assert(Array.isArray(messages));
+      return messages[0].content.includes('MISSED') ? '{"verified":true}' : '{"error":"The divider contains previous-unit material."}';
+    },
+  }, data), /previous-unit material/);
+  const shared = structuredClone(pages);
+  shared[4].lines.splice(1, 0, { text: 'Previous unit teaching material', size: 12, y: 600 });
+  assert.throws(() => findPdfUnitStarts(shared), /could not be matched/);
+  const duplicate = structuredClone(pages);
+  duplicate[3].lines = structuredClone(pages[2].lines);
+  duplicate[3].hasVisuals = true;
+  assert.throws(() => findPdfUnitStarts(duplicate), /could not be matched/);
+  const wrongFooter = structuredClone(pages);
+  wrongFooter[6].lines[3].text = '8';
+  assert.throws(() => findPdfUnitStarts(wrongFooter), /could not be matched/);
+  const displacedContents = structuredClone(pages);
+  displacedContents[0].lines[3].y = 500;
+  assert.throws(() => findPdfUnitStarts(displacedContents), /could not be matched/);
+});
+
 test('Malayalam contents match numbered unit layouts, not large inner-piece titles', () => {
   const page = (pageNumber: number, rows: Array<[string, number, number]>): PdfSourcePage => ({
     pageNumber, height: 750, text: rows.map(([text]) => text).join('\n'),

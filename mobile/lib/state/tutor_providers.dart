@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/chat_message.dart';
@@ -8,7 +9,7 @@ import '../models/curriculum_lesson.dart';
 import '../models/interactive_learning.dart';
 import '../services/chat_api_service.dart';
 import 'session_provider.dart';
-import 'student_providers.dart' show retainStudentPage;
+import 'student_providers.dart' show retainStudentPage, studentApiServiceProvider;
 
 final chatApiServiceProvider = Provider<ChatApiService>(
   (ref) => ChatApiService(ref.read(apiClientProvider)),
@@ -26,6 +27,25 @@ String conversationIdFor(String studentId, String subject, String? lessonId) {
     return 'conv-$studentId:subject-$normalized:lesson-$lessonId';
   }
   return 'conv-$studentId:subject-$normalized:all-lessons';
+}
+
+final _legacyStarter = RegExp(r'^I selected the lesson ".*"( in .+)?\.\s*Please welcome me and teach in a very simple way\.', caseSensitive: false, dotAll: true);
+final _automaticGreeting = RegExp(r'^The student (just opened the lesson ".+" in .+ for the first time|is back to continue ".+" in .+)\. You are Sam\.', dotAll: true);
+
+bool _isAutomaticGreeting(ChatMessage message) =>
+    message.isUser && _automaticGreeting.hasMatch(message.text.trim());
+
+List<ChatMessage> _visibleHistory(List<ChatMessage> messages) {
+  final visible = <ChatMessage>[];
+  for (var i = 0; i < messages.length; i++) {
+    final message = messages[i];
+    if (message.isUser && _legacyStarter.hasMatch(message.text.trim())) {
+      if (i + 1 < messages.length && !messages[i + 1].isUser) i++;
+    } else if (!_isAutomaticGreeting(message)) {
+      visible.add(message);
+    }
+  }
+  return visible;
 }
 
 class CheckQuestionResult {
@@ -187,6 +207,7 @@ class TutorNotifier extends Notifier<TutorState> {
   // before that can be recognised as stale and discarded.
   int _sendEpoch = 0;
   int _conversationEpoch = 0;
+  String? _historyGreetingDay;
 
   @override
   TutorState build() {
@@ -215,9 +236,14 @@ class TutorNotifier extends Notifier<TutorState> {
     loadDueReviewNudge();
   }
 
-  Future<void> selectLesson(CurriculumLesson? lesson) async {
+  Future<void> selectLesson(CurriculumLesson? lesson, {
+    void Function(ChatMessage, Map<String, dynamic>?)? onAutomaticReply,
+  }) async {
+    if (lesson != null && lesson.id == state.lesson?.id && (state.loadingHistory || state.sending)) return;
     stopSending();
     final conversationEpoch = ++_conversationEpoch;
+    final sendEpoch = _sendEpoch;
+    _historyGreetingDay = null;
     state = TutorState(subject: state.subject, lesson: lesson);
     _pollTimer?.cancel();
     if (lesson != null) {
@@ -227,8 +253,57 @@ class TutorNotifier extends Notifier<TutorState> {
       // messages on the same conversationId — same idea as web's chat poll,
       // just on the mobile side too.
       _pollTimer = Timer.periodic(const Duration(seconds: 6), (_) => _pollHistory());
+      if (state.error == null && sendEpoch == _sendEpoch) {
+        await _greetLesson(lesson, conversationEpoch, sendEpoch, onAutomaticReply);
+      }
     }
-    loadDueReviewNudge();
+    if (ref.mounted && conversationEpoch == _conversationEpoch) loadDueReviewNudge();
+  }
+
+  Future<void> _greetLesson(CurriculumLesson lesson, int conversationEpoch, int sendEpoch,
+      void Function(ChatMessage, Map<String, dynamic>?)? onAutomaticReply) async {
+    final studentId = ref.read(sessionProvider).value?.userId ?? '';
+    if (studentId.isEmpty) return;
+    final subject = state.subject;
+    final conversationId = conversationIdFor(studentId, subject, lesson.id);
+    bool current() => ref.mounted && conversationEpoch == _conversationEpoch &&
+        ref.read(sessionProvider).value?.userId == studentId;
+    final today = ref.read(sessionClockProvider)().toUtc().toIso8601String().substring(0, 10);
+    var errorEpoch = sendEpoch;
+    try {
+      final storage = ref.read(secureStorageServiceProvider);
+      final greetedDay = await storage.readTutorGreetingDay(conversationId);
+      if (!current() || _sendEpoch != sendEpoch || state.sending) return;
+      if (greetedDay == today || _historyGreetingDay == today) return;
+      final firstVisit = state.messages.isEmpty;
+      final lessonSubject = lesson.subject.isNotEmpty ? lesson.subject : subject.isNotEmpty ? subject : 'this subject';
+      final prompt = firstVisit
+          ? 'The student just opened the lesson "${lesson.title}" in $lessonSubject for the first time. You are Sam. Give a brief, exciting 2-3 sentence introduction of what this lesson covers and what they\'ll learn. Then ask if they\'re ready to start or if they have any specific questions. Keep it short and friendly.'
+          : 'The student is back to continue "${lesson.title}" in $lessonSubject. You are Sam. Based on the conversation history, briefly remind them where they left off (1 sentence), then either ask a quick recall question to test their memory from last time OR ask what they\'d like to focus on today. Keep it short — max 3 sentences.';
+      Map<String, dynamic>? voiceStart;
+      final reply = await sendMessage(prompt, hidden: true, prepareVoice: onAutomaticReply != null,
+        onVoiceStart: (value) => voiceStart = value);
+      if (!current() || _sendEpoch != sendEpoch + 2 || reply == null || state.error != null) return;
+      errorEpoch = _sendEpoch;
+      onAutomaticReply?.call(reply, voiceStart);
+      await storage.writeTutorGreetingDay(conversationId, today);
+      if (firstVisit && current()) {
+        try {
+          await ref.read(studentApiServiceProvider).recordOrchardActivity(
+            studentId: studentId,
+            subjectKey: lessonSubject.trim().toLowerCase().replaceAll(RegExp(r'\s+'), '-'),
+            activityType: 'lesson',
+          );
+        } catch (error) {
+          debugPrint('Sam Unit activity could not be recorded (${error.runtimeType}).');
+        }
+      }
+    } catch (error) {
+      debugPrint('Sam Unit welcome failed (${error.runtimeType}).');
+      if (current() && _sendEpoch == errorEpoch) {
+        state = state.copyWith(error: 'Could not prepare or save Sam\'s Unit welcome. Select the Unit again to retry.');
+      }
+    }
   }
 
   Future<void> loadHistory() async {
@@ -241,15 +316,22 @@ class TutorNotifier extends Notifier<TutorState> {
     try {
       final convId = conversationIdFor(studentId, state.subject, lesson.id);
       final messages = await ref.read(chatApiServiceProvider).getChatHistory(studentId, convId);
-      if (conversationEpoch != _conversationEpoch) return;
+      if (!ref.mounted || conversationEpoch != _conversationEpoch || ref.read(sessionProvider).value?.userId != studentId) return;
       if (sendEpoch != _sendEpoch) {
-        state = state.copyWith(loadingHistory: false);
+        state = state.copyWith(loadingHistory: false, error: state.error);
         return;
       }
-      state = state.copyWith(messages: messages, loadingHistory: false);
+      _historyGreetingDay = null;
+      for (var i = 0; i + 1 < messages.length; i++) {
+        if (_isAutomaticGreeting(messages[i]) && !messages[i + 1].isUser) {
+          final date = DateTime.tryParse(messages[i + 1].ts);
+          if (date != null) _historyGreetingDay = date.toUtc().toIso8601String().substring(0, 10);
+        }
+      }
+      state = state.copyWith(messages: _visibleHistory(messages), loadingHistory: false);
     } catch (e) {
-      if (conversationEpoch != _conversationEpoch) return;
-      state = state.copyWith(loadingHistory: false, error: e.toString());
+      if (!ref.mounted || conversationEpoch != _conversationEpoch || ref.read(sessionProvider).value?.userId != studentId) return;
+      state = state.copyWith(loadingHistory: false, error: sendEpoch == _sendEpoch ? e.toString() : state.error);
     }
   }
 
@@ -264,10 +346,13 @@ class TutorNotifier extends Notifier<TutorState> {
     final subjectAtStart = state.subject;
     try {
       final convId = conversationIdFor(studentId, state.subject, lesson.id);
-      final messages = await ref.read(chatApiServiceProvider).getChatHistory(studentId, convId);
+      final messages = _visibleHistory(await ref.read(chatApiServiceProvider).getChatHistory(studentId, convId));
       // Drop stale results: a send began/finished, or the conversation changed,
       // while this request was in flight.
-      if (epochAtStart != _sendEpoch || state.sending || state.lesson?.id != lesson.id || state.subject != subjectAtStart) return;
+      if (!ref.mounted || epochAtStart != _sendEpoch || ref.read(sessionProvider).value?.userId != studentId ||
+          state.sending || state.lesson?.id != lesson.id || state.subject != subjectAtStart) {
+        return;
+      }
       // The server may not have persisted the latest exchange yet; never let a
       // shorter history wipe messages already shown locally.
       if (messages.length < state.messages.length) return;
@@ -275,7 +360,7 @@ class TutorNotifier extends Notifier<TutorState> {
           (messages.isEmpty || messages.last.id == state.messages.last.id) &&
           (messages.isEmpty || messages.last.text == state.messages.last.text);
       if (!unchanged) {
-        state = state.copyWith(messages: messages);
+        state = state.copyWith(messages: messages, error: state.error);
       }
     } catch (_) {
       /* best-effort — a poll failing silently is fine, the next tick retries */
@@ -298,21 +383,22 @@ class TutorNotifier extends Notifier<TutorState> {
   }
 
   void stopSending() {
+    _sendEpoch++;
     final token = _sendToken;
     if (token == null) return;
     _sendToken = null;
-    _sendEpoch++;
     token.cancel();
     state = state.copyWith(sending: false, streamingReply: '', approvedReply: '');
   }
 
   Future<ChatMessage?> sendMessage(String text, {
+    bool hidden = false,
     bool prepareVoice = false,
     void Function(Map<String, dynamic>)? onVoiceStart,
   }) async {
     final trimmed = text.trim();
     final lesson = state.lesson;
-    final images = state.chatImages;
+    final images = hidden ? const <PendingImage>[] : state.chatImages;
     if ((trimmed.isEmpty && images.isEmpty) || lesson == null || state.sending) return null;
     final studentId = ref.read(sessionProvider).value?.userId ?? '';
     if (studentId.isEmpty) return null;
@@ -324,10 +410,14 @@ class TutorNotifier extends Notifier<TutorState> {
     final token = CancelToken();
     _sendToken = token;
     _sendEpoch++;
-    state = state.copyWith(messages: [...historyBeforeSend, userMsg], sending: true, streamingReply: '', approvedReply: '', error: null, followups: const [], chatImages: const []);
+    state = state.copyWith(messages: hidden ? historyBeforeSend : [...historyBeforeSend, userMsg], sending: true,
+      streamingReply: '', approvedReply: '', error: null, followups: const [], chatImages: hidden ? state.chatImages : const []);
     ChatMessage? acceptedReply;
     void acceptReply(Map<String, dynamic> result) {
-      if (!ref.mounted || !identical(_sendToken, token) || token.isCancelled || acceptedReply != null) return;
+      if (!ref.mounted || !identical(_sendToken, token) || token.isCancelled || acceptedReply != null ||
+          ref.read(sessionProvider).value?.userId != studentId) {
+        return;
+      }
       final aiMsg = ChatMessage.ai(result['reply'].toString(),
         speechLanguage: result['speechLanguage'] as String? ?? 'en-US',
         speechSubject: result['speechSubject'] as String? ?? '');
@@ -353,7 +443,8 @@ class TutorNotifier extends Notifier<TutorState> {
             imageNames: images.map((i) => i.name).toList(),
             cancelToken: token,
             onDelta: (text) {
-              if (identical(_sendToken, token) && !token.isCancelled && acceptedReply == null) {
+              if (ref.mounted && identical(_sendToken, token) && !token.isCancelled && acceptedReply == null &&
+                  ref.read(sessionProvider).value?.userId == studentId) {
                 state = state.copyWith(streamingReply: state.streamingReply + text);
               }
             },
@@ -361,6 +452,10 @@ class TutorNotifier extends Notifier<TutorState> {
             onReply: prepareVoice ? acceptReply : null,
           );
       if (!identical(_sendToken, token)) return null;
+      if (ref.read(sessionProvider).value?.userId != studentId) {
+        stopSending();
+        return null;
+      }
       acceptReply(res);
       final voiceStart = res['voiceStart'];
       if (voiceStart != null) {
@@ -373,6 +468,10 @@ class TutorNotifier extends Notifier<TutorState> {
       return acceptedReply;
     } catch (e) {
       if (!identical(_sendToken, token)) return null;
+      if (ref.read(sessionProvider).value?.userId != studentId) {
+        stopSending();
+        return null;
+      }
       _sendToken = null;
       final message = e.toString().replaceFirst('Exception: ', '');
       _sendEpoch++;
@@ -390,9 +489,11 @@ class TutorNotifier extends Notifier<TutorState> {
   Future<void> loadDueReviewNudge() async {
     final studentId = ref.read(sessionProvider).value?.userId ?? '';
     if (studentId.isEmpty) return;
+    final conversationEpoch = _conversationEpoch;
     try {
       final nudge = await ref.read(chatApiServiceProvider).getDueReviewNudge(studentId, subject: state.subject);
-      state = state.copyWith(dueReviewNudge: nudge.nudgeMessage != null ? nudge : null);
+      if (!ref.mounted || conversationEpoch != _conversationEpoch || ref.read(sessionProvider).value?.userId != studentId) return;
+      state = state.copyWith(dueReviewNudge: nudge.nudgeMessage != null ? nudge : null, error: state.error);
     } catch (_) {
       /* best-effort */
     }

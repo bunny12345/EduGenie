@@ -45,6 +45,9 @@ class _Voice extends TalkToSamNotifier {
   TalkToSamState build() => const TalkToSamState();
 
   @override
+  void stopSpeaking() {}
+
+  @override
   Future<void> setSpeechRate(double rate) async => state = state.copyWith(speechRate: rate);
 }
 

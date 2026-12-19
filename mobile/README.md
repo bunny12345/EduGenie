@@ -66,6 +66,16 @@ history. Stop, changing unit/subject, or a failed/incomplete stream removes the
 partial reply. Final followups and existing voice playback use only the completed
 approved answer.
 
+Selecting a Unit now uses the website's first-visit introduction and next-day
+continuation prompts through the same scoped chat API. Successful welcomes are
+remembered per student/conversation and UTC day; same-day revisits do not repeat
+them. Internal starter prompts stay hidden in both loaded and optimistic chat.
+Failed history/welcome requests remain retryable, and Stop, Unit changes and exam
+restrictions invalidate pending welcomes. The approved opening uses the existing
+voice preparation/playback, without opening the microphone or voice overlay.
+First introductions also record the existing Orchard `lesson` activity.
+Rebuild the app to load this change; it does not update installed releases.
+
 Flutter browser builds use Fetch for `/chat/stream`, since Dio's default XHR
 adapter buffers the whole response. All other browser requests and the native
 Android/iOS Dio adapter are unchanged. Bearer headers still come from `ApiClient`;

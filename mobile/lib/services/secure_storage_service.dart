@@ -36,6 +36,12 @@ class SecureStorageService {
   Future<void> writeSeenAnnouncements(String studentId, Set<String> ids) =>
       _storage.write(key: 'academix_seen_announcements_$studentId', value: jsonEncode(ids.toList()));
 
+  Future<String?> readTutorGreetingDay(String conversationId) =>
+      _storage.read(key: 'academix_sam_autogreeted_$conversationId');
+
+  Future<void> writeTutorGreetingDay(String conversationId, String day) =>
+      _storage.write(key: 'academix_sam_autogreeted_$conversationId', value: day);
+
   // ─── Remembered login (per role, kept across logout) ─────────────────────
   Future<SavedLogin?> readSavedLogin(String role) async {
     final raw = await _storage.read(key: '$_savedLoginPrefix$role');

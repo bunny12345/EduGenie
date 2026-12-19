@@ -64,6 +64,12 @@ agree throughout. Repeated running headers and large exercise numbers alone
 are not contents-backed unit boundaries. Missing, repeated, inconsistent or
 shared-page boundaries remain rejected.
 
+Illustrated unit dividers can place their titles near the bottom or middle.
+They require an exact numbered contents/title match, a matching printed footer,
+consistent page offsets and no extracted teaching prose on the divider. Their
+images are also reviewed before splitting. Closely aligned contents rows can
+separate a unit's number/page reference from its title.
+
 English grouped-unit and Social Science contents ranges are matched to unique
 large-title opener pages, not their inner stories, poems or exercises.
 Every header-review batch also receives the contents hierarchy, so a separately
@@ -451,6 +457,9 @@ Before deploying the updated backend and website:
    values in the deployed backend's environment/secrets dashboard as well as local
    development configuration; editing a local environment file alone does not
    update hosting-provider secrets. Restart/redeploy the backend after changes.
+   Provider failures report a validated numeric Twilio error code in the API
+   error and server logs when available. Provider response messages, recipients,
+   OTPs and credentials are never logged by this diagnostic.
 3. Configure Twilio Fraud Guard and account/service sending limits before enabling
    real traffic. Backend resend/actor/number rate limits are process-local;
    Twilio's controls must also cover aggregate traffic across backend replicas.

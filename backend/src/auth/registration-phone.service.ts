@@ -78,12 +78,20 @@ export class RegistrationPhoneService {
       throw new ServiceUnavailableException('SMS verification is temporarily unavailable. Please try again.');
     }
     if (!response.ok) {
-      this.logger.warn(`SMS provider returned HTTP ${response.status} for ${action}.`);
+      let providerCode: number | undefined;
+      try {
+        const error: unknown = await response.json();
+        if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'number' &&
+            Number.isInteger(error.code) && error.code >= 10000 && error.code <= 999999) providerCode = error.code;
+      } catch {
+        this.logger.warn(`SMS provider error response was not valid JSON (HTTP ${response.status}).`);
+      }
+      this.logger.warn(`SMS provider returned HTTP ${response.status} for ${action} (Twilio error ${providerCode ?? 'unavailable'}).`);
       if (response.status === 429) throw new HttpException('Too many SMS attempts. Please wait before trying again.', 429);
       if (action === 'VerificationCheck' && (response.status === 404 || response.status === 400)) {
         throw new BadRequestException('The code is incorrect, expired or used. Please request a new code.');
       }
-      throw new ServiceUnavailableException('The SMS provider could not complete verification. Please try again later.');
+      throw new ServiceUnavailableException(`The SMS provider could not complete verification${providerCode ? ` (Twilio error ${providerCode})` : ''}. Please try again later.`);
     }
     let result: unknown;
     try { result = await response.json(); } catch {

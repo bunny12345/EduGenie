@@ -100,10 +100,13 @@ class _StudentAiTutorScreenState extends ConsumerState<StudentAiTutorScreen> {
   @override
   Widget build(BuildContext context) {
     ref.listen(examAccessProvider, (_, next) {
-      if ((!next.hasValue || next.value!.blocked) && ref.exists(talkToSamProvider)) {
-        final voice = ref.read(talkToSamProvider.notifier);
-        voice.stopSpeaking();
-        if (ref.read(talkToSamProvider).open) voice.togglePopup();
+      if (!next.hasValue || next.value!.blocked) {
+        if (ref.exists(tutorProvider)) ref.read(tutorProvider.notifier).stopSending();
+        if (ref.exists(talkToSamProvider)) {
+          final voice = ref.read(talkToSamProvider.notifier);
+          voice.stopSpeaking();
+          if (ref.read(talkToSamProvider).open) voice.togglePopup();
+        }
       }
     });
     final examAccess = ref.watch(examAccessProvider);
@@ -325,6 +328,7 @@ class _ContextHeaderState extends ConsumerState<_ContextHeader> {
                 if (s == tutorState.subject && lessonsAsync.hasError) {
                   ref.invalidate(curriculumLessonsProvider(s));
                 }
+                ref.read(talkToSamProvider.notifier).stopSpeaking();
                 ref.read(tutorProvider.notifier).setSubject(s);
                 setState(() => _pendingUnits = s);
               },
@@ -346,7 +350,14 @@ class _ContextHeaderState extends ConsumerState<_ContextHeader> {
                   .toList(),
               onChanged: (id) {
                 final lesson = lessons.where((l) => l.id == id).firstOrNull;
-                ref.read(tutorProvider.notifier).selectLesson(lesson);
+                ref.read(talkToSamProvider.notifier).stopSpeaking();
+                ref.read(tutorProvider.notifier).selectLesson(lesson, onAutomaticReply: (reply, voiceStart) {
+                  if (!mounted || ref.read(tutorProvider).lesson?.id != lesson?.id) return;
+                  final access = ref.read(examAccessProvider);
+                  if (!access.hasValue || access.value!.blocked) return;
+                  unawaited(ref.read(talkToSamProvider.notifier).speak(reply.text, messageId: reply.id,
+                    language: reply.speechLanguage, subject: reply.speechSubject, voiceStart: voiceStart));
+                });
               },
             ),
           ),
@@ -486,7 +497,7 @@ class _ChatArea extends StatelessWidget {
     if (tutorState.error != null && tutorState.messages.isEmpty) {
       return Center(child: Padding(padding: const EdgeInsets.all(24), child: ErrorInline(message: tutorState.error!)));
     }
-    return Container(
+    final chat = Container(
       margin: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         gradient: const LinearGradient(
@@ -510,6 +521,11 @@ class _ChatArea extends StatelessWidget {
         },
       ),
     );
+    if (tutorState.error == null) return chat;
+    return Column(children: [
+      Padding(padding: const EdgeInsets.fromLTRB(24, 12, 24, 0), child: ErrorInline(message: tutorState.error!)),
+      Expanded(child: chat),
+    ]);
   }
 }
 
