@@ -1,4 +1,4 @@
-import { Controller, Post, Body, Get, Query, Headers, UseGuards, Req, Res } from '@nestjs/common';
+import { Controller, Post, Body, Get, Param, Query, Headers, UseGuards, Req, Res } from '@nestjs/common';
 import { Response } from 'express';
 import { once } from 'events';
 import { ChatService } from './chat.service';
@@ -537,6 +537,29 @@ export class ChatController {
   // ═══════════════════════════════════════════════════════════════════════════════
   // INTERACTIVE LEARNING ENDPOINTS
   // ═══════════════════════════════════════════════════════════════════════════════
+
+  @Get('mastery-path/:lessonId')
+  @UseGuards(AuthGuard)
+  getMasteryPath(@Req() req: any, @Param('lessonId') lessonId: string) {
+    return this.chatService.getMasteryPath(requireStudentIdentity(req), lessonId);
+  }
+
+  @Post('mastery-path/:lessonId')
+  @UseGuards(AuthGuard)
+  async advanceMasteryPath(
+    @Req() req: any, @Res({ passthrough: true }) res: Response, @Param('lessonId') lessonId: string,
+    @Body() body: { action?: unknown; version?: unknown; answer?: unknown; imageDataUrl?: unknown },
+  ) {
+    const studentId = requireStudentIdentity(req);
+    const abort = new AbortController();
+    const onClose = () => { if (!res.writableEnded) abort.abort(); };
+    res.once('close', onClose);
+    try {
+      return await this.chatService.advanceMasteryPath(studentId, lessonId, body ?? {}, abort.signal);
+    } finally {
+      res.off('close', onClose);
+    }
+  }
 
   @Post('check-question')
   @UseGuards(AuthGuard)

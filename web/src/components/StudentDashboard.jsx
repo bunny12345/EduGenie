@@ -51,6 +51,7 @@ import StudentOrchard from './StudentOrchard';
 import StudentGames from './StudentGames';
 import StudentProgress from './StudentProgress';
 import TutorContextPicker from './TutorContextPicker';
+import UnitMasteryPath from './UnitMasteryPath';
 import StudentReportCard from './StudentReportCard';
 import RankBadge from './RankBadge';
 import MathMarkdown from './MathMarkdown';
@@ -542,6 +543,10 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
     initialHashTab === 'AI Tutor' && initialHashParts[2] ? initialHashParts[2] : ''
   ));
   const [selectedTutorLesson, setSelectedTutorLesson] = useState(null);
+  const [masteryUnitId, setMasteryUnitId] = useState(null);
+  const masteryOpen = Boolean(selectedTutorLesson && masteryUnitId === selectedTutorLesson.id);
+  const masteryOpenRef = React.useRef(false);
+  masteryOpenRef.current = masteryOpen;
   // True while we still need to confirm a subject restored from the URL hash
   // against the class's real subject list — stops the "reset to first
   // subject" effect below from clobbering it before that list has loaded.
@@ -1190,6 +1195,10 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
           if (!hasHistory) {
             // First time ever — introduce the lesson
             setTimeout(() => {
+              if (masteryOpenRef.current) {
+                localStorage.removeItem(storageKey);
+                return;
+              }
               onSamSendMessage(
                 `The student just opened the lesson "${lesson.title}" in ${lesson.subject || tutorSubject || 'this subject'} for the first time. You are Sam. Give a brief, exciting 2-3 sentence introduction of what this lesson covers and what they'll learn. Then ask if they're ready to start or if they have any specific questions. Keep it short and friendly.`,
                 { hidden: true, speak: true }
@@ -1204,6 +1213,10 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
           } else {
             // Returning on a new day — progress check
             setTimeout(() => {
+              if (masteryOpenRef.current) {
+                localStorage.removeItem(storageKey);
+                return;
+              }
               onSamSendMessage(
                 `The student is back to continue "${lesson.title}" in ${lesson.subject || tutorSubject || 'this subject'}. You are Sam. Based on the conversation history, briefly remind them where they left off (1 sentence), then either ask a quick recall question to test their memory from last time OR ask what they'd like to focus on today. Keep it short — max 3 sentences.`,
                 { hidden: true, speak: true }
@@ -3456,12 +3469,25 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
     setChatImages([]);
   }
 
+  function refreshMasteryOrchard() {
+    setOrchardDetails({});
+    void cache.load(`orchard:${studentId}`, () => getOrchard(studentId), { force: true })
+      .then(setOrchardData)
+      .catch(() => console.warn('Orchard will refresh when opened.'));
+  }
+
+  function returnToAskSam() {
+    if (!masteryOpen) return;
+    masteryOpenRef.current = false;
+    setMasteryUnitId(null);
+    if (!chatHistory.length) void loadChatPanel();
+  }
   const tutorPanel = (
     <section className="cardish eg-grad-ai eg-ai-panel eg-ai-screen">
       <div className="eg-ai-top-sticky">
         <div className="eg-ai-head">
           <h3>🤖 AI Tutor</h3>
-          <div className="eg-ai-head-controls">
+          {!masteryOpen && <div className="eg-ai-head-controls">
             <span className="eg-ai-head-hint">Quick prompts</span>
             <div className="eg-ai-speed-control" title={`Voice speed: ${getSpeedLabel(chatReadAloudSpeed)}`}>
               <label htmlFor="eg-ai-speed-range">Speed</label>
@@ -3477,7 +3503,7 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
               />
               <span>{chatReadAloudSpeed.toFixed(1)}×</span>
             </div>
-          </div>
+          </div>}
         </div>
         <div className="eg-ai-context">
           <TutorContextPicker
@@ -3491,6 +3517,7 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
                 if (panelError.tutorLessons) loadTutorLessonsPanel(subject);
                 return;
               }
+              setMasteryUnitId(null);
               onStopTutorMessageSend();
               chatSendEpochRef.current += 1;
               tutorLessonsRequestRef.current += 1;
@@ -3499,6 +3526,7 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
               setTutorSubject(subject);
             }}
             onUnitChange={(nextId) => {
+              setMasteryUnitId(null);
                 onStopTutorMessageSend();
                 chatSendEpochRef.current += 1;
                 setSelectedTutorLessonId(nextId);
@@ -3517,8 +3545,20 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
           ) : null}
         </div>
         {panelError.tutorLessons ? <p className="eg-loading" style={{ color: '#dc2626' }}>{panelError.tutorLessons}</p> : null}
+        {selectedTutorLesson && <div className="eg-mastery-switch" role="group" aria-label="Unit tutor mode">
+          <button type="button" aria-pressed={!masteryOpen} onClick={returnToAskSam}>Ask Sam</button>
+          <button type="button" aria-pressed={masteryOpen} onClick={() => {
+            if (masteryOpen) return;
+            if (talkToSamOpen) onToggleTalkToSamPopup();
+            onStopSamResponse();
+            stopLocalVoicePlayback();
+            masteryOpenRef.current = true;
+            setMasteryUnitId(selectedTutorLesson.id);
+          }}>Mastery Path</button>
+        </div>}
       </div>
-      {selectedTutorLesson ? (
+      {masteryOpen ? <UnitMasteryPath key={`${studentId}:${selectedTutorLesson.id}`} unit={selectedTutorLesson}
+        preparePhoto={fileToCompressedDataUrl} onAskSam={returnToAskSam} onOrchardCredit={refreshMasteryOrchard} /> : selectedTutorLesson ? (
       <>
       {panelError.chat ? <p className="eg-loading" style={{ color: '#dc2626' }}>{panelError.chat}</p> : null}
       <div className="eg-ai-chat eg-ai-chat-screen">

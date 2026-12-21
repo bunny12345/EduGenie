@@ -418,6 +418,8 @@ class _ChapterMilestonePanel extends StatelessWidget {
                   children: [
                     Text(chapter.title, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14)),
                     Text('${chapter.stageLabel} · Roots ${chapter.rootsPct}%', style: TextStyle(fontSize: 11.5, color: AppColors.of(context).muted)),
+                    if (chapter.milestones['unit_mastery'] == true)
+                      const Text('🏅 Mastery Path completed · Orchard roots credited'),
                   ],
                 ),
               ),

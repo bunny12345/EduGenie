@@ -21,6 +21,11 @@ function fixture(failPage = false) {
         order() { return query; },
         range(from: number, to: number) { offset = from; end = to; return query; },
         then(resolve: (result: { data: unknown[]; error: { message: string } | null }) => void) {
+          if (table === 'orchard_activity' && filters.activity_type === 'unit_mastery') {
+            assert.equal(filters.student_id, 'student-1');
+            assert.equal(filters.subject_key, SUBJECT_CATALOG[0].subject_key);
+            return resolve({ data: [{ chapter_id: 'chapter-1' }], error: null });
+          }
           if (table !== 'chapter_growth') return resolve({ data: [], error: null });
           pages.push({ from: offset, to: end, filters });
           resolve({
@@ -56,4 +61,11 @@ test('overview counts all mastery pages with student scoping and subject groupin
 test('a failed mastery page reports an error rather than a partial acorn count', async () => {
   const { service } = fixture(true);
   await assert.rejects(service.getOrchard('student-1'), ServiceUnavailableException);
+});
+
+test('a prior Mastery Path credit appears only on its exact Unit in the tree', async () => {
+  const { service } = fixture();
+  const tree = await service.getTree('student-1', SUBJECT_CATALOG[0].subject_key);
+  assert.deepEqual(tree.chapters.filter((chapter) => chapter.milestones.unit_mastery)
+    .map((chapter) => chapter.chapterId), ['chapter-1']);
 });

@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../models/chat_message.dart';
 import '../../state/exam_access_provider.dart';
+import '../../state/session_provider.dart';
 import '../../widgets/exam_tutor_notice.dart';
 import '../../widgets/image_source_sheet.dart';
 import '../../models/curriculum_lesson.dart';
@@ -20,6 +21,7 @@ import '../../widgets/sam_avatar.dart';
 import '../../widgets/section_card.dart';
 import '../../widgets/tutor_message.dart';
 import '../../widgets/student_page_refresh.dart';
+import 'unit_mastery_path.dart';
 
 /// AI Tutor — full mirror of the web app's tutor panel (StudentDashboard.jsx
 /// `tutorPanel`): subject/lesson selectors, speed control, chat, follow-up
@@ -38,6 +40,18 @@ class _StudentAiTutorScreenState extends ConsumerState<StudentAiTutorScreen> {
   final _scrollCtrl = ScrollController();
   final _explainBackCtrl = TextEditingController();
   bool _showActions = false;
+  String? _masteryUnitId;
+
+  void _switchTutorMode(String? unitId) {
+    if (_masteryUnitId == unitId) return;
+    if (unitId != null) {
+      ref.read(tutorProvider.notifier).stopSending();
+      final voice = ref.read(talkToSamProvider.notifier);
+      voice.stopSpeaking();
+      if (ref.read(talkToSamProvider).open) voice.togglePopup();
+    }
+    setState(() => _masteryUnitId = unitId);
+  }
 
   @override
   void initState() {
@@ -120,6 +134,9 @@ class _StudentAiTutorScreenState extends ConsumerState<StudentAiTutorScreen> {
     // `loadingHistory`/`sending`), so a manual scroll-up to read earlier
     // messages is never overridden.
     ref.listen<TutorState>(tutorProvider, (previous, next) {
+      if (_masteryUnitId != null && previous?.lesson?.id != next.lesson?.id) {
+        _switchTutorMode(null);
+      }
       final historyJustLoaded = previous?.loadingHistory == true && !next.loadingHistory;
       final sendingChanged = previous?.sending != next.sending;
       if (historyJustLoaded || sendingChanged) _scrollToBottom();
@@ -171,6 +188,9 @@ class _StudentAiTutorScreenState extends ConsumerState<StudentAiTutorScreen> {
     TutorState tutorState,
     AsyncValue<List<CurriculumLesson>> lessonsAsync,
   ) {
+    final unit = tutorState.lesson;
+    final masteryOpen = unit != null && _masteryUnitId == unit.id;
+    final studentId = ref.watch(sessionProvider.select((session) => session.value?.userId));
     return Scaffold(
       backgroundColor: const Color(0xFF0A1345),
       appBar: AppBar(
@@ -179,7 +199,7 @@ class _StudentAiTutorScreenState extends ConsumerState<StudentAiTutorScreen> {
         title: const Text('AI Tutor'),
         titleTextStyle: const TextStyle(color: AiTutorColors.headText, fontSize: 18, fontWeight: FontWeight.w700),
         iconTheme: const IconThemeData(color: AiTutorColors.headText),
-        actions: [
+        actions: [if (!masteryOpen)
           Container(
             margin: const EdgeInsets.only(right: 10),
             padding: const EdgeInsets.symmetric(horizontal: 6),
@@ -223,6 +243,27 @@ class _StudentAiTutorScreenState extends ConsumerState<StudentAiTutorScreen> {
           child: Column(
             children: [
               _ContextHeader(subjects: subjects, tutorState: tutorState, lessonsAsync: lessonsAsync),
+              if (unit != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+                  child: SegmentedButton<bool>(
+                    segments: const [
+                      ButtonSegment(value: false, label: Text('Ask Sam'), icon: Icon(Icons.chat_bubble_outline)),
+                      ButtonSegment(value: true, label: Text('Mastery Path'), icon: Icon(Icons.emoji_events_outlined)),
+                    ],
+                    selected: {masteryOpen},
+                    onSelectionChanged: (mode) => _switchTutorMode(mode.single ? unit.id : null),
+                    style: SegmentedButton.styleFrom(
+                      foregroundColor: Colors.white, selectedForegroundColor: const Color(0xff141e51),
+                      selectedBackgroundColor: const Color(0xffc7bfff),
+                    ),
+                  ),
+                ),
+              if (masteryOpen)
+                Expanded(child: UnitMasteryPath(
+                  key: ValueKey('$studentId:${unit.id}'), unit: unit, onAskSam: () => _switchTutorMode(null),
+                ))
+              else ...[
               if (tutorState.dueReviewNudge?.nudgeMessage != null) _DueReviewBanner(message: tutorState.dueReviewNudge!.nudgeMessage!),
               Expanded(
                 child: tutorState.lesson == null
@@ -258,6 +299,7 @@ class _StudentAiTutorScreenState extends ConsumerState<StudentAiTutorScreen> {
                   chatImages: tutorState.chatImages,
                   onPickImages: _pickImages,
                 ),
+              ],
             ],
           ),
         ),

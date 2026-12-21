@@ -9,11 +9,25 @@ function fixture() {
   const shared = { ...base, id: 'shared', curriculum_syllabus: 'cbse' };
   const extra = { ...base, id: 'extra', curriculum_school_id: 'a', subject: 'Computing' };
   const hidden: { school_id: string; lesson_id: string }[] = [];
-  const tables: Record<string, object[]> = { schools, lessons: [shared, extra], school_curriculum_hidden_units: hidden };
+  const templates: object[] = [];
+  const tables: Record<string, object[]> = {
+    schools, lessons: [shared, extra], school_curriculum_hidden_units: hidden,
+    lesson_chunks: [shared, extra].map(({ id }) => ({
+      id, lesson_id: id, document_id: id, page_number: 1, chunk_text: 'A fraction represents part of a whole.',
+    })),
+    lesson_documents: [shared, extra].map(({ id }) => ({ id, lesson_id: id, file_name: `${id}.pdf` })),
+    unit_mastery_templates: templates,
+  };
   const db = { client: { from(table: string) {
     let rows = tables[table];
     const query = {
       select: () => query,
+      order: () => query,
+      insert: (entries: object[]) => {
+        tables[table].push(...entries);
+        rows = entries;
+        return query;
+      },
       eq(key: string, value: unknown) {
         rows = rows.filter((row) => Reflect.get(row, key) === value);
         return query;
@@ -23,7 +37,7 @@ function fixture() {
     };
     return query;
   } } } as unknown as SupabaseService;
-  return { db, schools, shared, extra, hidden };
+  return { db, schools, shared, extra, hidden, templates };
 }
 
 test('school curriculum inherits by syllabus without any teacher and applies school exceptions immediately', async () => {
@@ -55,8 +69,8 @@ test('direct unit access and game decks enforce school, class, subject and hidde
   assert.deepEqual(await visibleManagedDecks(db, decks, { schoolId: 'a', className: 'Class 6' }), decks);
 });
 
-test('school provisioning prepares games for every inherited unit without a teacher', async () => {
-  const { db, hidden } = fixture();
+test('school provisioning prepares games and reuses shared Mastery Path material', async () => {
+  const { db, hidden, templates } = fixture();
   const { CurriculumService } = await import('./curriculum.service');
   const calls: string[] = [];
   const generator = (kind: string) => ({ generateForLesson: async (id: string, opts?: object) => {
@@ -64,9 +78,24 @@ test('school provisioning prepares games for every inherited unit without a teac
     calls.push(`${kind}:${id}`);
     return { success: true };
   } });
-  const service = new CurriculumService(db, {} as never, generator('cards') as never, generator('quiz') as never, {} as never);
+  const step = (index: number, kind: string) => ({
+    title: `Concept ${index}`, teach: 'A fraction has two parts.', example: 'Half an apple is one of two equal parts.',
+    question: `Explain fraction example ${index}.`, rubric: 'Explain equal parts.', written: false, kind, sourceIndex: 1,
+  });
+  let generated = 0;
+  const llm = { query: async () => {
+    generated++;
+    return JSON.stringify({
+      concepts: [step(1, 'textbook'), step(2, 'textbook'), step(3, 'scenario')],
+      final: [step(4, 'textbook'), step(5, 'scenario')],
+    });
+  } };
+  const service = new CurriculumService(db, {} as never, generator('cards') as never, generator('quiz') as never, llm as never);
   hidden.push({ school_id: 'a', lesson_id: 'shared' });
   assert.deepEqual(await service.provisionSchoolCurriculum('a'), { units: 1 });
   assert.deepEqual(await service.provisionSchoolCurriculum('b'), { units: 1 });
   assert.deepEqual(calls.sort(), ['cards:extra', 'cards:shared', 'quiz:extra', 'quiz:shared']);
+  assert.equal(templates.length, 2);
+  await service.provisionSchoolCurriculum('b');
+  assert.equal(generated, 2);
 });

@@ -118,16 +118,17 @@ function fixture(options: { teacher?: boolean; holdEmbedding?: boolean; holdPers
             } else {
               if (additions) writes.push({ table, rows: additions });
               const matches = (row: Row) => equals.every(([key, value]) => row[key] === value);
+              const masteryMatches = table === 'unit_mastery_paths' && changes ? (tables[table] || []).filter(matches) : null;
               if (changes) (tables[table] || []).filter(matches).forEach((row) => Object.assign(row, changes));
               if (deleting) tables[table] = (tables[table] || []).filter((row) => !matches(row));
-              if (additions && ['lessons', 'lesson_documents', 'lesson_chunks', 'lesson_class_visibility'].includes(table)) {
+              if (additions && ['lessons', 'lesson_documents', 'lesson_chunks', 'lesson_class_visibility', 'unit_mastery_paths', 'unit_mastery_templates'].includes(table)) {
                 tables[table] = [...(tables[table] || []), ...additions];
               }
               const rows = additions || tables[table] || [];
-              resolve({ data: (options.teacher && table === 'lessons') ||
-                  ['lesson_class_visibility', 'lesson_documents', 'lesson_chunks', 'teachers', 'schools', 'school_curriculum_hidden_units'].includes(table) ||
+              resolve({ data: masteryMatches ?? ((options.teacher && table === 'lessons') ||
+                  ['lesson_class_visibility', 'lesson_documents', 'lesson_chunks', 'teachers', 'schools', 'school_curriculum_hidden_units', 'unit_mastery_paths', 'unit_mastery_templates'].includes(table) ||
                   (table === 'lessons' && equals.some(([key]) => key.startsWith('curriculum_')))
-                ? rows.filter(matches) : rows, error: null });
+                ? rows.filter(matches) : rows), error: null });
             }
           };
           const latency = ['lesson_chunks', 'lesson_documents'].includes(table)
@@ -199,9 +200,101 @@ function fixture(options: { teacher?: boolean; holdEmbedding?: boolean; holdPers
   });
   return {
     chat, llm, studentId, conversationId, embedding, embeddingStarted, persistence, backgroundDone, reads, filters, writes,
-    prompts, requestOptions, tables, snapshots, embeddingTexts, feed, auth, db, embeddings, materials, materialReads, growth: () => growth,
+    prompts, requestOptions, tables, snapshots, embeddingTexts, feed, auth, db, embeddings, materials, materialReads, orchard, growth: () => growth,
   };
 }
+
+test('Mastery Path resumes per student and only awards mastery after all checks and the final challenge', async () => {
+  const f = fixture();
+  f.tables.teachers = [{ id: f.studentId, school_id: f.studentId }];
+  f.tables.lessons[0].subject = 'Biology';
+  f.tables.homework = [];
+  const signal = new AbortController().signal;
+  const step = (index: number) => ({
+    title: `Step ${index}`, teach: 'Leaves capture light.', question: `Explain light and leaves: check ${index}.`,
+    rubric: 'PRIVATE marking guide', written: true, sourceIndex: 1,
+    example: 'A leaf in the sun gets light to make food.',
+    kind: index % 2 ? 'scenario' : 'textbook',
+  });
+  const plan = { concepts: [step(1), step(2), step(3)], final: [step(4), step(5)] };
+  let credits = 0;
+  let plansGenerated = 0;
+  const photos: string[][] = [];
+  f.orchard.creditUnitMastery = async (studentId, lessonId, subject) => {
+    assert.deepEqual([studentId, lessonId, subject], [f.studentId, 'lesson', 'biology']);
+    const saved = f.tables.unit_mastery_paths[0];
+    if (!saved.orchard_at) { credits++; saved.orchard_at = '2026-12-21'; }
+    return true;
+  };
+  f.llm.query = async (messages, options) => {
+    assert(Array.isArray(messages));
+    if (messages[0].content.includes('Build a Mastery Path')) {
+      plansGenerated++;
+      assert.match(messages[0].content, /structure and function/);
+      assert.match(messages[1].content, /Leaves use sunlight/);
+      return JSON.stringify(plan);
+    }
+    const { answer } = JSON.parse(messages[1].content);
+    if (options?.imageBase64List?.length) photos.push(options.imageBase64List);
+    return JSON.stringify({
+      outcome: answer === 'Football results?' ? 'redirect' : answer === 'unclear' ? 'unreadable' : 'pass',
+      feedback: 'You explained the process clearly.',
+    });
+  };
+  let path = (await f.chat.advanceMasteryPath(f.studentId, 'lesson', { action: 'start' }, signal)).path!;
+  assert.equal(path.completed, 0);
+  assert.equal(path.total, 5);
+  assert.equal(path.step?.example, step(1).example);
+  assert.equal(path.step?.kind, 'scenario');
+  assert.doesNotMatch(JSON.stringify(path), /PRIVATE marking guide|check 5/);
+  const submit = async (answer: string, imageDataUrl?: string) => {
+    const response = await f.chat.advanceMasteryPath(f.studentId, 'lesson', {
+      action: 'answer', answer, imageDataUrl, version: path.version,
+    }, signal);
+    path = response.path!;
+  };
+  await submit('Football results?');
+  assert.equal(path.completed, 0);
+  assert.match(path.turns[0].feedback, /Switch to Ask Sam/);
+  await submit('unclear', 'data:image/png;base64,YQ==');
+  assert.equal(path.completed, 0);
+  assert.equal(path.turns.at(-1)?.outcome, 'unreadable');
+  await submit('', 'data:image/png;base64,Yg==');
+  assert.deepEqual(photos, [['YQ=='], ['Yg==']]);
+  assert.equal(path.completed, 1);
+  assert.doesNotMatch(JSON.stringify(path), /Yg==/);
+  assert.deepEqual((await f.chat.getMasteryPath(f.studentId, 'lesson')).path, path);
+  assert.equal((await f.chat.getMasteryPath('other-student', 'lesson')).path, null);
+  const secondStudent = await f.chat.advanceMasteryPath('other-student', 'lesson', { action: 'start' }, signal);
+  assert.equal(secondStudent.path?.completed, 0);
+  assert.equal(plansGenerated, 1);
+  await assert.rejects(f.chat.advanceMasteryPath(f.studentId, 'lesson', {
+    action: 'answer', version: 0, answer: 'stale',
+  }, signal), /another device/);
+  await submit('answer');
+  await submit('answer');
+  assert.equal(path.final, true);
+  assert.equal(path.step?.kind, 'textbook');
+  await submit('answer');
+  assert.equal(path.mastered, false);
+  assert.equal(credits, 0);
+  await submit('answer');
+  assert.equal(path.mastered, true);
+  assert.equal(path.completed, path.total);
+  assert.equal(path.orchardCredited, true);
+  await f.chat.getMasteryPath(f.studentId, 'lesson');
+  assert.equal(credits, 1);
+  assert(!f.writes.some(({ table }) => table === 'messages' || table === 'conversation_snapshots'));
+});
+
+test('Mastery Path rejects Units with no class visibility or teacher in the student school', async () => {
+  const f = fixture();
+  await assert.rejects(f.chat.getMasteryPath(f.studentId, 'lesson'), /not available for your class/);
+  f.tables.teachers = [{ id: f.studentId, school_id: f.studentId }];
+  f.tables.lesson_class_visibility = [];
+  await assert.rejects(f.chat.getMasteryPath(f.studentId, 'lesson'), /not available for your class/);
+  assert.equal(f.prompts.length, 0);
+});
 
 function curriculumFixture(f: ReturnType<typeof fixture>) {
   f.tables.teachers = [{ id: f.studentId, school_id: f.studentId }];

@@ -76,6 +76,18 @@ voice preparation/playback, without opening the microphone or voice overlay.
 First introductions also record the existing Orchard `lesson` activity.
 Rebuild the app to load this change; it does not update installed releases.
 
+Each selected Unit also offers **Ask Sam** and **Mastery Path**. Mastery Path
+uses the same server-side progress as the website, independent of Ask Sam.
+Students may type or attach a photo of handwritten work and must pass each
+concept check and the final challenge for the Unit Mastered badge. Only a
+completed path contributes to its Unit's Orchard roots. Raw photos are not
+stored in the Mastery Path transcript. Deploy the backend and apply its
+Mastery Path migration before distributing updated clients.
+New paths show a short lesson and worked example before each concept check.
+Students practise with both textbook-based and scenario questions. Once the
+Orchard credit is awarded, the matching Unit shows its Mastery Path badge in
+the Orchard tree detail.
+
 Flutter browser builds use Fetch for `/chat/stream`, since Dio's default XHR
 adapter buffers the whole response. All other browser requests and the native
 Android/iOS Dio adapter are unchanged. Bearer headers still come from `ApiClient`;

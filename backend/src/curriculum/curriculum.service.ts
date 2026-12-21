@@ -15,6 +15,7 @@ import { describePdfVisuals } from './pdf-visuals';
 import { nativeTeachingPages } from './native-pdf';
 import { PDF_MAX_BYTES } from './pdf-transfer';
 import { assertManagedUnitAccess, curriculumKey, curriculumRows, isManagedUnit, managedSchoolUnits, syllabusKey, ManagedUnit } from './curriculum-scope';
+import { prepareMasteryTemplate } from '../chat/mastery-path';
 
 type VisibilityInput = {
   teacherId: string;
@@ -427,6 +428,16 @@ export class CurriculumService {
   private generateUnitGames(lessonId: string) {
     this.flashcards.generateForLesson(lessonId).catch((error) => console.warn('Unit flashcard generation failed', error));
     this.quizRush.generateForLesson(lessonId).catch((error) => console.warn('Unit quiz generation failed', error));
+    void this.prepareUnitMastery(lessonId);
+  }
+
+  private async prepareUnitMastery(lessonId: string, knownUnit?: ManagedUnit) {
+    try {
+      const unit = knownUnit ?? await this.findLessonById(lessonId);
+      if (unit?.is_active) await prepareMasteryTemplate(this.db, this.llm, unit);
+    } catch (error) {
+      console.warn('Unit Mastery Path preparation failed', { lessonId, reason: error instanceof Error ? error.name : 'Unknown error' });
+    }
   }
 
   // Inherited units are read live from the syllabus library, so Sam and the
@@ -441,6 +452,7 @@ export class CurriculumService {
       await Promise.allSettled([
         this.flashcards.generateForLesson(unit.id),
         this.quizRush.generateForLesson(unit.id),
+        this.prepareUnitMastery(unit.id, unit),
       ]);
     }
     return { units: units.length };
@@ -650,6 +662,7 @@ export class CurriculumService {
       for (const lessonId of lessonIds) {
         this.flashcards.generateForLesson(lessonId, { force: true }).catch((error) => console.warn('Imported lesson flashcards could not be prepared', error));
         this.quizRush.generateForLesson(lessonId, { force: true }).catch((error) => console.warn('Imported lesson quiz could not be prepared', error));
+        void this.prepareUnitMastery(lessonId);
       }
       return result;
     } catch (error) {
@@ -1063,6 +1076,7 @@ export class CurriculumService {
       this.quizRush.generateForLesson(lessonId, { documentId: doc.id }).then((result) => {
         if (!result.success) console.warn('Uploaded document quiz could not be prepared', { lessonId, documentId: doc.id, reason: result.reason });
       }).catch((error) => console.warn('Uploaded document quiz could not be prepared', error));
+      void this.prepareUnitMastery(lessonId);
       }
 
       return {

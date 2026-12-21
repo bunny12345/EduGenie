@@ -242,6 +242,7 @@ export default function OrchardTreeDetail({ studentId, subjectKey, initialTree, 
               <div>
                 <strong>{activeChapter.title}</strong>
                 <span>{activeChapter.stageLabel} · Roots {activeChapter.rootsPct}%</span>
+                {activeChapter.milestones?.unit_mastery && <span>🏅 Mastery Path completed · Orchard roots credited</span>}
               </div>
             </div>
             <button className="eg-chapter-panel-close" onClick={() => setActiveChapterId('')}>✕</button>

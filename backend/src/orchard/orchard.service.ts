@@ -781,6 +781,41 @@ export class OrchardService {
   }
 
   // ─── record a learning activity → drive growth ──────────────────────────────
+  async creditUnitMastery(studentId: string, lessonId: string, subjectKey: string): Promise<boolean> {
+    const { chaptersBySubject } = await this.ensureOrchard(studentId, subjectKey);
+    const chapter = chaptersBySubject.get(subjectKey)?.find((item) => item.lesson_id === lessonId);
+    if (!chapter) return false;
+    if (this.db.client.isMock === true) {
+      const filters: [string, string][] = [['student_id', studentId], ['lesson_id', lessonId]];
+      const [path] = await this.selectRows('unit_mastery_paths', filters);
+      if (!path?.completed_at) return false;
+      if (path.orchard_at) return true;
+      const target: [string, string][] = [['student_id', studentId], ['chapter_id', chapter.id]];
+      const [growth] = await this.selectRows('chapter_growth', target);
+      if (!growth) return false;
+      // Claim the local row before crediting; production instead uses one transaction.
+      const claim = await this.db.client.from('unit_mastery_paths').update({ orchard_at: new Date().toISOString() })
+        .eq('student_id', studentId).eq('lesson_id', lessonId).eq('orchard_at', null).select();
+      if (claim.error) throw new ServiceUnavailableException('Unable to record Mastery Path growth.');
+      if (!claim.data?.length) return false;
+      await this.updateRows('chapter_growth', {
+        roots_pct: clampPct(Number(growth.roots_pct || 0) + 15), started_at: growth.started_at || path.completed_at,
+      }, target);
+      await this.insertRow('orchard_activity', {
+        student_id: studentId, subject_key: subjectKey, chapter_id: chapter.id, activity_type: 'unit_mastery',
+        correct: true, occurred_at: path.completed_at, water: 0, sunlight: 0, fertilizer: 0,
+      });
+    } else {
+      const result = await this.db.client.rpc('credit_unit_mastery_orchard', {
+        p_student_id: studentId, p_lesson_id: lessonId, p_chapter_id: chapter.id,
+      });
+      if (result.error) throw new ServiceUnavailableException('Unable to record Mastery Path growth.');
+      if (result.data !== true) return false;
+    }
+    await this.recomputeTree(studentId, subjectKey);
+    return true;
+  }
+
   async recordActivity(studentId: string, input: ActivityInput): Promise<any> {
     const subjectKey = input.subjectKey;
     if (!subjectKey) {
@@ -1128,18 +1163,24 @@ export class OrchardService {
     const subject = catalog.find((s) => s.subject_key === subjectKey);
     if (!subject) return { success: false, error: 'unknown subject' };
     const chapterRows = chaptersBySubject.get(subjectKey) || [];
-    const [treeRows, growthRows, dueRows, activity, masteredCount] = await Promise.all([
+    const [treeRows, growthRows, dueRows, activity, masteredCount, masteryActivity] = await Promise.all([
       this.selectRows('orchard_trees', [['student_id', studentId], ['subject_key', subjectKey]]),
       this.selectRows('chapter_growth', [['student_id', studentId], ['subject_key', subjectKey]]),
       this.dueReviewRows(studentId, [['subject_key', subjectKey]]),
       this.selectRows('orchard_activity', [['student_id', studentId], ['subject_key', subjectKey]]),
       this.masteredChapters(studentId, subjectKey, className, chapterRows),
+      this.db.client.from('orchard_activity').select('chapter_id')
+        .eq('student_id', studentId).eq('subject_key', subjectKey)
+        .eq('activity_type', 'unit_mastery').eq('correct', true),
     ]);
+    if (masteryActivity.error) throw new ServiceUnavailableException('Unable to retrieve Mastery Path credit. Please try again.');
     const t = (treeRows && treeRows[0]) || {};
     // Chapters are per subject AND per class — never show another grade's
     // chapters. This resolves them from the uploaded curriculum for the
     // student's own class.
     const growthByChapter = new Map((growthRows || []).map((g) => [String(g.chapter_id), g]));
+    const masteryChapters = new Set((masteryActivity.data || [])
+      .map((entry: { chapter_id: string | null }) => String(entry.chapter_id)));
 
     // Which chapters have a retention check due right now (week/month), so the
     // checklist can offer a "take the check" action instead of sitting dead.
@@ -1165,7 +1206,7 @@ export class OrchardService {
           rootsPct: Number(g.roots_pct || 0),
           isGolden: Boolean(g.is_golden),
           fruitCollected: Boolean(g.fruit_collected),
-          milestones: g.milestones || {},
+          milestones: { ...g.milestones, unit_mastery: masteryChapters.has(String(ch.id)) },
           dueReview: dueByChapter.get(String(ch.id)) || null,
         };
       });

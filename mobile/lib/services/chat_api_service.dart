@@ -10,6 +10,16 @@ import '../models/interactive_learning.dart';
 import 'api_client.dart';
 import '../utils/performance_diagnostics.dart';
 
+class MasteryPathRequestError implements Exception {
+  const MasteryPathRequestError(this.message, {required this.refresh});
+
+  final String message;
+  final bool refresh;
+
+  @override
+  String toString() => message;
+}
+
 /// AI Tutor chat + curriculum lessons — mirrors `sendChat`, `getChatHistory`
 /// and `listCurriculumLessons` in `web/src/api.js`. Same conversationId
 /// format, same lesson-context fields — do not diverge from the web contract.
@@ -17,6 +27,26 @@ class ChatApiService {
   final ApiClient _client;
 
   ChatApiService(this._client);
+
+  Future<Map<String, dynamic>?> unitMasteryPath(String lessonId, {
+    Map<String, dynamic>? action,
+    CancelToken? cancelToken,
+  }) async {
+    final url = '/chat/mastery-path/${Uri.encodeComponent(lessonId)}';
+    try {
+      final response = action == null
+          ? await _client.dio.get<Map<String, dynamic>>(url, cancelToken: cancelToken)
+          : await _client.dio.post<Map<String, dynamic>>(url, data: action, cancelToken: cancelToken);
+      final data = response.data;
+      if (data == null || data['success'] != true || !data.containsKey('path')) {
+        throw StateError('Mastery Path returned an invalid response.');
+      }
+      return data['path'] as Map<String, dynamic>?;
+    } on DioException catch (error) {
+      if (CancelToken.isCancel(error)) rethrow;
+      throw MasteryPathRequestError(_errorMessage(error), refresh: error.response?.statusCode == 409);
+    }
+  }
 
   void _checkCancelled(CancelToken? token) {
     final error = token?.cancelError;

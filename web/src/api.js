@@ -409,6 +409,20 @@ async function readChatStream(res, onDelta, signal, onReply, maxFrameSize = 64 *
   }
 }
 
+export async function unitMasteryPath(lessonId, signal, action) {
+  const res = await fetch(`${API_BASE}/chat/mastery-path/${encodeURIComponent(lessonId)}`, {
+    method: action ? 'POST' : 'GET', headers: await authHeaders(), signal,
+    ...(action ? { body: JSON.stringify(action) } : {}),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    const error = new Error(data.message || data.error || 'Mastery Path is unavailable.');
+    error.status = res.status;
+    throw error;
+  }
+  return checkSuccess(data, 'Mastery Path');
+}
+
 export async function sendChat(studentId, message, personality, conversationId, recentMessages, imageDataUrl, imageDataUrls, imageNames, lessonId, lessonTitle, lessonSubject, signal, onDelta, options) {
   const headers = await authHeaders();
   const res = await fetch(`${API_BASE}/chat${onDelta ? '/stream' : ''}`, {

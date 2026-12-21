@@ -2272,6 +2272,81 @@ textarea {
 
 /* Keeps the conversation resting on the composer while it is short, and turns
    into a normal top-to-bottom scroll once it overflows. */
+.eg-mastery-switch {
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px;
+}
+.eg-mastery-switch button,
+.eg-mastery button {
+  font: inherit;
+  font-weight: 650;
+  padding: 8px 14px;
+  border: 1px solid #797bb7;
+  border-radius: 12px;
+  color: #fff;
+  background: #232d63;
+  cursor: pointer;
+}
+.eg-mastery-switch button[aria-pressed="true"],
+.eg-mastery button[type="submit"] {
+  color: #151e50;
+  background: #ccc4ff;
+}
+.eg-mastery button:disabled {
+  opacity: .65;
+  cursor: default;
+}
+.eg-mastery {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px clamp(12px, 3vw, 36px) 20px;
+  color: #fff;
+}
+.eg-mastery-card,
+.eg-mastery-banner {
+  display: grid;
+  gap: 8px;
+  max-width: 760px;
+  margin: 0 auto 12px;
+  padding: 16px;
+  border: 1px solid #49518d;
+  border-radius: 16px;
+  background: #17245b;
+  overflow-wrap: anywhere;
+}
+.eg-mastery-banner {
+  background: linear-gradient(130deg, #303382, #192758);
+}
+.eg-mastery h4,
+.eg-mastery h5,
+.eg-mastery p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.eg-mastery h4 { font-size: 1.65rem; }
+.eg-mastery h5 { font-size: 1.2rem; }
+.eg-mastery small { color: #d3cbff; }
+.eg-mastery progress { width: 100%; accent-color: #83e5ba; }
+.eg-mastery textarea {
+  color: #fff;
+  background: #0c1746;
+  border: 1px solid #747ab1;
+  border-radius: 8px;
+  padding: 8px;
+  font: inherit;
+  resize: vertical;
+}
+.eg-mastery-question { font-weight: 650; }
+.eg-mastery .eg-mastery-error { color: #ffb9bd; text-align: center; }
+.eg-mastery-photo { display: grid; gap: 4px; }
+.eg-mastery-photo input { max-width: 100%; }
+.eg-mastery-attachment { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.eg-mastery-attachment img { max-width: 130px; max-height: 110px; object-fit: contain; }
+.eg-mastery-turn { border-top: 1px solid #49518d; margin-top: 8px; padding-top: 8px; }
+
 .eg-ai-chat-screen > *:first-child {
   margin-top: auto;
 }

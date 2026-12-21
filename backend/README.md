@@ -1,5 +1,25 @@
 # AcademiX Backend Prototype
 
+## Unit Mastery Path
+
+The authenticated `GET` and `POST /chat/mastery-path/:lessonId` endpoints use
+the selected student's Unit and have no impact on the existing tutor history.
+POST accepts `start` or `answer`; answers include the current path version and
+typed text and/or a single work photo. Photos are used for that check only and
+are not persisted in Mastery Path. Apply
+[`20261221_unit_mastery_paths.sql`](db/migrations/20261221_unit_mastery_paths.sql)
+before deploying clients. The migration adds a service-role-only progress table
+and an idempotent Orchard credit function; it does not change existing tables or
+policies. Mastery is an in-app badge, not a school grade.
+
+Apply [`20261222_unit_mastery_templates.sql`](db/migrations/20261222_unit_mastery_templates.sql)
+for reusable Unit teaching material. Curriculum publication and school syllabus
+provisioning prepare it in the background. Existing Units without a template
+prepare it on first use; later students reuse the same material for that
+revision. Lesson plans contain no student data. Each student's progress is
+private and stays on the version they started; written feedback is still
+generated per attempt.
+
 ## Owner curriculum library
 
 In `/owner` → **Curriculum Upload**, publish a single PDF, plain text, or a
