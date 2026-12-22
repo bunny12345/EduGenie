@@ -99,6 +99,43 @@ Future<_MasteryApi> _open(WidgetTester tester, _Path path, [_Path Function(_Path
 }
 
 void main() {
+  testWidgets('a guided question keeps the session short and can reuse option wording', (tester) async {
+    final path = {
+      ..._concept({'question': 'Try a simpler example first.'}, turns: [
+        {'step': 4, 'outcome': 'retry', 'answered': 'Beta', 'feedback': 'Check the angle.'},
+      ]),
+      'completed': 4,
+      'total': 17,
+      'session': {'phase': 'concept', 'conceptIndex': 1, 'conceptsDone': 1, 'check': 2, 'checks': 3,
+        'teach': false, 'recovery': true},
+    };
+    final api = await _open(tester, path, (_) => path);
+    expect(find.text('GUIDED PRACTICE'), findsOneWidget);
+    expect(find.text('1 of 4 concepts practised'), findsOneWidget);
+    expect(find.text('Try a simpler example first.'), findsOneWidget);
+    await tester.tap(find.text('Beta'));
+    await tester.pumpAndSettle();
+    expect(api.submitted.single['choice'], 1);
+  });
+
+  testWidgets('review wait does not show a question or badge until the server unlocks it', (tester) async {
+    final session = {'phase': 'review', 'conceptsDone': 3, 'check': 1, 'checks': 3, 'waiting': true,
+      'reviewAt': '2026-12-24T11:00:00Z'};
+    final path = {
+      ..._finalChallenge(), 'completed': 11, 'total': 14, 'session': session, 'step': null,
+    };
+    final api = await _open(tester, path);
+    expect(find.text('Mixed challenge passed!'), findsOneWidget);
+    expect(find.text('🏅 Unit Mastered'), findsNothing);
+    expect(find.byType(TextField), findsNothing);
+    api.path = {...path, 'session': {...session, 'waiting': false}, 'step': _finalChallenge()['step']};
+    await tester.tap(find.text('Check review availability'));
+    await tester.pumpAndSettle();
+    expect(find.text('NEXT-DAY REVIEW · 1 OF 3'), findsOneWidget);
+    expect(find.text('Explain the ray diagram.'), findsOneWidget);
+    expect(find.text('Mixed challenge passed!'), findsNothing);
+  });
+
   testWidgets('resumes a Unit final challenge and shows the badge after a passing answer', (tester) async {
     final semantics = tester.ensureSemantics();
     final api = await _open(tester, _finalChallenge(), (action) => {

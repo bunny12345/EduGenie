@@ -435,6 +435,109 @@ test('Mastery Path rejects Units with no class visibility or teacher in the stud
   assert.equal(f.prompts.length, 0);
 });
 
+test('an uncached adaptive path prepares in the background without saving an incomplete student path', async () => {
+  const f = fixture();
+  f.tables.teachers = [{ id: f.studentId, school_id: f.studentId }];
+  f.tables.homework = [];
+  const started = deferred();
+  const release = deferred();
+  const check = (title: string, kind = 'textbook') => ({
+    title, question: `${title}?`, sourceIndex: 1, kind, type: 'number', answer: 1, hint: 'Think.', explain: 'That fits.',
+  });
+  let maps = 0;
+  f.llm.query = async (messages) => {
+    assert(Array.isArray(messages));
+    const prompt = messages[0].content;
+    if (prompt.includes('MAP UNIT CONCEPTS')) {
+      maps++;
+      started.resolve();
+      await release.promise;
+      return JSON.stringify({ topics: [{ title: 'Leaves', objective: 'Explain what leaves do.', sources: [1] }] });
+    }
+    if (prompt.includes('BUILD MASTERY SESSIONS')) {
+      return JSON.stringify({ sessions: [{ id: 1, basic: { ...check('Basic'), teach: 'Leaves capture light.',
+        points: ['Light reaches the leaf.', 'The leaf makes food.'], example: 'A plant grows by the window.' },
+        application: check('Apply', 'scenario'), reasoning: check('Reason'), recovery: check('Try again') }] });
+    }
+    assert.match(prompt, /BUILD MASTERY ASSESSMENTS/);
+    return JSON.stringify({ final: [check('Mixed one'), check('Mixed two', 'scenario')],
+      review: [check('Later one'), check('Later two', 'scenario'), check('Later three')] });
+  };
+  const start = () => f.chat.advanceMasteryPath(f.studentId, 'lesson', { action: 'start' }, new AbortController().signal, true);
+  assert.deepEqual(await start(), { success: true, path: null, preparing: true });
+  await started.promise;
+  try {
+    assert.deepEqual(await start(), { success: true, path: null, preparing: true });
+    assert.equal(f.tables.unit_mastery_paths?.length ?? 0, 0);
+  } finally {
+    release.resolve();
+  }
+  let response = await start();
+  for (let attempt = 0; !response.path && attempt < 30; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    response = await start();
+  }
+  assert.equal(response.path?.session?.phase, 'concept');
+  assert.equal(response.path?.total, 8);
+  assert.equal(maps, 1);
+  assert.equal(f.tables.unit_mastery_templates.length, 1);
+});
+
+test('adaptive Mastery resumes guided practice and awards credit only after the timed review', async () => {
+  const f = fixture();
+  f.tables.teachers = [{ id: f.studentId, school_id: f.studentId }];
+  f.tables.homework = [];
+  const check = (title: string, answer: number) => ({
+    title, question: `${title}?`, teach: '', rubric: 'private', type: 'number', answer, tolerance: 0,
+    hint: 'Think about the rule.', explain: 'That fits the rule.',
+  });
+  f.tables.unit_mastery_paths = [{
+    student_id: f.studentId, lesson_id: 'lesson', version: 0, position: 0, turns: [], completed_at: null, orchard_at: null,
+    plan: { schema: 3, concepts: [check('Basic', 1)], practice: [{
+      application: check('Application', 2), reasoning: check('Reasoning', 3), recovery: check('Guided practice', 8),
+    }], final: [check('Mixed textbook', 4), check('Mixed scenario', 5)], review: [
+      check('Recall later', 6), check('Apply later', 7), check('Reason later', 9),
+    ] },
+  }];
+  f.llm.query = async () => { throw new Error('Prepared numeric checks should not call the model'); };
+  let credits = 0;
+  f.orchard.creditUnitMastery = async () => { credits++; return true; };
+  await assert.rejects(f.chat.getMasteryPath(f.studentId, 'lesson'), /update your app/);
+  const read = async () => (await f.chat.getMasteryPath(f.studentId, 'lesson', true)).path!;
+  const submit = async (version: number, answer: string) =>
+    (await f.chat.advanceMasteryPath(f.studentId, 'lesson', { action: 'answer', version, answer }, new AbortController().signal, true)).path!;
+  let path = await submit(0, '10');
+  assert.equal(path.completed, 0);
+  assert.equal(path.session?.recovery, true);
+  assert.equal((await read()).step?.question, 'Guided practice?');
+  assert.doesNotMatch(JSON.stringify(path), /private|Recall later|Mixed textbook/);
+  await assert.rejects(submit(0, '8'), /another device/);
+  path = await submit(path.version, '8');
+  assert.equal(path.completed, 0, 'guided practice does not replace independent evidence');
+  assert.equal(path.step?.question, 'Basic?');
+  path = await submit(path.version, '10');
+  assert.equal(path.session?.recovery, false, 'the same support item is not inserted repeatedly');
+  for (const answer of ['1', '2', '3', '4', '5']) path = await submit(path.version, answer);
+  assert.equal(path.session?.waiting, true);
+  assert.equal(path.step, null);
+  assert.equal(path.mastered, false);
+  assert.equal(credits, 0);
+  const unlock = Date.parse(path.session!.reviewAt!);
+  assert(unlock > Date.now() + 23 * 60 * 60 * 1000);
+  await assert.rejects(submit(path.version, '6'), /not ready/);
+  const row = f.tables.unit_mastery_paths[0];
+  const plan = row.plan as { progress: { reviewAt: string } };
+  plan.progress.reviewAt = new Date(Date.now() - 1).toISOString();
+  path = await read();
+  assert.equal(path.step?.question, 'Recall later?');
+  for (const answer of ['6', '7']) path = await submit(path.version, answer);
+  assert.equal(credits, 0);
+  path = await submit(path.version, '9');
+  assert.equal(path.mastered, true);
+  assert.equal(path.orchardCredited, true);
+  assert.equal(credits, 1);
+});
+
 function curriculumFixture(f: ReturnType<typeof fixture>) {
   f.tables.teachers = [{ id: f.studentId, school_id: f.studentId }];
   const flashcards: FlashcardsService = Object.create(FlashcardsService.prototype);

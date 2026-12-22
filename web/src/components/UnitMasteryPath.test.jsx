@@ -118,3 +118,36 @@ test('a formula that cannot be evaluated is left out instead of breaking the ste
   expect(await screen.findByText('Voltage pushes current.')).toBeInTheDocument();
   expect(screen.queryByLabelText('Resistance')).not.toBeInTheDocument();
 });
+
+test('adaptive paths show a short session and let the student retry in guided practice', async () => {
+  const session = { phase: 'concept', conceptIndex: 1, conceptsDone: 1, check: 2, checks: 3, teach: false, key: '4:main' };
+  const path = quickPath({ type: 'choice', options: ['A', 'B', 'C'] }, { completed: 4, total: 17, session });
+  unitMasteryPath.mockReset().mockResolvedValueOnce({ path }).mockResolvedValueOnce({
+    path: { ...path, version: 4, session: { ...session, recovery: true, key: '4:recovery' },
+      step: { ...path.step, question: 'Try a smaller example.' },
+      turns: [{ step: 4, outcome: 'retry', answered: 'B', feedback: 'Use the relationship first.' }] },
+  });
+  render(<UnitMasteryPath unit={{ id: 'physics-unit', title: 'Circuits' }} />);
+  expect(await screen.findByText('PRACTICE · 2 OF 3')).toBeInTheDocument();
+  expect(screen.getByText('1 of 4 concepts practised')).toBeInTheDocument();
+  expect(screen.queryByText(/of 17/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'B' }));
+  expect(await screen.findByText('GUIDED PRACTICE')).toBeInTheDocument();
+  expect(screen.getByText('Try a smaller example.')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'B' })).toBeEnabled();
+});
+
+test('the mixed challenge is not mastery; the next-day review appears only after refresh unlocks it', async () => {
+  const session = { phase: 'review', conceptsDone: 4, check: 1, checks: 3, waiting: true, reviewAt: '2026-12-24T11:00:00Z' };
+  const locked = quickPath({}, { completed: 14, total: 17, final: true, session, step: null });
+  const open = { ...locked, session: { ...session, waiting: false }, step: { title: 'Recall', type: 'number', question: 'Try it from memory.' } };
+  unitMasteryPath.mockReset().mockResolvedValueOnce({ path: locked }).mockResolvedValueOnce({ path: open });
+  render(<UnitMasteryPath unit={{ id: 'physics-unit', title: 'Circuits' }} />);
+  expect(await screen.findByText('Mixed challenge passed!')).toBeInTheDocument();
+  expect(screen.queryByText(/🏅/)).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('Your answer')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Check review availability' }));
+  expect(await screen.findByText('NEXT-DAY REVIEW · 1 OF 3')).toBeInTheDocument();
+  expect(screen.getByText('Try it from memory.')).toBeInTheDocument();
+  expect(screen.queryByText('Mixed challenge passed!')).not.toBeInTheDocument();
+});

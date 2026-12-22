@@ -434,7 +434,7 @@ export class CurriculumService {
   private async prepareUnitMastery(lessonId: string, knownUnit?: ManagedUnit) {
     try {
       const unit = knownUnit ?? await this.findLessonById(lessonId);
-      if (unit?.is_active) await prepareMasteryTemplate(this.db, this.llm, unit);
+      if (unit?.is_active) await prepareMasteryTemplate(this.db, this.llm, unit, true);
     } catch (error) {
       console.warn('Unit Mastery Path preparation failed', { lessonId, reason: error instanceof Error ? error.name : 'Unknown error' });
     }
@@ -448,13 +448,15 @@ export class CurriculumService {
     let units: ManagedUnit[] = [];
     try { units = await managedSchoolUnits(this.db, String(schoolId || '').trim()); }
     catch (error) { console.warn('School curriculum provisioning could not read units', error); return { units: 0 }; }
-    for (const unit of units) {
-      await Promise.allSettled([
-        this.flashcards.generateForLesson(unit.id),
-        this.quizRush.generateForLesson(unit.id),
-        this.prepareUnitMastery(unit.id, unit),
-      ]);
-    }
+    const prepareGames = async () => {
+      for (const unit of units) {
+        await Promise.allSettled([this.flashcards.generateForLesson(unit.id), this.quizRush.generateForLesson(unit.id)]);
+      }
+    };
+    const preparePaths = async () => {
+      for (const unit of units) await this.prepareUnitMastery(unit.id, unit);
+    };
+    await Promise.all([prepareGames(), preparePaths()]);
     return { units: units.length };
   }
 

@@ -4,6 +4,19 @@ import MasteryVisual from './MasteryVisual';
 
 const LETTERS = ['A', 'B', 'C', 'D'];
 
+function waitForPreparation(signal) {
+  return new Promise((resolve) => {
+    if (signal.aborted) { resolve(); return; }
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, 3000);
+    signal.addEventListener('abort', done, { once: true });
+  });
+}
+
 export default function UnitMasteryPath({ unit, preparePhoto, onAskSam, onOrchardCredit }) {
   const [path, setPath] = useState();
   const [busy, setBusy] = useState(false);
@@ -22,9 +35,15 @@ export default function UnitMasteryPath({ unit, preparePhoto, onAskSam, onOrchar
     setError('');
     if (action) setBusy(true);
     try {
-      const { path: next } = await unitMasteryPath(unit.id, controller.signal, action);
+      let response = await unitMasteryPath(unit.id, controller.signal, action);
+      const deadline = Date.now() + 180_000;
+      while (action?.action === 'start' && response.preparing && !controller.signal.aborted) {
+        if (Date.now() >= deadline) throw new Error('Your path is still being prepared. Try starting it again shortly.');
+        await waitForPreparation(controller.signal);
+        if (!controller.signal.aborted) response = await unitMasteryPath(unit.id, controller.signal, action);
+      }
       if (controller.signal.aborted) return;
-      setPath(next);
+      setPath(response.path);
       if (action?.action === 'answer') {
         setAnswer('');
         setPhoto(null);
@@ -63,13 +82,20 @@ export default function UnitMasteryPath({ unit, preparePhoto, onAskSam, onOrchar
   }, [path?.orchardCredited, onOrchardCredit]);
 
   const result = path?.turns?.at(-1);
-  const showCheck = path?.final || path?.completed === checkPosition ||
+  const session = path?.session;
+  const key = session?.key ?? path?.completed;
+  const showCheck = (session && !session.teach) || path?.final || key === checkPosition ||
     (result?.step === path?.completed && result?.outcome !== 'pass');
   const earlier = path?.turns?.slice(0, -1) || [];
   const step = path?.step;
   const quick = step?.type === 'choice' || step?.type === 'number';
-  const triedOptions = new Set((path?.turns || [])
+  const triedOptions = new Set((session ? [] : path?.turns || [])
     .filter((turn) => turn.step === path?.completed && turn.outcome !== 'pass').map((turn) => turn.answered));
+  const progress = session ? session.conceptsDone : path?.completed;
+  const progressTotal = session ? path.concepts.length : path?.total;
+  const questionLabel = session
+    ? session.recovery ? 'GUIDED PRACTICE' : `${{ concept: 'PRACTICE', final: 'MIXED CHALLENGE', review: 'NEXT-DAY REVIEW' }[session.phase]} · ${session.check} OF ${session.checks}`
+    : path?.final ? `FINAL CHALLENGE · ${path.completed - path.concepts.length + 1} OF 2` : 'YOUR TURN';
   const submit = (payload) => {
     if (!busy && !preparing) run({ action: 'answer', version: path.version, ...payload });
   };
@@ -81,25 +107,34 @@ export default function UnitMasteryPath({ unit, preparePhoto, onAskSam, onOrchar
           <h4>{unit.title}</h4>
         </div>
         {path && <div className="eg-mastery-progress">
-          <div className="eg-mastery-segments" role="progressbar" aria-label="Mastery progress" aria-valuemin={0}
-            aria-valuemax={path.total} aria-valuenow={path.completed} aria-valuetext={`${path.completed} of ${path.total} checks passed`}>
-            {Array.from({ length: path.total }, (_, i) => <span key={i}
-              className={i < path.completed ? 'is-done' : i === path.completed ? 'is-current' : ''} />)}
-          </div>
-          <small>{path.mastered ? `All ${path.total} steps passed` : `Step ${Math.min(path.completed + 1, path.total)} of ${path.total}`}</small>
+          {session ? <progress aria-label="Unit concepts practised" value={progress} max={progressTotal} /> :
+            <div className="eg-mastery-segments" role="progressbar" aria-label="Mastery progress" aria-valuemin={0}
+              aria-valuemax={progressTotal} aria-valuenow={progress} aria-valuetext={`${progress} of ${progressTotal} checks passed`}>
+              {Array.from({ length: progressTotal }, (_, i) => <span key={i}
+                className={i < progress ? 'is-done' : i === progress ? 'is-current' : ''} />)}
+            </div>}
+          <small>{session ? `${progress} of ${progressTotal} concepts practised`
+            : path.mastered ? `All ${path.total} steps passed` : `Step ${Math.min(path.completed + 1, path.total)} of ${path.total}`}</small>
         </div>}
       </header>
       {error && <p role="alert" className="eg-mastery-error">{error}</p>}
       {path === undefined && error && <button type="button" onClick={() => run()}>Refresh progress</button>}
       {path === null && <div className="eg-mastery-card eg-mastery-start">
         <h5>Learn it in small steps</h5>
-        <p>Each step is one short idea, then a quick check. Pass it to unlock the next, and finish with a final challenge.</p>
+        <p>Learn a short idea, practise it in a few ways, then take on a mixed challenge and a next-day review.</p>
         <button type="button" className="eg-mastery-primary" disabled={busy} onClick={() => run({ action: 'start' })}>{busy ? 'Preparing your path…' : 'Start Mastery Path'}</button>
       </div>}
       {path?.mastered && <div className="eg-mastery-card" role="status">
         <h5>🏅 Unit Mastered</h5>
-        <p>You passed all concept checks and the final challenge for {unit.title}.</p>
+        <p>{session ? `You passed the concept practice, mixed challenge and next-day review for ${unit.title}.`
+          : `You passed all concept checks and the final challenge for ${unit.title}.`}</p>
         {path.orchardCredited ? <p>This Unit’s Orchard roots grew.</p> : <button type="button" onClick={() => run()}>Sync Orchard growth</button>}
+      </div>}
+      {session?.waiting && <div className="eg-mastery-card" role="status">
+        <h5>Mixed challenge passed!</h5>
+        <p>Come back for a short review to earn Unit Mastered and Orchard credit.</p>
+        {session.reviewAt && <p>Unlocks {new Date(session.reviewAt).toLocaleString()}.</p>}
+        <button type="button" onClick={() => run()}>Check review availability</button>
       </div>}
       {earlier.length > 0 && <details className="eg-mastery-card">
         <summary>Earlier attempts</summary>
@@ -113,8 +148,8 @@ export default function UnitMasteryPath({ unit, preparePhoto, onAskSam, onOrchar
         <p>{result.feedback}</p>
         {result.outcome === 'redirect' && <button type="button" onClick={onAskSam}>Switch to Ask Sam</button>}
       </div>}
-      {step && !path.final && <section className="eg-mastery-card eg-mastery-learn">
-        <small className="eg-mastery-chip">LEARN · {path.completed + 1} OF {path.concepts.length}</small>
+      {step && (session ? session.teach : !path.final) && <section className="eg-mastery-card eg-mastery-learn">
+        <small className="eg-mastery-chip">LEARN · {session ? session.conceptIndex + 1 : path.completed + 1} OF {path.concepts.length}</small>
         <h5>{step.title}</h5>
         <p className={step.points ? 'eg-mastery-teach' : undefined}>{step.teach}</p>
         {step.points?.length > 0 && <ul className="eg-mastery-points">
@@ -126,7 +161,7 @@ export default function UnitMasteryPath({ unit, preparePhoto, onAskSam, onOrchar
         </div>}
         {step.visual && <MasteryVisual key={`${path.version}:${path.completed}`} visual={step.visual} />}
         {!showCheck && <button type="button" className="eg-mastery-primary"
-          onClick={() => setCheckPosition(path.completed)}>{step.points ? 'Quick check →' : 'Try the check'}</button>}
+          onClick={() => setCheckPosition(key)}>{step.points ? 'Quick check →' : 'Try the check'}</button>}
       </section>}
       {step && showCheck && <form className="eg-mastery-card eg-mastery-check" onSubmit={(event) => {
         event.preventDefault();
@@ -137,8 +172,9 @@ export default function UnitMasteryPath({ unit, preparePhoto, onAskSam, onOrchar
           submit({ answer, imageDataUrl: photo?.url });
         }
       }}>
-        <small className="eg-mastery-chip">{path.final ? `FINAL CHALLENGE · ${path.completed - path.concepts.length + 1} OF 2` : 'YOUR TURN'}</small>
-        {path.final && <h5>{step.title}</h5>}
+        <small className="eg-mastery-chip">{questionLabel}</small>
+        {(path.final || (session && !session.teach)) && <h5>{session?.phase === 'concept' ? path.concepts[session.conceptIndex] : step.title}</h5>}
+        {session?.recovery && <p>Try this simpler example, then return to the original check.</p>}
         {step.kind && <strong className="eg-mastery-kind">{step.kind === 'scenario' ? 'Scenario practice' : 'Textbook-based practice'}</strong>}
         <p className="eg-mastery-question">{step.question}</p>
         {step.source && <small>Unit reference: {step.source}</small>}

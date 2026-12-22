@@ -410,7 +410,7 @@ async function readChatStream(res, onDelta, signal, onReply, maxFrameSize = 64 *
 }
 
 export async function unitMasteryPath(lessonId, signal, action) {
-  const res = await fetch(`${API_BASE}/chat/mastery-path/${encodeURIComponent(lessonId)}`, {
+  const res = await fetch(`${API_BASE}/chat/mastery-path/${encodeURIComponent(lessonId)}?pathVersion=3`, {
     method: action ? 'POST' : 'GET', headers: await authHeaders(), signal,
     ...(action ? { body: JSON.stringify(action) } : {}),
   });

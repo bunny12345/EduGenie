@@ -20,11 +20,32 @@ revision. Lesson plans contain no student data. Each student's progress is
 private and stays on the version they started; written feedback is still
 generated per attempt.
 
+Web and updated mobile clients opt in with `pathVersion=3`. For a new path,
+the backend maps the indexed Unit in sections before preparing one short
+session per mapped concept. Each session requires passing independent
+retrieval, application and reasoning checks. A wrong answer can insert one
+guided practice item for that concept; passing it returns to the original
+check rather than replacing it. The two mixed checks unlock three new
+retention checks after 24 hours. The badge and Orchard credit are awarded only
+after the retention checks are passed. Legacy paths with progress keep their
+original completion rules.
+
+Adaptive templates use a new revision key and the existing JSON columns; no
+additional migration is required. First start of an uncached adaptive path
+can return `preparing: true` and a null `path`; clients repeat the start request
+while the shared template is prepared. Installed legacy clients can keep
+using legacy paths but need an update (or the website) for an adaptive path.
+
 Numeric checks, including final challenges, require a finite JSON-number
 answer plus a hint and explanation; written checks require a marking rubric.
 Incomplete generated plans are not saved. One corrective retry includes the
 specific validation error and the rejected plan, without regenerating valid
 cached templates or changing students' saved progress.
+Every adaptive generation stage explicitly requests a JSON object in its prompt,
+as required by OpenAI's JSON response mode. Each concept session is generated
+in its own request (up to three at a time); validation errors name the exact
+field so up to two corrective retries can fix it, and a session that repeats
+an earlier question is rebuilt with those questions to avoid.
 
 ## Owner curriculum library
 

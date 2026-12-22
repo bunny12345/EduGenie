@@ -83,10 +83,12 @@ concept check and the final challenge for the Unit Mastered badge. Only a
 completed path contributes to its Unit's Orchard roots. Raw photos are not
 stored in the Mastery Path transcript. Deploy the backend and apply its
 Mastery Path migration before distributing updated clients.
-New paths show a short lesson and worked example before each concept check.
-Students practise with both textbook-based and scenario questions. Once the
-Orchard credit is awarded, the matching Unit shows its Mastery Path badge in
-the Orchard tree detail.
+New adaptive paths show a short lesson per concept, with retrieval, application
+and reasoning checks and a guided practice question when needed. After the mixed
+challenge, three fresh review checks unlock 24 hours later. Only passing that
+review awards the badge and Orchard credit. The matching Unit shows its badge
+in the Orchard tree detail. In-progress legacy paths retain their original
+completion criteria; adaptive paths require an updated app or the website.
 
 Flutter browser builds use Fetch for `/chat/stream`, since Dio's default XHR
 adapter buffers the whole response. All other browser requests and the native

@@ -32,16 +32,34 @@ class ChatApiService {
     Map<String, dynamic>? action,
     CancelToken? cancelToken,
   }) async {
-    final url = '/chat/mastery-path/${Uri.encodeComponent(lessonId)}';
+    final url = '/chat/mastery-path/${Uri.encodeComponent(lessonId)}?pathVersion=3';
     try {
-      final response = action == null
-          ? await _client.dio.get<Map<String, dynamic>>(url, cancelToken: cancelToken)
-          : await _client.dio.post<Map<String, dynamic>>(url, data: action, cancelToken: cancelToken);
-      final data = response.data;
-      if (data == null || data['success'] != true || !data.containsKey('path')) {
-        throw StateError('Mastery Path returned an invalid response.');
+      final timer = Stopwatch()..start();
+      while (true) {
+        _checkCancelled(cancelToken);
+        final response = action == null
+            ? await _client.dio.get<Map<String, dynamic>>(url, cancelToken: cancelToken)
+            : await _client.dio.post<Map<String, dynamic>>(url, data: action, cancelToken: cancelToken);
+        final data = response.data;
+        if (data == null || data['success'] != true || !data.containsKey('path')) {
+          throw StateError('Mastery Path returned an invalid response.');
+        }
+        if (action?['action'] != 'start' || data['preparing'] != true) {
+          return data['path'] as Map<String, dynamic>?;
+        }
+        if (timer.elapsed >= const Duration(minutes: 3)) {
+          throw const MasteryPathRequestError(
+            'Your path is still being prepared. Try starting it again shortly.',
+            refresh: false,
+          );
+        }
+        final pause = Future<void>.delayed(const Duration(seconds: 3));
+        if (cancelToken == null) {
+          await pause;
+        } else {
+          await Future.any<void>([pause, cancelToken.whenCancel.then<void>((error) => throw error)]);
+        }
       }
-      return data['path'] as Map<String, dynamic>?;
     } on DioException catch (error) {
       if (CancelToken.isCancel(error)) rethrow;
       throw MasteryPathRequestError(_errorMessage(error), refresh: error.response?.statusCode == 409);

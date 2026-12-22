@@ -232,13 +232,13 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
     ], padding: const EdgeInsets.all(14), color: pass ? Color.alphaBlend(_success.withValues(alpha: .12), _cardColor) : _cardColor);
   }
 
-  Widget _learnCard(Map<String, dynamic> step, {required int completed, required int concepts, required int version, required bool showCheck}) {
+  Widget _learnCard(Map<String, dynamic> step, {required int completed, required int concepts, required int version, required bool showCheck, required int conceptIndex}) {
     final points = (step['points'] as List<dynamic>?)?.whereType<String>().toList() ?? const <String>[];
     final legacy = points.isEmpty;
     final teach = step['teach']?.toString() ?? '';
     final example = step['example'];
     return _card([
-      _chip('LEARN · ${completed + 1} OF $concepts'),
+      _chip('LEARN · ${conceptIndex + 1} OF $concepts'),
       const SizedBox(height: 8),
       Text(step['title'].toString(), style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
       if (teach.isNotEmpty) Padding(
@@ -289,14 +289,17 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
   Widget _checkCard(Map<String, dynamic> step, {
     required int completed, required int concepts, required int total,
     required bool finalChallenge, required List<dynamic> turns,
+    String? sessionLabel, String? sessionTitle, bool recovery = false,
   }) {
     final type = step['type']?.toString() ?? 'written';
-    final label = finalChallenge
+    final label = sessionLabel ?? (finalChallenge
         ? 'FINAL CHALLENGE · ${completed - concepts + 1} OF ${math.max(1, total - concepts)}'
-        : type == 'written' ? 'YOUR TURN' : 'QUICK CHECK';
+        : type == 'written' ? 'YOUR TURN' : 'QUICK CHECK');
     return _card([
       Text(label, style: const TextStyle(color: _accent, fontSize: 12, fontWeight: FontWeight.bold)),
-      if (finalChallenge) Text(step['title'].toString(), style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+      if (finalChallenge || sessionTitle != null)
+        Text(sessionTitle ?? step['title'].toString(), style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+      if (recovery) const Text('Try this simpler example, then return to the original check.'),
       if (step['kind'] != null) Padding(
         padding: const EdgeInsets.only(top: 2),
         child: Text(step['kind'] == 'scenario' ? 'Scenario practice' : 'Textbook-based practice', style: _subtle),
@@ -443,10 +446,26 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
     final turns = path?['turns'] as List<dynamic>? ?? const [];
     final completed = path?['completed'] as int? ?? 0;
     final total = path?['total'] as int? ?? 0;
-    final concepts = (path?['concepts'] as List<dynamic>?)?.length ?? 0;
+    final titles = path?['concepts'] as List<dynamic>? ?? const [];
+    final concepts = titles.length;
+    final session = path?['session'] as Map<String, dynamic>?;
+    final phase = session?['phase'];
+    final index = session?['conceptIndex'] as int? ?? 0;
+    final conceptsDone = session?['conceptsDone'] as int? ?? 0;
+    final recovery = session?['recovery'] == true;
+    final waiting = session?['waiting'] == true;
+    final reviewAt = DateTime.tryParse(session?['reviewAt']?.toString() ?? '')?.toLocal();
     final finalChallenge = path?['final'] == true;
+    final teaching = session == null ? !finalChallenge : session['teach'] == true;
+    final sessionPhase = switch (phase) {
+      'final' => 'MIXED CHALLENGE',
+      'review' => 'NEXT-DAY REVIEW',
+      _ => 'PRACTICE',
+    };
+    final sessionLabel = session == null ? null : recovery ? 'GUIDED PRACTICE'
+        : "$sessionPhase · ${session['check']} OF ${session['checks']}";
     final result = turns.lastOrNull as Map<String, dynamic>?;
-    final showCheck = finalChallenge || completed == _checkPosition ||
+    final showCheck = !teaching || completed == _checkPosition ||
         (result?['step'] == completed && result?['outcome'] != 'pass');
     final version = path?['version'] as int? ?? 0;
     return DefaultTextStyle(
@@ -461,7 +480,13 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
               style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 20)),
             if (path != null && total > 0) ...[
               const SizedBox(height: 10),
-              _progress(completed, total, path['mastered'] == true),
+              if (session == null) _progress(completed, total, path['mastered'] == true)
+              else if (concepts > 0) ...[
+                LinearProgressIndicator(value: conceptsDone / concepts, color: _success, backgroundColor: _track,
+                  semanticsLabel: 'Unit concepts practised'),
+                const SizedBox(height: 4),
+                Text('$conceptsDone of $concepts concepts practised', style: _subtle),
+              ],
             ],
           ], padding: const EdgeInsets.fromLTRB(16, 12, 16, 14)),
           if (_error case final message?) _card([
@@ -470,15 +495,24 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
           ]),
           if (_ready && path == null) _card([
             const Text('From first steps to a final challenge', style: TextStyle(fontWeight: FontWeight.bold)),
-            const Text('Learn a small idea, study a worked example, then try it yourself. Each passed check unlocks the next step.'),
+            const Text('Learn a short idea, practise it in a few ways, then take on a mixed challenge and a next-day review.'),
             FilledButton(onPressed: _busy ? null : () => _run({'action': 'start'}),
               child: Text(_busy ? 'Preparing your path…' : 'Start Mastery Path')),
           ]),
           if (path?['mastered'] == true) _card([
             const Text('🏅 Unit Mastered', style: TextStyle(color: Color(0xff83e5ba), fontWeight: FontWeight.w800, fontSize: 22)),
-            Text('You passed all concept checks and the final challenge for ${widget.unit.title}.'),
+            Text(session == null ? 'You passed all concept checks and the final challenge for ${widget.unit.title}.'
+                : 'You passed the concept practice, mixed challenge and next-day review for ${widget.unit.title}.'),
             if (path?['orchardCredited'] == true) const Text('This Unit’s Orchard roots grew.')
             else OutlinedButton(onPressed: () => _run(), child: const Text('Sync Orchard growth')),
+          ]),
+          if (waiting) _card([
+            const Text('Mixed challenge passed!', style: TextStyle(fontWeight: FontWeight.bold)),
+            const Text('Come back for a short review to earn Unit Mastered and Orchard credit.'),
+            if (reviewAt != null)
+              Text('Unlocks ${MaterialLocalizations.of(context).formatShortDate(reviewAt)} at '
+                  '${MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(reviewAt))}.'),
+            OutlinedButton(onPressed: _busy ? null : () => _run(), child: const Text('Check review availability')),
           ]),
           if (turns.length > 1) _card([
             ExpansionTile(
@@ -496,10 +530,13 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
             ),
           ]),
           if (result != null) _resultCard(result),
-          if (_ready && step != null && !finalChallenge)
-            _learnCard(step, completed: completed, concepts: concepts, version: version, showCheck: showCheck),
+          if (_ready && step != null && teaching)
+            _learnCard(step, completed: completed, concepts: concepts, version: version, showCheck: showCheck,
+              conceptIndex: session == null ? completed : index),
           if (_ready && step != null && showCheck)
-            _checkCard(step, completed: completed, concepts: concepts, total: total, finalChallenge: finalChallenge, turns: turns),
+            _checkCard(step, completed: completed, concepts: concepts, total: total, finalChallenge: finalChallenge,
+              turns: session == null ? turns : const [], sessionLabel: sessionLabel, recovery: recovery,
+              sessionTitle: session != null && phase == 'concept' && !teaching && index < titles.length ? titles[index].toString() : null),
           if (_busy) OutlinedButton(onPressed: () {
             _request?.cancel();
             _request = null;
