@@ -64,6 +64,10 @@ test('Luna uses compatible chat parameters for text, streaming, JSON and image r
     assert.equal(requests[4].max_tokens, 512);
     assert.equal(requests[4].reasoning_effort, undefined);
     assert.equal(requests[4].max_completion_tokens, undefined);
+
+    const jsonSchema = { name: 'example', schema: { type: 'object', properties: {}, required: [], additionalProperties: false } };
+    await llm.query('Return JSON.', { responseFormat: 'json', jsonSchema });
+    assert.deepEqual(requests[5].response_format, { type: 'json_schema', json_schema: { ...jsonSchema, strict: true } });
   } finally {
     for (const [name, value] of Object.entries({
       OPENAI_API_KEY: oldKey,

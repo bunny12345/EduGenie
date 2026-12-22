@@ -69,10 +69,14 @@ export function writtenTutorHistory(history: Array<{ role: string; content: stri
     : turn);
 }
 
+export function subjectLanguageName(subject = '') {
+  const name = subject.trim().replace(/\s+(?:language|literature)$/i, '').toLowerCase();
+  return SAM_LANGUAGES.find(([, , names]) => names.split('|').includes(name))?.[1]
+    ?? ['French', 'Spanish', 'German', 'Arabic', 'Chinese', 'Japanese'].find((language) => language.toLowerCase() === name);
+}
+
 export function isLanguageSubject(subject = '') {
-  return SAM_LANGUAGES.some(([, , names]) =>
-    new RegExp(`^(?:${names})(?:\\s+(?:language|literature))?$`, 'i').test(subject.trim())
-  ) || /^(?:french|spanish|german|arabic|chinese|japanese)(?:\s+(?:language|literature))?$/i.test(subject.trim());
+  return !!subjectLanguageName(subject);
 }
 
 export function spokenLanguage(message: string, history: Array<{ role: string; content: string }> = [], subject = '') {

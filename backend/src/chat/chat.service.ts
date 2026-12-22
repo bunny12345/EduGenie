@@ -18,7 +18,8 @@ import { normalizeSubjectKey } from '../orchard/orchard.constants';
 import { SAM_WRITING_POLICY, isLanguageOnlyRequest, isLanguageSubject, speechLanguageName, spokenLanguage, teachingRequest, writtenTutorHistory, writtenTutorRequest } from './sam-languages';
 import { describeSpeechMismatch, encodeRealtimeMp3, generateRealtimePcm, pcmToWav, speechMatchesScript, spokenWords } from './realtime-sam-voice';
 import { ElevenLabsVoiceConfig, elevenLabsLanguage, elevenLabsSpeechText, elevenLabsSpeed, elevenLabsVoiceConfig, requestElevenLabsSpeech } from './elevenlabs-sam-voice';
-import { ADAPTIVE_MASTERY_SCHEMA, allMasteryContent, cachedMasteryTemplate, gradeQuickCheck, isQuickCheck, masteryAdvance, masteryPosition, masteryRedirect, masterySafety, masteryStyle, masteryText, masteryUntouchedLegacy, masteryView, MasteryRow, prepareMasteryTemplate, readMasteryVerdict } from './mastery-path';
+import { ADAPTIVE_MASTERY_SCHEMA, allMasteryContent, cachedMasteryTemplate, gradeQuickCheck, isQuickCheck, masteryAdvance, masteryNeedsLanguageRepair, masteryPosition, masteryRedirect, masterySafety, masteryStyle, masteryText, masteryUntouchedLegacy, masteryView, MasteryRow, prepareMasteryTemplate, readMasteryVerdict } from './mastery-path';
+import { masteryLanguage } from './mastery-language';
 
 type QuickClassContext = {
   expiresAt: number;
@@ -425,13 +426,18 @@ export class ChatService {
     return row;
   }
 
-  // An untouched older path moves to the bite-size plan once its shared template exists. The model is
-  // never called here for the upgrade itself; a missing template is prepared in the background for next time.
+  // Never replace a plan once a student has answered. Unlike a valid legacy plan, an
+  // untouched wrong-language copy must not be shown while its replacement is prepared.
   private async upgradeUntouchedMastery(row: MasteryRow, unit: { id: string; title: string; subject: string; class_name: string },
-    signal?: AbortSignal, adaptive = false): Promise<MasteryRow> {
+    signal?: AbortSignal, adaptive = false): Promise<MasteryRow | null> {
+    const repair = masteryNeedsLanguageRepair(row, unit.subject);
+    if (!repair && !masteryUntouchedLegacy(row, adaptive, unit.subject)) return row;
     try {
-      const plan = await cachedMasteryTemplate(this.db, unit, adaptive);
+      const plan = repair && signal
+        ? adaptive ? await this.prepareAdaptiveStart(unit) : await prepareMasteryTemplate(this.db, this.llm, unit)
+        : await cachedMasteryTemplate(this.db, unit, adaptive);
       if (!plan) {
+        if (repair) return null;
         void prepareMasteryTemplate(this.db, this.llm, unit, adaptive).catch(() => console.warn('Unit Mastery Path preparation failed', { lessonId: unit.id }));
         return row;
       }
@@ -439,14 +445,24 @@ export class ChatService {
       if (homework.length) {
         const material = allMasteryContent(plan).map(masteryText).join('\n\n');
         const review = await this.reviewHomeworkReply(material, `Prepare fresh practice in ${unit.title}`, homework, [], [], null, signal);
-        if (!review.safe || review.match) return row;
+        if (!review.safe || review.match) {
+          if (repair) throw new ServiceUnavailableException('Sam could not prepare checks separate from locked homework. Try again.');
+          return row;
+        }
       }
+      signal?.throwIfAborted();
       const next: MasteryRow = { ...row, plan, version: row.version + 1 };
       const saved = await this.db.client.from('unit_mastery_paths').update({ plan, version: next.version })
         .eq('student_id', row.student_id).eq('lesson_id', row.lesson_id).eq('version', row.version).select();
-      if (saved.error) return row;
-      return saved.data?.length ? next : (await this.readMasteryRow(row.student_id, row.lesson_id)) ?? row;
-    } catch {
+      if (saved.error) throw new ServiceUnavailableException('Mastery Path could not be saved. Try again.');
+      if (saved.data?.length) return next;
+      const latest = await this.readMasteryRow(row.student_id, row.lesson_id);
+      if (repair && (!latest || masteryNeedsLanguageRepair(latest, unit.subject))) {
+        throw new ConflictException('Your path changed on another device. Refresh your progress.');
+      }
+      return latest ?? row;
+    } catch (error) {
+      if (repair || signal?.aborted) throw error;
       console.warn('Untouched Mastery Path could not be upgraded', { lessonId: unit.id });
       return row;
     }
@@ -486,7 +502,7 @@ export class ChatService {
     const { unit, className } = await this.masteryUnit(studentId, lessonId);
     let row = await this.readMasteryRow(studentId, lessonId);
     this.assertMasteryClient(row, adaptive);
-    if (row && masteryUntouchedLegacy(row, adaptive)) row = await this.upgradeUntouchedMastery(row, { ...unit, class_name: unit.class_name || className }, undefined, adaptive);
+    if (row) row = await this.upgradeUntouchedMastery(row, { ...unit, class_name: unit.class_name || className }, undefined, adaptive);
     return { success: true, path: masteryView(await this.settleMastery(row, unit.subject)) };
   }
 
@@ -498,11 +514,11 @@ export class ChatService {
     const row = await this.readMasteryRow(studentId, lessonId);
     this.assertMasteryClient(row, adaptive);
     if (row?.completed_at || (row && body.action === 'start')) {
-      const current = row && masteryUntouchedLegacy(row, adaptive)
-        ? await this.upgradeUntouchedMastery(row, { ...unit, class_name: unit.class_name || className }, signal, adaptive) : row;
+      const current = await this.upgradeUntouchedMastery(row, { ...unit, class_name: unit.class_name || className }, signal, adaptive);
+      if (!current) return { success: true, path: null, preparing: true };
       return { success: true, path: masteryView(await this.settleMastery(current, unit.subject)) };
     }
-    if (body.action === 'answer' && (!row || body.version !== row.version)) {
+    if (body.action === 'answer' && (!row || body.version !== row.version || masteryNeedsLanguageRepair(row, unit.subject))) {
       throw new ConflictException('Your path changed on another device. Refresh your progress before answering.');
     }
     const now = Date.now();
@@ -559,6 +575,10 @@ Pass only when the student's own submission clearly satisfies the check and rubr
     ], { imageBase64List: images, requireModelResponse: true, responseFormat: 'json', maxOutputTokens: 500, signal });
     let verdict: ReturnType<typeof readMasteryVerdict> = knownMatch ? { outcome: 'redirect' as const, feedback: masteryRedirect }
       : graded ? { outcome: graded.outcome, feedback: graded.feedback } : readMasteryVerdict(raw);
+    if (!graded && verdict.outcome !== 'redirect' && verdict.outcome !== 'unreadable' &&
+        masteryLanguage(unit.subject)?.matches(verdict.feedback) === false) {
+      throw new ServiceUnavailableException('Sam could not verify the feedback language. Please try again.');
+    }
     if (!knownMatch && homework.length && verdict.outcome !== 'redirect' && verdict.outcome !== 'unreadable') {
       const transition = masteryAdvance(row, verdict.outcome, now);
       const next = masteryPosition({ ...row, ...transition }, now);

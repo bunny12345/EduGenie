@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { evaluateFormula, parseFormula, readMasteryVisual } from './mastery-formula';
-import { gradeQuickCheck, masteryView, MasteryRow, MasteryStep, parseStudentNumber, readMasteryPlan } from './mastery-path';
+import { gradeQuickCheck, masteryView, MasteryRow, MasteryStep, parseStudentNumber, readMasteryPlan, textbookOnlyMastery } from './mastery-path';
 
 const run = (expression: string, values: Record<string, number> = {}) =>
   evaluateFormula(parseFormula(expression, Object.keys(values)), values);
@@ -140,6 +140,15 @@ test('generation corrections distinguish concept balance from final challenge or
   concepts[1] = lesson({ question: 'Two?', kind: 'scenario' });
   assert.throws(() => readMasteryPlan(planJson(concepts, [{ ...finals[0], kind: 'scenario' }, finals[1]]), ['Book']),
     /final\[0\]\.kind must be "textbook" and final\[1\]\.kind must be "scenario"/);
+});
+
+test('theory subjects accept textbook-only plans and reject scenario checks', () => {
+  const concepts = [lesson(), lesson({ question: 'Two?' }), lesson({ question: 'Three?' })];
+  const textbookFinals = [finals[0], { ...finals[1], kind: 'textbook' }];
+  assert.doesNotThrow(() => readMasteryPlan(planJson(concepts, textbookFinals), ['Book'], true));
+  assert.throws(() => readMasteryPlan(planJson(concepts, finals), ['Book'], true), /final\[1\]\.kind must be "textbook"/);
+  assert.deepEqual(['English', 'हिन्दी', 'Social Science', 'History', 'Geography', 'Civics', 'Economics', 'Mathematics', 'Physics', 'Biology']
+    .map(textbookOnlyMastery), [true, true, true, true, true, true, true, false, false, false]);
 });
 
 test('the student view never exposes answers, hints or marking guidance', () => {

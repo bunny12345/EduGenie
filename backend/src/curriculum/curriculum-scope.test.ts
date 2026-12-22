@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { SupabaseService } from '../supabase.service';
+import { LlmService } from '../llm/llm.service';
+import { prepareMasteryTemplate } from '../chat/mastery-path';
+import { SAM_LANGUAGES } from '../chat/sam-languages';
+import { languageAssessment, languageSession } from '../chat/mastery-language';
 import { assertManagedUnitAccess, managedSchoolUnits, visibleManagedDecks } from './curriculum-scope';
 
 function fixture() {
@@ -155,4 +159,58 @@ test('school provisioning prepares games and reuses shared Mastery Path material
   const requests = generated;
   await service.provisionSchoolCurriculum('b');
   assert.equal(generated, requests, 'provisioning reuses the saved Unit revision');
+});
+
+test('language Units constrain choice and written checks, validate retries, and cache only complete paths', async () => {
+  const samples = {
+    English: 'Word meaning', Hindi: 'शब्द का अर्थ', Telugu: 'పదం', Tamil: 'சொல்', Kannada: 'ಪದ', Malayalam: 'വാക്ക്',
+    Marathi: 'शब्द', Bengali: 'শব্দ', Gujarati: 'શબ્દ', Punjabi: 'ਸ਼ਬਦ', Urdu: 'لفظ', Odia: 'ଶବ୍ଦ', Assamese: 'শব্দ',
+    Sanskrit: 'शब्दः', Nepali: 'शब्द', Konkani: 'उतर', Maithili: 'शब्द', Sindhi: 'لفظ', Kashmiri: 'لفظ',
+    Dogri: 'शब्द', Manipuri: 'ꯋꯥꯍꯩ', Santali: 'ᱟᱹᱲᱟᱹ', हिन्दी: 'शब्द', 'Malayalam Literature': 'വാക്ക്', French: 'Le mot',
+  };
+  for (const subject of [...SAM_LANGUAGES.map(([, name]) => name), 'हिन्दी', 'Malayalam Literature', 'French'] as const) {
+    const { db, extra, templates } = fixture();
+    const unit = { ...extra, subject };
+    const llm = new LlmService();
+    const title = samples[subject];
+    const choice = (task: number, kind = 'textbook') => ({
+      title, question: `${title}: ${task}?`, kind, sourceIndex: 1, type: 'choice',
+      options: [1, 2, 3].map((i) => `${title} ${i}`), correct: 1, hint: title, explain: title,
+    });
+    const written = (task: number, kind = 'textbook') => ({
+      title, question: `${title}: ${task}?`, kind, sourceIndex: 1, type: 'written', written: true, rubric: title,
+    });
+    let sessions = 0;
+    let assessments = 0;
+    llm.query = async (messages, opts) => {
+      assert.equal(templates.length, 0, 'invalid drafts must never be cached');
+      assert.ok(Array.isArray(messages));
+      if (messages[0].content.includes('MAP UNIT CONCEPTS')) {
+        return JSON.stringify({ topics: [{ title, objective: title, sources: [1] }] });
+      }
+      if (messages[0].content.includes('BUILD MASTERY SESSIONS')) {
+        assert.deepEqual(opts?.jsonSchema, languageSession, `structured session required for ${subject}`);
+        const bad = sessions++ === 0 && (subject === 'English' || subject === 'Hindi');
+        return JSON.stringify({ sessions: [{ id: 1,
+          basic: { ...choice(1), type: bad && subject === 'English' ? 'matching' : 'choice',
+            teach: title, points: [title, title], example: title, visual: null },
+          application: choice(2), reasoning: written(3),
+          recovery: bad && subject === 'Hindi' ? { ...choice(4), options: ['हाँ', 'नहीं'] } : choice(4),
+        }] });
+      }
+      assert.deepEqual(opts?.jsonSchema, languageAssessment, `structured assessment required for ${subject}`);
+      return JSON.stringify({
+        final: [written(5), written(6)],
+        review: assessments++ ? [choice(7), choice(8), written(9)] : [],
+      });
+    };
+    const plan = await prepareMasteryTemplate(db, llm, unit, true);
+    assert.equal(plan.concepts[0].title, title);
+    assert.equal(plan.practice?.[0].recovery.options?.[plan.practice[0].recovery.correct!], `${title} 2`);
+    assert.equal(plan.review?.length, 3);
+    assert.equal(sessions, subject === 'English' || subject === 'Hindi' ? 2 : 1);
+    assert.equal(assessments, 2);
+    assert.deepEqual(await prepareMasteryTemplate(db, llm, unit, true), plan);
+    assert.equal(templates.length, 1);
+  }
 });

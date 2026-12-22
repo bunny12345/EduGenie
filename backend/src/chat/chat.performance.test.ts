@@ -20,6 +20,7 @@ import { LocalFeedService } from '../shared/local-feed.service';
 import { SchoolworkStatusService } from './schoolwork-status.service';
 import { LearningScoreService } from '../progress/learning-score.service';
 import { SAM_LANGUAGES } from './sam-languages';
+import { allMasteryContent, cachedMasteryTemplate, prepareMasteryTemplate, type MasteryPlan } from './mastery-path';
 import { RequestPerformance, RequestPerformanceInterceptor } from '../shared/request-performance';
 import { CurriculumMaterialCache } from '../shared/curriculum-material-cache';
 import { CurriculumService } from '../curriculum/curriculum.service';
@@ -379,6 +380,126 @@ test('older Mastery Paths adopt the bite-size plan only when untouched and only 
   const started = (await f.chat.getMasteryPath('started-student', 'lesson')).path!;
   assert.equal(started.step?.title, 'Old 2', 'a path with progress keeps its original plan');
   assert.equal(generated, 1, 'later visits and other students reuse the same template');
+});
+
+test('English Mastery repairs mixed script drafts and untouched snapshots without losing answered paths', async () => {
+  const f = fixture();
+  f.tables.teachers = [{ id: f.studentId, school_id: f.studentId }];
+  f.tables.lessons[0].subject = 'English';
+  f.tables.homework = [];
+  const unit = { id: 'lesson', title: 'Plants', subject: 'English', class_name: 'Class 8' };
+  const check = (question: string, kind = 'textbook') => ({
+    title: 'Word choice', question, kind, sourceIndex: 1, type: 'written', written: true, rubric: 'Explain using the text.',
+  });
+  let maps = 0;
+  let sessions = 0;
+  let assessments = 0;
+  f.llm.query = async (messages) => {
+    assert(Array.isArray(messages));
+    const prompt = messages[0].content;
+    assert.match(prompt, /OUTPUT LANGUAGE: English only/);
+    if (prompt.includes('MAP UNIT CONCEPTS')) {
+      return JSON.stringify({ topics: [{ title: maps++ ? 'Vocabulary' : 'പദാവലി', objective: 'Identify a word.', sources: [1] }] });
+    }
+    if (prompt.includes('BUILD MASTERY SESSIONS')) {
+      const attempt = sessions++;
+      if (attempt) assert.match(prompt, /FORMAT CORRECTION: Wrong language/);
+      return JSON.stringify({ sessions: [{ id: 1,
+        basic: { ...check('Which word describes the leaf?'), teach: 'Look for describing words.', points: ['Find a noun.', 'Look nearby.'],
+          example: 'A bright leaf.', visual: { type: 'explore', layout: 'grid', title: 'Words',
+            items: [{ label: 'Leaf', detail: attempt === 0 ? 'இலை' : 'A noun' }, { label: 'Bright', detail: 'An adjective' }] } },
+        application: { ...check('How might you describe a tree?'), type: 'choice', hint: 'Think about colour.',
+          explain: 'Green describes the tree.', options: ['Green', 'Tree', attempt === 1 ? 'மரம்' : 'Forest'], correct: 0 },
+        reasoning: check('Why choose that word?'), recovery: check('Which word is a noun?'),
+      }] });
+    }
+    assert.match(prompt, /BUILD MASTERY ASSESSMENTS/);
+    return JSON.stringify({ final: [check('Describe a plant.'), check('Describe your garden.')],
+      review: [check('Find a noun.'), check('Write a phrase.'), check(assessments++ ? 'Explain the phrase.' : 'പദം ഏത്?')] });
+  };
+  const plan = await prepareMasteryTemplate(f.db, f.llm, unit, true);
+  assert.deepEqual([maps, sessions, assessments], [2, 3, 2]);
+  assert.doesNotMatch(JSON.stringify(plan), /[\p{Script=Malayalam}\p{Script=Tamil}]/u);
+  const mixed: MasteryPlan = { ...plan, concepts: [{ ...plan.concepts[0], teach: 'சொற்கள்' }] };
+  const old = { lesson_id: unit.id, version: 0, position: 0, plan: mixed, turns: [], completed_at: null, orchard_at: null };
+  f.tables.unit_mastery_paths = [
+    { ...old, student_id: f.studentId },
+    { ...old, student_id: 'started', version: 1, turns: [{ outcome: 'retry', step: 0 }] },
+  ];
+  const signal = new AbortController().signal;
+  await assert.rejects(f.chat.advanceMasteryPath(f.studentId, unit.id, { action: 'answer', version: 0, answer: 'Old answer' }, signal, true), /path changed/);
+  const fresh = await f.chat.getMasteryPath(f.studentId, unit.id, true);
+  assert.equal(fresh.path?.step?.teach, 'Look for describing words.');
+  assert.equal(fresh.path?.version, 1);
+  assert.equal((await f.chat.getMasteryPath('started', unit.id, true)).path?.turns.length, 1);
+  assert.equal(f.tables.unit_mastery_paths[1].plan, mixed);
+  assert.deepEqual([maps, sessions, assessments], [2, 3, 2], 'reopening the corrected copy needs no model calls');
+});
+
+test('theory subjects use textbook-only checks and refresh only untouched scenario copies', async () => {
+  const f = fixture();
+  f.tables.teachers = [{ id: f.studentId, school_id: f.studentId }];
+  f.tables.lessons[0].subject = 'Geography';
+  f.tables.homework = [];
+  const unit = { id: 'lesson', title: 'Plants', subject: 'Geography', class_name: 'Class 8' };
+  const check = (title: string, kind = 'textbook') => ({
+    title, question: `${title}?`, sourceIndex: 1, kind, type: 'choice', options: ['Delta', 'Source', 'Basin'], correct: 0,
+    hint: 'Think of the river mouth.', explain: 'The river deposits silt there.',
+  });
+  let sessions = 0;
+  f.llm.query = async (messages) => {
+    assert(Array.isArray(messages));
+    const prompt = messages[0].content;
+    if (prompt.includes('MAP UNIT CONCEPTS')) return JSON.stringify({ topics: [{ title: 'River landforms', objective: 'Name river landforms.', sources: [1] }] });
+    if (prompt.includes('BUILD MASTERY SESSIONS')) {
+      assert.match(prompt, /understanding the textbook content.*not an invented scenario/);
+      if (sessions++) assert.match(prompt, /FORMAT CORRECTION: application\.kind must be "textbook"/);
+      return JSON.stringify({ sessions: [{ id: 1, basic: { ...check('Basic'), teach: 'Rivers shape land.', points: ['Rivers erode.', 'Rivers deposit.'],
+        example: 'A delta forms at the mouth.' }, application: check('Why deltas form', sessions === 1 ? 'scenario' : 'textbook'),
+        reasoning: { ...check('Reason'), type: 'written', written: true, rubric: 'Deposition at the mouth.' }, recovery: check('Easier') }] });
+    }
+    assert.match(prompt, /both textbook-based/);
+    return JSON.stringify({ final: [check('Final one'), check('Final two')].map((step) => ({ ...step, type: 'written', written: true, rubric: 'r' })),
+      review: [check('Later one'), check('Later two'), { ...check('Later three'), type: 'written', written: true, rubric: 'r' }] });
+  };
+  const plan = await prepareMasteryTemplate(f.db, f.llm, unit, true);
+  assert.equal(sessions, 2);
+  assert(allMasteryContent(plan).every((step) => step.kind === 'textbook'));
+  const old: MasteryPlan = { ...plan, practice: [{ ...plan.practice![0], application: { ...plan.practice![0].application, kind: 'scenario', question: 'Old scenario?' } }] };
+  const row = { lesson_id: unit.id, version: 0, position: 0, plan: old, turns: [], completed_at: null, orchard_at: null };
+  f.tables.unit_mastery_paths = [{ ...row, student_id: f.studentId }, { ...row, student_id: 'started', position: 1, turns: [{ outcome: 'pass', step: 0 }] }];
+  assert.equal((await f.chat.getMasteryPath(f.studentId, unit.id, true)).path?.version, 1);
+  assert(allMasteryContent(f.tables.unit_mastery_paths[0].plan as MasteryPlan).every((step) => step.kind === 'textbook'));
+  assert.equal(f.tables.unit_mastery_paths[1].plan, old, 'a path with answers keeps its plan');
+  assert.equal(sessions, 2, 'refreshing the untouched copy reuses the template');
+});
+
+test('language templates reuse clean original revisions and isolate corrections from bad insert-only entries', async () => {
+  const f = fixture();
+  const unit = { id: 'lesson', title: 'Plants', subject: 'English', class_name: 'Class 8' };
+  const check = (i: number) => ({
+    title: 'Word choice', teach: 'Pick an adjective.', example: 'A green leaf.', points: ['Look.', 'Compare.'],
+    question: `What describes plant ${i}?`, type: 'written', written: true, rubric: 'Use the text.', sourceIndex: 1, kind: 'textbook',
+  });
+  const clean = { concepts: [check(1), check(2), check(3)], final: [check(5), check(6)] };
+  const mixed = { ...clean, final: [check(5), { ...check(6), question: 'விளக்கம் என்ன?' }] };
+  await cachedMasteryTemplate(f.db, unit);
+  const keys = f.filters.filter(({ table, key }) => table === 'unit_mastery_templates' && key === 'revision');
+  assert.equal(keys.length, 3);
+  const entry = { lesson_id: unit.id, revision: keys[2].value, plan: clean };
+  f.tables.unit_mastery_templates = [entry];
+  assert.equal(await cachedMasteryTemplate(f.db, unit), clean);
+  entry.plan = { ...clean, concepts: [clean.concepts[0], { ...clean.concepts[1], kind: 'scenario' }, clean.concepts[2]] };
+  assert.equal(await cachedMasteryTemplate(f.db, unit), undefined, 'older scenario templates are not reused for language subjects');
+  entry.plan = mixed;
+  assert.equal(await cachedMasteryTemplate(f.db, unit), undefined);
+  let calls = 0;
+  f.llm.query = async () => JSON.stringify(calls++ ? clean : mixed);
+  const corrected = await prepareMasteryTemplate(f.db, f.llm, unit);
+  assert.equal(calls, 2);
+  assert.equal(entry.plan, mixed);
+  assert.equal(f.tables.unit_mastery_templates.length, 2);
+  assert.equal(await cachedMasteryTemplate(f.db, unit), corrected);
 });
 
 test('Mastery Path repairs missing final answers once and caches only a fully markable plan', async () => {

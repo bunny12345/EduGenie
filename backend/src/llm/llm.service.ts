@@ -139,7 +139,9 @@ export class LlmService {
    */
   async query(
     promptOrMessages: string | Array<{ role: string; content: string }>,
-    opts?: { imageBase64?: string; imageBase64List?: string[]; requireModelResponse?: boolean; responseFormat?: 'json'; reasoningEffort?: 'medium'; maxOutputTokens?: number; signal?: AbortSignal; onDelta?: (text: string) => Promise<void>; onDraft?: (text: string) => Promise<void> }
+    opts?: { imageBase64?: string; imageBase64List?: string[]; requireModelResponse?: boolean; responseFormat?: 'json';
+      jsonSchema?: { name: string; schema: Record<string, unknown> };
+      reasoningEffort?: 'medium'; maxOutputTokens?: number; signal?: AbortSignal; onDelta?: (text: string) => Promise<void>; onDraft?: (text: string) => Promise<void> }
   ): Promise<string> {
     opts?.signal?.throwIfAborted();
     // Normalize to messages array for all providers
@@ -219,7 +221,9 @@ export class LlmService {
             ? { reasoning_effort: opts?.reasoningEffort || 'none', max_completion_tokens: opts?.maxOutputTokens || 512 }
             : { max_tokens: opts?.maxOutputTokens || 512 }),
           ...((opts?.onDelta || opts?.onDraft) && !opts.responseFormat ? { stream: true, stream_options: { include_usage: true } } : {}),
-          ...(opts?.responseFormat ? { response_format: { type: 'json_object' } } : {})
+          ...(opts?.responseFormat ? { response_format: opts.jsonSchema
+            ? { type: 'json_schema', json_schema: { ...opts.jsonSchema, strict: true } }
+            : { type: 'json_object' } } : {})
         }, opts?.signal);
         if (res.ok) {
           if ((opts?.onDelta || opts?.onDraft) && !opts.responseFormat) {

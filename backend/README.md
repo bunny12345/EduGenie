@@ -47,6 +47,32 @@ in its own request (up to three at a time); validation errors name the exact
 field so up to two corrective retries can fix it, and a session that repeats
 an earlier question is rebuilt with those questions to avoid.
 
+Language Units use strict OpenAI response schemas for concept practice,
+mixed checks, next-day review and legacy bite-size plans. Teaching and
+questions stay in the subject language; field names and grading types stay
+in English. Quick checks have three options, while written interpretation
+uses a rubric. The backend still validates sources, answer keys and question
+counts before saving a shared template.
+
+Mastery Path names the Unit's language explicitly at each generation stage.
+It checks generated prose against the expected writing system, including
+topic titles, visual labels, options and review checks. A mismatch triggers
+the same bounded corrective retry as a malformed check. Script validation
+does not distinguish languages sharing a script. Source filenames are metadata,
+not lesson prose. Valid older templates are reused; a mixed-script template
+is replaced under a separate revision. Only untouched student paths adopt
+that correction, with the usual homework review and version checks.
+
+Language and theory subjects (social science, history, geography, civics,
+political science, economics, sociology, psychology, philosophy and business
+studies) use textbook-based checks only. Their "application" step asks
+students to understand the Unit content (meaning in context, cause and effect,
+comparison or significance) rather than an invented real-life scenario; finals
+and next-day review follow the same rule. Mathematics and the sciences keep
+the textbook-plus-scenario balance. Older scenario templates for these
+subjects are not reused: they are prepared once under a separate revision,
+and only untouched student paths adopt them. Paths with answers keep their plan.
+
 ## Owner curriculum library
 
 In `/owner` → **Curriculum Upload**, publish a single PDF, plain text, or a

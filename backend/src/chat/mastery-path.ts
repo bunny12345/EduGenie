@@ -4,6 +4,7 @@ import { SupabaseService } from '../supabase.service';
 import { LlmService } from '../llm/llm.service';
 import { isLanguageSubject } from './sam-languages';
 import { MasteryVisual, readMasteryVisual } from './mastery-formula';
+import { checkMasteryLanguage, languageAssessment, languageBiteSize, languageInstructions, languageSession, masteryLanguage, stepLanguageFields } from './mastery-language';
 
 export type MasteryCheckType = 'choice' | 'number' | 'written';
 export type MasteryStep = {
@@ -52,8 +53,14 @@ export type MasteryRow = {
   orchard_at: string | null;
 };
 
+// Language and theory subjects are practised on the textbook itself; invented real-life scenarios add little there.
+export function textbookOnlyMastery(subject: string): boolean {
+  return isLanguageSubject(subject) || /social|histor|civic|geograph|politic|econom|sociolog|psycholog|philosoph|business stud/i.test(subject);
+}
+
 export function masteryStyle(subject: string): string {
-  if (isLanguageSubject(subject)) return 'Progress from meaning and vocabulary to comprehension, textual evidence, and writing or interpretation. Preserve the subject language and official quotations; use it for the exercises.';
+  const language = masteryLanguage(subject);
+  if (language) return `${language.instruction} Progress from meaning and vocabulary to comprehension, textual evidence, and writing or interpretation. Preserve official quotations.`;
   if (/math/i.test(subject)) return 'Progress from concrete meaning and notation to worked examples, independent calculations, reasoning and application. Check the method, not just the result.';
   if (/physics/i.test(subject)) return 'Progress from observation and prediction to diagrams, quantities and units, then calculation or application. Check reasoning and units.';
   if (/chem/i.test(subject)) return 'Progress from observable properties to particle models and symbols, then interpreting equations or safe applications. Never suggest hazardous experiments.';
@@ -178,7 +185,7 @@ function readMasteryStep(value: unknown, location: string, references?: string[]
   };
 }
 
-export function readMasteryPlan(raw: string, references?: string[]): MasteryPlan {
+export function readMasteryPlan(raw: string, references?: string[], textbookOnly = false): MasteryPlan {
   const data = readMasteryJson(raw);
   const steps = (value: unknown, min: number, max: number, final = false): MasteryStep[] => {
     if (!Array.isArray(value) || value.length < min || value.length > max) {
@@ -188,10 +195,16 @@ export function readMasteryPlan(raw: string, references?: string[]): MasteryPlan
   };
   const concepts = steps(data.concepts, 3, 6);
   const final = steps(data.final, 2, 2, true);
-  if (references && (!concepts.some((step) => step.kind === 'textbook') || !concepts.some((step) => step.kind === 'scenario'))) {
+  if (references && textbookOnly) {
+    const index = [...concepts, ...final].findIndex((step) => step.kind !== 'textbook');
+    if (index >= 0) {
+      const location = index < concepts.length ? `concepts[${index}]` : `final[${index - concepts.length}]`;
+      throw new ServiceUnavailableException(`Sam must use textbook-based checks for this subject: ${location}.kind must be "textbook", not an invented scenario. Try again.`);
+    }
+  } else if (references && (!concepts.some((step) => step.kind === 'textbook') || !concepts.some((step) => step.kind === 'scenario'))) {
     throw new ServiceUnavailableException('Sam could not prepare both textbook and scenario checks: concepts must include at least one of each kind, independently of final challenges. Try again.');
   }
-  if (references && (final[0].kind !== 'textbook' || final[1].kind !== 'scenario')) {
+  if (references && !textbookOnly && (final[0].kind !== 'textbook' || final[1].kind !== 'scenario')) {
     throw new ServiceUnavailableException('Sam could not prepare both textbook and scenario checks: final[0].kind must be "textbook" and final[1].kind must be "scenario". Try again.');
   }
   if (new Set([...concepts, ...final].map(({ question }) => question.toLowerCase().replace(/\s+/g, ' '))).size !== concepts.length + final.length) {
@@ -240,27 +253,48 @@ async function loadUnitMaterial(db: SupabaseService, unit: MasteryUnit, adaptive
     .sort((a, b) => String(a.document_id).localeCompare(String(b.document_id)) ||
       (a.page_number || 0) - (b.page_number || 0) || (a.chunk_index || 0) - (b.chunk_index || 0) || a.id.localeCompare(b.id));
   if (!usable.length) throw new ServiceUnavailableException('Mastery Path needs readable material uploaded for this Unit.');
-  const revision = createHash('sha256').update(JSON.stringify([adaptive ? 'adaptive-v3' : 'bitesize-v2', unit.title, unit.subject, unit.class_name,
+  const original = createHash('sha256').update(JSON.stringify([adaptive ? 'adaptive-v3' : 'bitesize-v2', unit.title, unit.subject, unit.class_name,
     usable, [...names]])).digest('hex');
-  return { usable, names, revision };
+  // Templates are insert-only. Corrected copies use derived revisions so they never collide with older ones.
+  const derived = (tag: string) => createHash('sha256').update(`${tag}:${original}`).digest('hex');
+  const script = isLanguageSubject(unit.subject) ? derived('subject-script-v1') : undefined;
+  const revision = textbookOnlyMastery(unit.subject) ? derived('textbook-only-v1') : original;
+  const older = [script, original].filter((key): key is string => !!key && key !== revision);
+  return { usable, names, revision, older };
 }
 
-async function loadTemplate(db: SupabaseService, unit: MasteryUnit, revision: string): Promise<MasteryPlan | undefined> {
-  const saved = await db.client.from('unit_mastery_templates').select('plan').eq('lesson_id', unit.id).eq('revision', revision).limit(1);
-  if (saved.error) throw new ServiceUnavailableException('Prepared Mastery Path material could not be read.');
-  return saved.data?.[0]?.plan;
+export function masteryLanguageMismatch(plan: MasteryPlan, subject: string): boolean {
+  const language = masteryLanguage(subject);
+  return !!language && allMasteryContent(plan).some((step) => !Object.values(stepLanguageFields(step)).every(language.matches));
+}
+
+// Plans prepared before textbook-only practice still carry scenario checks for these subjects.
+export function masteryHasScenarioForTheory(plan: MasteryPlan, subject: string): boolean {
+  return textbookOnlyMastery(subject) && allMasteryContent(plan).some((step) => step.kind === 'scenario');
+}
+
+async function loadTemplate(db: SupabaseService, unit: MasteryUnit, revision: string, older: string[]): Promise<MasteryPlan | undefined> {
+  for (const key of [revision, ...older]) {
+    const saved = await db.client.from('unit_mastery_templates').select('plan').eq('lesson_id', unit.id).eq('revision', key).limit(1);
+    if (saved.error) throw new ServiceUnavailableException('Prepared Mastery Path material could not be read.');
+    const plan = saved.data?.[0]?.plan;
+    if (!plan) continue;
+    if (!masteryLanguageMismatch(plan, unit.subject) && !masteryHasScenarioForTheory(plan, unit.subject)) return plan;
+    if (key === revision) preparationError('The prepared Mastery Path does not match the Unit language or question style.');
+  }
+  return undefined;
 }
 
 // Read-only lookup used to upgrade untouched older paths without ever calling the model.
 export async function cachedMasteryTemplate(db: SupabaseService, unit: MasteryUnit, adaptive = false): Promise<MasteryPlan | undefined> {
-  const { revision } = await loadUnitMaterial(db, unit, adaptive);
-  return loadTemplate(db, unit, revision);
+  const { revision, older } = await loadUnitMaterial(db, unit, adaptive);
+  return loadTemplate(db, unit, revision, older);
 }
 
 export async function prepareMasteryTemplate(db: SupabaseService, llm: LlmService, unit: MasteryUnit, adaptive = false) {
-  const { usable, names, revision } = await loadUnitMaterial(db, unit, adaptive);
+  const { usable, names, revision, older } = await loadUnitMaterial(db, unit, adaptive);
   const table = () => db.client.from('unit_mastery_templates');
-  const load = () => loadTemplate(db, unit, revision);
+  const load = () => loadTemplate(db, unit, revision, older);
   const cached = await load();
   if (cached) return cached;
   const key = `${unit.id}:${revision}`;
@@ -285,10 +319,16 @@ export async function prepareMasteryTemplate(db: SupabaseService, llm: LlmServic
 }
 
 async function generateBiteSizePlan(llm: LlmService, unit: MasteryUnit, usable: MasteryChunk[], names: Map<string, string>) {
+    const language = masteryLanguage(unit.subject);
     const sample = usable.length <= 48 ? usable : Array.from({ length: 48 }, (_, index) =>
       usable[Math.floor(index * (usable.length - 1) / 47)]);
     const references = sample.map((chunk) => `${names.get(chunk.document_id) || 'Unit material'}${chunk.page_number ? `, page ${chunk.page_number}` : ''}`);
     const source = sample.map((chunk, index) => `[${index + 1}: ${references[index]}] ${chunk.chunk_text.slice(0, 1300)}`).join('\n');
+    const textbookOnly = textbookOnlyMastery(unit.subject);
+    const balance = textbookOnly
+      ? 'Every concept and final check uses "kind":"textbook": ask about the textbook content itself (meaning, key facts, cause and effect, comparison, significance or interpretation of the text), never an invented real-life scenario.'
+      : 'Within concepts, include at least one "kind":"textbook" retrieval check AND at least one "kind":"scenario" realistic application check. The final challenges do NOT count toward this concept balance.';
+    const finalOrder = textbookOnly ? 'both textbook-based (the second connects ideas from different parts of the Unit)' : 'textbook-based first, scenario-based second';
     const instructions = `${masterySafety}
 Build a bite-size Mastery Path only from the indexed Unit material. ${masteryStyle(unit.subject)}
 Students are children who dislike long reading: keep every piece SHORT, concrete and friendly, in simple words, and let visuals and quick answers do the work.
@@ -297,11 +337,13 @@ VISUALS: ${masteryVisualGuide(unit.subject)} Give a visual to the concepts where
 Formula (sliders change the values and the result updates live): {"type":"formula","title":"Try it: change the values","display":"aₙ = a₁ + (n − 1) × d","result":"aₙ","unit":"","expression":"a1 + (n - 1) * d","variables":[{"name":"a1","label":"First term a₁","min":-10,"max":20,"step":1,"value":6,"unit":""}],"view":"graph|dots|line","xVar":"n"} with 1 to 4 variables. The expression must reproduce the textbook formula exactly, use only + - * / ^ ( ) sqrt abs sin cos tan ln log exp min max rad() pi e and the declared variable names (letters and digits, starting with a letter, such as a1, n, d, V, R), write every multiplication with *, give each variable sensible slider ranges that never divide by zero, and measure angles in radians (use rad(x) for degrees). For view "line" also give "scaleMin" and "scaleMax".
 Explore (tap each item to reveal it): {"type":"explore","title":"Tap each stage","layout":"flow|timeline|grid","items":[{"label":"Sunlight","detail":"One short sentence.","tag":"optional year or short tag"}]} with 2 to 6 items.
 CHECKS must be answerable in seconds. Prefer {"type":"choice","options":["...","...","..."],"correct":0} (3 or 4 plausible options) or {"type":"number","answer":12,"tolerance":0.01,"unit":"m"} (a plain numeric result); use {"type":"written","written":true,"rubric":"expected reasoning and answer"} for at most one concept check (two for language and social subjects) when explanation or handwritten work matters. Every choice and number check also needs "hint" (a nudge of at most 20 words that never gives the answer) and "explain" (one sentence of at most 25 words saying why the answer is right). Keep each question to at most 30 words and answer-free.
-Within concepts, include at least one "kind":"textbook" retrieval check AND at least one "kind":"scenario" realistic application check. The final challenges do NOT count toward this concept balance. Use textbook ideas but write original questions; do not copy copyrighted questions or passages. Give the supporting excerpt number as sourceIndex for each. After the concept steps, give exactly two novel final challenges, textbook-based first, scenario-based second, each of type "number" or "written" (never "choice"), with no teach, points, example or visual. The same check requirements apply to BOTH concepts AND final: every "number" needs a calculated finite JSON-number "answer", "hint" and "explain"; "tolerance" may be omitted or a nonnegative JSON number (never null). Every "written" needs "rubric" with the expected answer and reasoning. Never omit marking fields from final challenges. Use "written", not "number", when there are multiple answers or a symbolic answer.
-Return JSON only, using the following structure with all required fields for the chosen check type. The final examples illustrate both allowed types; choose either independently to suit the Unit, but always put textbook first and scenario second. Replace all example content and values with Unit-grounded content:
+${balance} Use textbook ideas but write original questions; do not copy copyrighted questions or passages. Give the supporting excerpt number as sourceIndex for each. After the concept steps, give exactly two novel final challenges, ${finalOrder}, each of type "number" or "written" (never "choice"), with no teach, points, example or visual. The same check requirements apply to BOTH concepts AND final: every "number" needs a calculated finite JSON-number "answer", "hint" and "explain"; "tolerance" may be omitted or a nonnegative JSON number (never null). Every "written" needs "rubric" with the expected answer and reasoning. Never omit marking fields from final challenges. Use "written", not "number", when there are multiple answers or a symbolic answer.
+Return JSON only, using the following structure with all required fields for the chosen check type. The final examples illustrate both allowed types; choose either independently to suit the Unit, but always ${textbookOnly ? 'use "kind":"textbook" on every check, even where the example below shows "scenario"' : 'put textbook first and scenario second'}. Replace all example content and values with Unit-grounded content:
 {"concepts":[{"title":"...","teach":"...","points":["...","..."],"example":"...","type":"choice","options":["Option A","Option B","Option C"],"correct":0,"question":"...","hint":"...","explain":"...","kind":"textbook","sourceIndex":1},{"title":"...","teach":"...","points":["...","..."],"example":"...","type":"number","answer":4,"tolerance":0,"question":"...","hint":"...","explain":"...","kind":"scenario","sourceIndex":1}],"final":[{"title":"...","type":"number","question":"...","answer":12,"tolerance":0.01,"unit":"m","hint":"...","explain":"...","kind":"textbook","sourceIndex":1},{"title":"...","type":"written","written":true,"question":"...","rubric":"Expected answer and reasoning.","kind":"scenario","sourceIndex":1}]}. Expand the concepts array to 4 or 5 steps; the two concept examples above illustrate check types, not the required step count.`;
     const messages = [
-      { role: 'system', content: instructions },
+      { role: 'system', content: language
+        ? `${instructions}\n${languageInstructions} Use choice for every concept and written for both final challenges.`
+        : instructions },
       { role: 'user', content: JSON.stringify({ unit: unit.title, subject: unit.subject, className: unit.class_name, source }) },
     ];
     let plan: MasteryPlan | undefined;
@@ -310,12 +352,16 @@ Return JSON only, using the following structure with all required fields for the
     // One corrective retry keeps an occasional malformed response from leaving a Unit without a path.
     for (let attempt = 0; attempt < 2 && !plan; attempt++) {
       const raw = await llm.query(attempt === 0 ? messages : [
-        { role: 'system', content: `${instructions}\nFORMAT CORRECTION: ${failure instanceof ServiceUnavailableException ? failure.message : 'Invalid or incomplete response.'} Correct the rejected field and check all other steps for the same issue. Return the complete corrected plan, preserving valid content.` },
+        { role: 'system', content: `${messages[0].content}\nFORMAT CORRECTION: ${failure instanceof ServiceUnavailableException ? failure.message : 'Invalid or incomplete response.'} Correct the rejected field and check all other steps for the same issue. Return the complete corrected plan, preserving valid content.` },
         messages[1],
         { role: 'assistant', content: rejected },
         { role: 'user', content: 'Return the complete corrected JSON with all required marking fields, including both final challenges.' },
-      ], { requireModelResponse: true, responseFormat: 'json', maxOutputTokens: 8000 });
-      try { plan = readMasteryPlan(raw, references); } catch (error) {
+      ], { requireModelResponse: true, responseFormat: 'json', maxOutputTokens: 8000, jsonSchema: language ? languageBiteSize : undefined });
+      try {
+        const candidate = readMasteryPlan(raw, references, textbookOnly);
+        if (language) for (const step of allMasteryContent(candidate)) checkMasteryLanguage(language, stepLanguageFields(step));
+        plan = candidate;
+      } catch (error) {
         if (!(error instanceof ServiceUnavailableException)) throw error;
         failure = error;
         rejected = raw;
@@ -344,18 +390,22 @@ function batches<T>(items: T[], size: number): T[][] {
 }
 
 async function generateAdaptivePlan(llm: LlmService, unit: MasteryUnit, chunks: MasteryChunk[], names: Map<string, string>): Promise<MasteryPlan> {
+  const language = masteryLanguage(unit.subject);
+  const textbookOnly = textbookOnlyMastery(unit.subject);
   const references = chunks.map((chunk) => `${names.get(chunk.document_id) || 'Unit material'}${chunk.page_number ? `, page ${chunk.page_number}` : ''}`);
   const excerpts = chunks.map((chunk, index) => ({ id: index + 1, reference: references[index], text: chunk.chunk_text }));
   const context = { unit: unit.title, subject: unit.subject, className: unit.class_name };
-  const generate = async <T>(instructions: string, input: object, read: (data: Record<string, unknown>) => T): Promise<T> => {
+  const style = masteryStyle(unit.subject);
+  const generate = async <T>(instructions: string, input: object, read: (data: Record<string, unknown>) => T,
+    jsonSchema?: { name: string; schema: Record<string, unknown> }): Promise<T> => {
     const user = { role: 'user', content: JSON.stringify({ ...context, ...input }) };
     let correction = '';
     let rejected = '';
     for (let attempt = 0; ; attempt++) {
       const raw = await llm.query([
-        { role: 'system', content: `${masterySafety}\n${masteryStyle(unit.subject)}\nReturn only a valid JSON object.\n${instructions}${correction}` }, user,
+        { role: 'system', content: `${masterySafety}\n${style}\nReturn only a valid JSON object.\n${instructions}${correction}` }, user,
         ...(attempt ? [{ role: 'assistant', content: rejected }, { role: 'user', content: 'Return the complete corrected JSON.' }] : []),
-      ], { requireModelResponse: true, responseFormat: 'json', maxOutputTokens: 8000 });
+      ], { requireModelResponse: true, responseFormat: 'json', maxOutputTokens: 8000, jsonSchema });
       try {
         return read(readMasteryJson(raw));
       } catch (error) {
@@ -365,11 +415,16 @@ async function generateAdaptivePlan(llm: LlmService, unit: MasteryUnit, chunks: 
       }
     }
   };
+  const readObjective = (row: { title?: unknown; objective?: unknown }) => {
+    const fields = { title: requiredText(row.title, 90, 'topic title'), objective: requiredText(row.objective, 240, 'topic objective') };
+    checkMasteryLanguage(language, fields);
+    return fields;
+  };
   const readTopics = (value: unknown, allowed: ReadonlySet<number>): Topic[] => {
     if (!Array.isArray(value) || !value.length) preparationError('Mastery Path needs a nonempty concept map.');
     return value.map((row) => {
       if (!row || typeof row !== 'object') preparationError('Mastery Path received an invalid concept.');
-      return { title: requiredText(row.title, 90, 'topic title'), objective: requiredText(row.objective, 240, 'topic objective'), sources: numberedIds(row.sources, allowed, 'Unit excerpt IDs') };
+      return { ...readObjective(row), sources: numberedIds(row.sources, allowed, 'Unit excerpt IDs') };
     });
   };
   const mapped: Topic[] = [];
@@ -393,21 +448,22 @@ async function generateAdaptivePlan(llm: LlmService, unit: MasteryUnit, chunks: 
         const ids = numberedIds(topic.covers, allowed, 'mapped concept IDs');
         if (ids.some((id) => covered.has(id))) preparationError('Each mapped concept ID must appear in only one session.');
         ids.forEach((id) => covered.add(id));
-        return { title: requiredText(topic.title, 90, 'topic title'), objective: requiredText(topic.objective, 240, 'topic objective'),
+        return { ...readObjective(topic),
           sources: [...new Set(ids.flatMap((id) => mapped[id - 1].sources))] };
       });
       if (covered.size !== mapped.length) preparationError('Every mapped concept ID must be covered by the ordered sessions.');
       return ordered;
     },
   );
-  const checkFormat = `Use original, answer-free questions in simple, age-appropriate language. Do not copy textbook exercises or passages. Include "question" (at most 30 words), "title" (at most 6 words), "kind" ("textbook" for retrieval, "scenario" for application) and "sourceIndex" (supporting excerpt ID) on every check. Each check must also have ONE of these complete grading shapes:
+  const checkFormat = `Use original, answer-free questions in simple, age-appropriate language. Do not copy textbook exercises or passages. Include "question" (at most 30 words), "title" (at most 6 words), "kind" (${textbookOnly ? '"textbook" on every check: this subject is practised on the textbook content itself, never with invented real-life scenarios' : '"textbook" for retrieval, "scenario" for application'}) and "sourceIndex" (supporting excerpt ID) on every check. Each check must also have ONE of these complete grading shapes:
 {"type":"choice","options":["A","B","C"],"correct":0,"hint":"nudge","explain":"why the answer is right"}
-{"type":"number","answer":12,"tolerance":0,"hint":"nudge","explain":"why the answer is right"}
-{"type":"written","written":true,"rubric":"expected answer and reasoning"}
-Numeric answers and any tolerance must be JSON numbers. Use written for symbolic work or multiple possible answers. Keep hints short and never give away the answer.`;
+${language ? '' : '{"type":"number","answer":12,"tolerance":0,"hint":"nudge","explain":"why the answer is right"}\n'}{"type":"written","written":true,"rubric":"expected answer and reasoning"}
+${language ? languageInstructions : 'Numeric answers and any tolerance must be JSON numbers. Use written for symbolic work or multiple possible answers.'} Keep hints short and never give away the answer.`;
   const used = new Set<string>();
   const readCheck = (value: unknown, key: string, sources: number[], seen: Set<string>, teaching = false, allowChoice = true) => {
     const step = readMasteryStep(value, key, references, teaching, allowChoice);
+    if (language) checkMasteryLanguage(language, stepLanguageFields(step));
+    if (textbookOnly && step.kind !== 'textbook') preparationError(`${key}.kind must be "textbook" for this subject; ask about the textbook content, not an invented scenario.`);
     const source = (value as { sourceIndex: number }).sourceIndex;
     if (!sources.includes(source)) preparationError(`${key}.sourceIndex must cite an excerpt supplied for this skill.`);
     const question = step.question.toLowerCase().replace(/[\p{P}\s]+/gu, '');
@@ -416,7 +472,7 @@ Numeric answers and any tolerance must be JSON numbers. Use written for symbolic
     return step;
   };
   const buildSession = (topic: Topic, id: number, avoid: ReadonlySet<string>) => generate(
-    `BUILD MASTERY SESSIONS. Build the session for the supplied topic with the supplied id. Teach only that objective. Give four distinct checks on that skill: "basic" for recall, "application" for a scenario, "reasoning" for explaining why or deciding how to apply the idea (not multiple choice), and "recovery" for easier scaffolded practice. Prefer choice or number for basic, application and recovery when they can assess the skill well. These are separate questions, not rephrasings${avoid.size ? ', and must differ from avoidQuestions' : ''}. Basic also needs one short "teach" sentence (at most 25 words), "points" (2–3 bullets, at most 14 words each), an "example" (at most 35 words, different values/context), and an optional "visual". ${masteryVisualGuide(unit.subject)}
+    `BUILD MASTERY SESSIONS. Build the session for the supplied topic with the supplied id. Teach only that objective. Give four distinct checks on that skill: "basic" for recall, "application" for ${textbookOnly ? 'understanding the textbook content (for example meaning in context, cause and effect, comparison, significance or interpretation of the text), not an invented scenario' : 'a scenario'}, "reasoning" for explaining why or deciding how to apply the idea (not multiple choice), and "recovery" for easier scaffolded practice. ${language ? 'Use choice for basic, application and recovery. Use written for reasoning about the text.' : 'Prefer choice or number for basic, application and recovery when they can assess the skill well.'} These are separate questions, not rephrasings${avoid.size ? ', and must differ from avoidQuestions' : ''}. Basic also needs one short "teach" sentence (at most 25 words), "points" (2–3 bullets, at most 14 words each), an "example" (at most 35 words, different values/context), and an optional "visual". ${masteryVisualGuide(unit.subject)}
 Visuals use {"type":"formula","title":"...","display":"...","result":"y","expression":"x * 2","variables":[{"name":"x","label":"x","min":0,"max":10,"step":1,"value":2}],"view":"graph","xVar":"x"} (formula operators require explicit multiplication), or {"type":"explore","title":"...","layout":"flow","items":[{"label":"...","detail":"..."},{"label":"...","detail":"..."}]}.
 ${checkFormat}
 Return {"sessions":[{"id":${id},"basic":{...},"application":{...},"reasoning":{...},"recovery":{...}}]} with exactly one session.`,
@@ -429,11 +485,12 @@ Return {"sessions":[{"id":${id},"basic":{...},"application":{...},"reasoning":{.
       const seen = new Set(avoid);
       const basic = readCheck(session.basic, 'basic', topic.sources, seen, true);
       const application = readCheck(session.application, 'application', topic.sources, seen);
-      if (basic.kind !== 'textbook' || application.kind !== 'scenario') preparationError('Basic must be textbook-based and application must be scenario-based.');
+      if (basic.kind !== 'textbook' || (!textbookOnly && application.kind !== 'scenario')) preparationError('Basic must be textbook-based and application must be scenario-based.');
       const result = { basic: { ...basic, title: topic.title }, application, reasoning: readCheck(session.reasoning, 'reasoning', topic.sources, seen, false, false),
         recovery: readCheck(session.recovery, 'recovery', topic.sources, seen) };
       return { result, questions: [...seen].filter((question) => !avoid.has(question)) };
     },
+    language ? languageSession : undefined,
   );
   // Sessions are prepared a few at a time; one that repeats an earlier session is rebuilt with those questions to avoid.
   const drafts: Awaited<ReturnType<typeof buildSession>>[] = new Array(topics.length);
@@ -455,7 +512,9 @@ Return {"sessions":[{"id":${id},"basic":{...},"application":{...},"reasoning":{.
   }
   const representative = [...new Set(topics.flatMap(({ sources }) => sources.slice(0, 3)))];
   const { final, review } = await generate(
-    `BUILD MASTERY ASSESSMENTS. Create two mixed final checks: one textbook-based, then one realistic scenario. Both must be numeric or written. Also create three independent next-day review checks: retrieval, application in a new scenario, then reasoning (numeric or written for reasoning). Draw from different Unit objectives when available. Do not repeat previous questions or change only their numbers. ${checkFormat} Return {"final":[{...},{...}],"review":[{...},{...},{...}]}.`,
+    `BUILD MASTERY ASSESSMENTS. ${textbookOnly
+      ? 'Create two mixed final checks, both textbook-based: one on key ideas, then one connecting ideas from different parts of the Unit.'
+      : 'Create two mixed final checks: one textbook-based, then one realistic scenario.'} Both must be ${language ? 'written' : 'numeric or written'}. Also create three independent next-day review checks: retrieval, ${textbookOnly ? 'understanding of the textbook content' : 'application in a new scenario'}, then reasoning (${language ? 'choice for the first two and written for reasoning' : 'numeric or written for reasoning'}). Draw from different Unit objectives when available. Do not repeat previous questions or change only their numbers. ${checkFormat} Return {"final":[{...},{...}],"review":[{...},{...},{...}]}.`,
     { topics: topics.map(({ title, objective, sources }) => ({ title, objective, sources: sources.filter((id) => representative.includes(id)) })),
       excerpts: representative.map((id) => excerpts[id - 1]), earlierQuestions: concepts.flatMap((step, i) => [step, ...Object.values(practice[i])].map(({ question }) => question)) },
     ({ final, review }) => {
@@ -464,11 +523,12 @@ Return {"sessions":[{"id":${id},"basic":{...},"application":{...},"reasoning":{.
       const read = (step: unknown, location: string, choice = false) => readCheck(step, location, representative, seen, false, choice);
       const finalChecks = final.map((step, i) => read(step, `final[${i}]`));
       const reviewChecks = review.map((step, i) => read(step, `review[${i}]`, i < 2));
-      if ([finalChecks, reviewChecks].some(([first, second]) => first.kind !== 'textbook' || second.kind !== 'scenario')) {
+      if (!textbookOnly && [finalChecks, reviewChecks].some(([first, second]) => first.kind !== 'textbook' || second.kind !== 'scenario')) {
         preparationError('Final and review must each start with a textbook check followed by a scenario check.');
       }
       return { final: finalChecks, review: reviewChecks };
     },
+    language ? languageAssessment : undefined,
   );
   return { schema: ADAPTIVE_MASTERY_SCHEMA, concepts, practice, final, review };
 }
@@ -531,9 +591,14 @@ export function gradeQuickCheck(step: MasteryStep, input: { choice?: unknown; an
 
 export const isQuickCheck = (step: MasteryStep | undefined) => step?.type === 'choice' || step?.type === 'number';
 
-export function masteryUntouchedLegacy(row: MasteryRow, adaptive = false): boolean {
-  return (adaptive ? row.plan.schema !== ADAPTIVE_MASTERY_SCHEMA : (row.plan.schema ?? 0) < MASTERY_SCHEMA) &&
+export function masteryUntouchedLegacy(row: MasteryRow, adaptive = false, subject = ''): boolean {
+  const older = adaptive ? row.plan.schema !== ADAPTIVE_MASTERY_SCHEMA : (row.plan.schema ?? 0) < MASTERY_SCHEMA;
+  return (older || masteryHasScenarioForTheory(row.plan, subject)) &&
     row.position === 0 && row.turns.length === 0 && !row.completed_at;
+}
+
+export function masteryNeedsLanguageRepair(row: MasteryRow, subject: string): boolean {
+  return row.position === 0 && !row.turns.length && !row.completed_at && masteryLanguageMismatch(row.plan, subject);
 }
 
 export function allMasteryContent(plan: MasteryPlan): MasteryStep[] {
