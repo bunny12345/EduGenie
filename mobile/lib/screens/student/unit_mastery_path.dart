@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -10,6 +11,14 @@ import '../../services/chat_api_service.dart';
 import '../../state/student_providers.dart';
 import '../../state/tutor_providers.dart';
 import '../../widgets/image_source_sheet.dart';
+import '../../widgets/mastery_visual.dart';
+
+const _accent = Color(0xffc7bfff);
+const _success = Color(0xff83e5ba);
+const _cardColor = Color(0xff17245b);
+const _panel = Color(0xff1d2c70);
+const _track = Color(0xff313d76);
+const _ink = Color(0xff141e51);
 
 class UnitMasteryPath extends ConsumerStatefulWidget {
   const UnitMasteryPath({super.key, required this.unit, required this.onAskSam});
@@ -23,6 +32,7 @@ class UnitMasteryPath extends ConsumerStatefulWidget {
 
 class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
   final _answer = TextEditingController();
+  final _scroll = ScrollController();
   CancelToken? _request;
   Map<String, dynamic>? _path;
   bool _ready = false;
@@ -30,6 +40,7 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
   bool _picking = false;
   bool _creditNotified = false;
   int? _checkPosition;
+  int? _pickedChoice;
   String? _error;
   Uint8List? _photo;
   String? _imageDataUrl;
@@ -44,6 +55,7 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
   void dispose() {
     _request?.cancel();
     _answer.dispose();
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -73,6 +85,7 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
           _imageDataUrl = null;
         }
       });
+      if (action?['action'] == 'answer') _showFeedback();
     } on MasteryPathRequestError catch (error) {
       if (!mounted || token.isCancelled) return;
       setState(() {
@@ -134,14 +147,294 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
     }
   }
 
-  Widget _card(List<Widget> children) => Card(
+  // New answers land above the fold, so bring Sam's feedback into view.
+  void _showFeedback() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _scroll.hasClients) {
+        _scroll.animateTo(0, duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
+      }
+    });
+  }
+
+  void _submit(Map<String, dynamic> answer) {
+    FocusScope.of(context).unfocus();
+    _run({'action': 'answer', 'version': _path?['version'], ...answer});
+  }
+
+  Widget _card(List<Widget> children, {EdgeInsets padding = const EdgeInsets.all(16), Color color = _cardColor}) => Card(
     margin: const EdgeInsets.only(bottom: 12),
-    color: const Color(0xff17245b),
+    color: color,
     child: Padding(
-      padding: const EdgeInsets.all(16),
+      padding: padding,
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: children),
     ),
   );
+
+  ButtonStyle get _primary => FilledButton.styleFrom(
+    backgroundColor: _accent, foregroundColor: _ink, minimumSize: const Size.fromHeight(48),
+    disabledBackgroundColor: Colors.white12, disabledForegroundColor: Colors.white38,
+  );
+
+  Widget _chip(String text) => Align(
+    alignment: Alignment.centerLeft,
+    child: Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(color: _accent.withValues(alpha: .16), borderRadius: BorderRadius.circular(20)),
+      child: Text(text, style: const TextStyle(color: _accent, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: .8)),
+    ),
+  );
+
+  Widget _progress(int completed, int total, bool mastered) {
+    final current = mastered ? -1 : completed;
+    return Row(children: [
+      Expanded(child: Semantics(
+        label: '$completed of $total checks passed', excludeSemantics: true, container: true,
+        child: Row(children: [
+          for (var i = 0; i < total; i++) Expanded(child: Padding(
+            padding: EdgeInsets.only(right: i == total - 1 ? 0 : 4),
+            child: Container(
+              key: i < completed ? const ValueKey('mastery-segment-done') : null,
+              height: 8,
+              decoration: BoxDecoration(
+                color: i < completed ? _success : i == current ? _accent.withValues(alpha: .55) : _track,
+                borderRadius: BorderRadius.circular(4),
+              ),
+            ),
+          )),
+        ]),
+      )),
+      const SizedBox(width: 12),
+      Text(mastered ? 'All $total steps passed' : 'Step ${math.min(completed + 1, total)} of $total',
+        style: const TextStyle(fontSize: 12, color: Colors.white70)),
+    ]);
+  }
+
+  Widget _resultCard(Map<String, dynamic> result) {
+    final outcome = result['outcome'];
+    final pass = outcome == 'pass';
+    final title = pass ? 'Check passed' : outcome == 'retry' || outcome == 'help' ? 'Try again' : 'Sam';
+    final feedback = result['feedback']?.toString() ?? '';
+    return _card([
+      Semantics(
+        liveRegion: true,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(children: [
+            if (pass) const Padding(padding: EdgeInsets.only(right: 8), child: Icon(Icons.check_circle, color: _success, size: 22)),
+            Expanded(child: Text(title, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: pass ? _success : Colors.white))),
+          ]),
+          if (feedback.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 6), child: Text(feedback)),
+        ]),
+      ),
+      if (outcome == 'redirect') Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: OutlinedButton(onPressed: widget.onAskSam, child: const Text('Switch to Ask Sam')),
+      ),
+    ], padding: const EdgeInsets.all(14), color: pass ? Color.alphaBlend(_success.withValues(alpha: .12), _cardColor) : _cardColor);
+  }
+
+  Widget _learnCard(Map<String, dynamic> step, {required int completed, required int concepts, required int version, required bool showCheck}) {
+    final points = (step['points'] as List<dynamic>?)?.whereType<String>().toList() ?? const <String>[];
+    final legacy = points.isEmpty;
+    final teach = step['teach']?.toString() ?? '';
+    final example = step['example'];
+    return _card([
+      _chip('LEARN · ${completed + 1} OF $concepts'),
+      const SizedBox(height: 8),
+      Text(step['title'].toString(), style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+      if (teach.isNotEmpty) Padding(
+        padding: const EdgeInsets.only(top: 6),
+        child: Text(teach, style: TextStyle(fontSize: legacy ? 15 : 17, height: 1.4)),
+      ),
+      for (final point in points) Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Padding(padding: EdgeInsets.only(top: 2, right: 10), child: Icon(Icons.check_circle_outline, color: _success, size: 18)),
+          Expanded(child: Text(point)),
+        ]),
+      ),
+      if (example is String && legacy) ...[
+        const SizedBox(height: 8),
+        const Text('Worked example', style: TextStyle(fontWeight: FontWeight.bold)),
+        Text(example),
+      ] else if (example is String) Container(
+        margin: const EdgeInsets.only(top: 12),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: _success.withValues(alpha: .1), borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: _success.withValues(alpha: .35)),
+        ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('Example', style: TextStyle(color: _success, fontWeight: FontWeight.bold, fontSize: 13)),
+          const SizedBox(height: 4),
+          Text(example),
+        ]),
+      ),
+      if (step['visual'] case final Map<String, dynamic> visual) Padding(
+        padding: const EdgeInsets.only(top: 12),
+        child: MasteryVisualView(key: ValueKey('mastery-visual-$version-$completed'), visual: visual),
+      ),
+      if (!showCheck) Padding(
+        padding: const EdgeInsets.only(top: 14),
+        child: FilledButton(
+          style: _primary,
+          onPressed: () => setState(() => _checkPosition = completed),
+          child: Text(legacy ? 'Try the check' : 'Quick check'),
+        ),
+      ),
+    ]);
+  }
+
+  static const _subtle = TextStyle(fontSize: 12, color: Colors.white60);
+
+  Widget _checkCard(Map<String, dynamic> step, {
+    required int completed, required int concepts, required int total,
+    required bool finalChallenge, required List<dynamic> turns,
+  }) {
+    final type = step['type']?.toString() ?? 'written';
+    final label = finalChallenge
+        ? 'FINAL CHALLENGE · ${completed - concepts + 1} OF ${math.max(1, total - concepts)}'
+        : type == 'written' ? 'YOUR TURN' : 'QUICK CHECK';
+    return _card([
+      Text(label, style: const TextStyle(color: _accent, fontSize: 12, fontWeight: FontWeight.bold)),
+      if (finalChallenge) Text(step['title'].toString(), style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+      if (step['kind'] != null) Padding(
+        padding: const EdgeInsets.only(top: 2),
+        child: Text(step['kind'] == 'scenario' ? 'Scenario practice' : 'Textbook-based practice', style: _subtle),
+      ),
+      if (step['source'] case final String source) Text('Unit reference: $source', style: _subtle),
+      Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        child: Text(step['question'].toString(), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
+      ),
+      switch (type) {
+        'choice' => _choiceOptions(step, completed, turns),
+        'number' => _numberAnswer(step),
+        _ => _writtenAnswer(step),
+      },
+    ]);
+  }
+
+  Widget _choiceOptions(Map<String, dynamic> step, int completed, List<dynamic> turns) {
+    final options = (step['options'] as List<dynamic>?)?.map((option) => option.toString()).toList() ?? const <String>[];
+    final tried = {
+      for (final turn in turns)
+        if (turn['step'] == completed && turn['outcome'] != 'pass') turn['answered']?.toString(),
+    };
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      for (var i = 0; i < options.length; i++) _option(i, options[i], tried.contains(options[i])),
+      if (_busy) const Text('Checking your answer…', style: TextStyle(color: Colors.white70, fontSize: 13)),
+    ]);
+  }
+
+  Widget _option(int index, String text, bool tried) {
+    final letter = String.fromCharCode(65 + index);
+    final enabled = !_busy && !tried;
+    void choose() {
+      _pickedChoice = index;
+      _submit({'choice': index});
+    }
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Semantics(
+        button: true, enabled: enabled, excludeSemantics: true,
+        label: tried ? '$letter. $text. Already tried, not correct' : '$letter. $text',
+        onTap: enabled ? choose : null,
+        child: Material(
+          color: tried ? Colors.white10 : _panel,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(color: tried ? Colors.white12 : _accent.withValues(alpha: .45)),
+          ),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: enabled ? choose : null,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 52),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                child: Row(children: [
+                  Container(
+                    width: 30, height: 30, alignment: Alignment.center,
+                    decoration: BoxDecoration(shape: BoxShape.circle, color: tried ? Colors.white12 : _accent.withValues(alpha: .22)),
+                    child: Text(letter, style: TextStyle(fontWeight: FontWeight.bold, color: tried ? Colors.white38 : _accent)),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(child: Text(text, style: TextStyle(
+                    color: tried ? Colors.white38 : Colors.white,
+                    decoration: tried ? TextDecoration.lineThrough : null,
+                  ))),
+                  if (_busy && _pickedChoice == index) const SizedBox(
+                    width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: _accent),
+                  ),
+                ]),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _submitNumber() {
+    if (_busy || _answer.text.trim().isEmpty) return;
+    _submit({'answer': _answer.text});
+  }
+
+  Widget _numberAnswer(Map<String, dynamic> step) {
+    final unit = step['unit']?.toString();
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      TextField(
+        controller: _answer, enabled: !_busy, maxLength: 40,
+        keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
+        textInputAction: TextInputAction.done,
+        style: const TextStyle(color: Colors.white),
+        decoration: InputDecoration(
+          labelText: 'Your answer', labelStyle: const TextStyle(color: Colors.white70), counterText: '',
+          suffixText: unit == null || unit.isEmpty ? null : unit, suffixStyle: const TextStyle(color: Colors.white70),
+        ),
+        onChanged: (_) => setState(() {}),
+        onSubmitted: (_) => _submitNumber(),
+      ),
+      const SizedBox(height: 12),
+      FilledButton(
+        style: _primary,
+        onPressed: _busy || _answer.text.trim().isEmpty ? null : _submitNumber,
+        child: Text(_busy ? 'Checking…' : 'Check'),
+      ),
+    ]);
+  }
+
+  Widget _writtenAnswer(Map<String, dynamic> step) {
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      TextField(
+        controller: _answer, enabled: !_busy, maxLength: 3000, minLines: 2, maxLines: 4,
+        style: const TextStyle(color: Colors.white),
+        decoration: const InputDecoration(labelText: 'Your answer', labelStyle: TextStyle(color: Colors.white70)),
+        onChanged: (_) => setState(() {}),
+      ),
+      if (step['written'] == true) const Text('Try writing this by hand and sending a photo of your work. You can also type it.'),
+      OutlinedButton.icon(
+        onPressed: _busy || _picking ? null : _pickPhoto,
+        icon: const Icon(Icons.add_a_photo_outlined), label: const Text('Add photo of written work'),
+      ),
+      const Text('Include just your work, not your face or personal details.'),
+      if (_photo case final image?) ...[
+        const SizedBox(height: 8),
+        Image.memory(image, height: 110, semanticLabel: 'Your written work'),
+        TextButton(onPressed: _busy ? null : () => setState(() {
+          _photo = null;
+          _imageDataUrl = null;
+        }), child: const Text('Remove photo')),
+      ],
+      FilledButton(
+        onPressed: _busy || _picking || (_answer.text.trim().isEmpty && _photo == null) ? null : () => _submit({
+          'answer': _answer.text,
+          if (_imageDataUrl != null) 'imageDataUrl': _imageDataUrl,
+        }),
+        child: Text(_busy ? 'Checking your work…' : 'Check my answer'),
+      ),
+    ]);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -155,25 +448,22 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
     final result = turns.lastOrNull as Map<String, dynamic>?;
     final showCheck = finalChallenge || completed == _checkPosition ||
         (result?['step'] == completed && result?['outcome'] != 'pass');
+    final version = path?['version'] as int? ?? 0;
     return DefaultTextStyle(
       style: const TextStyle(color: Colors.white, fontSize: 15, height: 1.4),
       child: ListView(
+        controller: _scroll,
         padding: const EdgeInsets.all(14),
         children: [
           _card([
-            const Text('GUIDED LEARNING WITH SAM', style: TextStyle(color: Color(0xffc7bfff), fontSize: 11, letterSpacing: 1.1)),
-            const Text('Mastery Path', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 25)),
-            Text('Build your skills in ${widget.unit.title}, one check at a time.'),
-            if (total > 0) ...[
-              const SizedBox(height: 12),
-              Text('$completed of $total checks passed'),
-              LinearProgressIndicator(
-                value: completed / total, semanticsLabel: 'Unit mastery progress',
-                color: const Color(0xff83e5ba), backgroundColor: const Color(0xff313d76),
-                borderRadius: BorderRadius.circular(8), minHeight: 8,
-              ),
+            const Text('MASTERY PATH', style: TextStyle(color: _accent, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1.1)),
+            Text(widget.unit.title, maxLines: 1, overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 20)),
+            if (path != null && total > 0) ...[
+              const SizedBox(height: 10),
+              _progress(completed, total, path['mastered'] == true),
             ],
-          ]),
+          ], padding: const EdgeInsets.fromLTRB(16, 12, 16, 14)),
           if (_error case final message?) _card([
             Semantics(liveRegion: true, child: Text(message, style: const TextStyle(color: Color(0xffffb9bd)))),
             if (!_ready) OutlinedButton(onPressed: () => _run(), child: const Text('Refresh progress')),
@@ -195,71 +485,21 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
               title: const Text('Earlier attempts'),
               textColor: Colors.white, collapsedTextColor: Colors.white,
               iconColor: Colors.white, collapsedIconColor: Colors.white,
-              children: turns.take(turns.length - 1).map((turn) => Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Text('${turn['answered'] == '' ? '' : 'You: ${turn['answered']}\n'}Sam: ${turn['feedback']}'),
-              )).toList(),
+              children: turns.take(turns.length - 1).map((turn) {
+                final answered = turn['answered']?.toString() ?? '';
+                final feedback = turn['feedback']?.toString() ?? '';
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text([if (answered.isNotEmpty) 'You: $answered', if (feedback.isNotEmpty) 'Sam: $feedback'].join('\n')),
+                );
+              }).toList(),
             ),
           ]),
-          if (result != null) _card([
-            Text(result['outcome'] == 'pass' ? 'Check passed' : 'Sam', style: const TextStyle(fontWeight: FontWeight.bold)),
-            Semantics(liveRegion: true, child: Text(result['feedback'].toString())),
-            if (result['outcome'] == 'redirect') OutlinedButton(onPressed: widget.onAskSam, child: const Text('Switch to Ask Sam')),
-          ]),
-          if (_ready && step != null && !finalChallenge) _card([
-            Text('LEARN · CONCEPT ${completed + 1} OF $concepts',
-              style: const TextStyle(color: Color(0xffc7bfff), fontSize: 12, fontWeight: FontWeight.bold)),
-            Text(step['title'].toString(), style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-            Text(step['teach'].toString()),
-            if (step['example'] case final String example) ...[
-              const SizedBox(height: 8),
-              const Text('Worked example', style: TextStyle(fontWeight: FontWeight.bold)),
-              Text(example),
-            ],
-            if (!showCheck) FilledButton(onPressed: () => setState(() => _checkPosition = completed),
-              child: const Text('Try the check')),
-          ]),
-          if (_ready && step != null && showCheck) _card([
-            Text(finalChallenge ? 'FINAL CHALLENGE · ${completed - concepts + 1} OF 2' : 'YOUR TURN',
-              style: const TextStyle(color: Color(0xffc7bfff), fontSize: 12, fontWeight: FontWeight.bold)),
-            if (finalChallenge) Text(step['title'].toString(), style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-            if (step['kind'] != null) Text(step['kind'] == 'scenario' ? 'Scenario practice' : 'Textbook-based practice'),
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              child: Text(step['question'].toString(), style: const TextStyle(fontWeight: FontWeight.bold)),
-            ),
-            if (step['source'] case final String source) Text('Unit reference: $source'),
-            TextField(
-              controller: _answer, enabled: !_busy, maxLength: 3000, minLines: 2, maxLines: 4,
-              style: const TextStyle(color: Colors.white),
-              decoration: const InputDecoration(labelText: 'Your answer', labelStyle: TextStyle(color: Colors.white70)),
-              onChanged: (_) => setState(() {}),
-            ),
-            if (step['written'] == true) const Text('Try writing this by hand and sending a photo of your work. You can also type it.'),
-            OutlinedButton.icon(
-              onPressed: _busy || _picking ? null : _pickPhoto,
-              icon: const Icon(Icons.add_a_photo_outlined), label: const Text('Add photo of written work'),
-            ),
-            const Text('Include just your work, not your face or personal details.'),
-            if (_photo case final image?) ...[
-              const SizedBox(height: 8),
-              Image.memory(image, height: 110, semanticLabel: 'Your written work'),
-              TextButton(onPressed: _busy ? null : () => setState(() {
-                _photo = null;
-                _imageDataUrl = null;
-              }), child: const Text('Remove photo')),
-            ],
-            FilledButton(
-              onPressed: _busy || _picking || (_answer.text.trim().isEmpty && _photo == null) ? null : () {
-                FocusScope.of(context).unfocus();
-                _run({
-                  'action': 'answer', 'version': path?['version'], 'answer': _answer.text,
-                  if (_imageDataUrl != null) 'imageDataUrl': _imageDataUrl,
-                });
-              },
-              child: Text(_busy ? 'Checking your work…' : 'Check my answer'),
-            ),
-          ]),
+          if (result != null) _resultCard(result),
+          if (_ready && step != null && !finalChallenge)
+            _learnCard(step, completed: completed, concepts: concepts, version: version, showCheck: showCheck),
+          if (_ready && step != null && showCheck)
+            _checkCard(step, completed: completed, concepts: concepts, total: total, finalChallenge: finalChallenge, turns: turns),
           if (_busy) OutlinedButton(onPressed: () {
             _request?.cancel();
             _request = null;

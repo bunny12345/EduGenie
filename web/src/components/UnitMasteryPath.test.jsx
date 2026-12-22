@@ -34,7 +34,7 @@ test('resumes the saved check, submits handwritten work, and shows the Unit badg
   render(<UnitMasteryPath unit={{ id: 'physics-unit', title: 'Lenses' }}
     preparePhoto={jest.fn().mockResolvedValue(url)} onAskSam={jest.fn()} />);
   expect(await screen.findByText('FINAL CHALLENGE · 2 OF 2')).toBeInTheDocument();
-  expect(screen.getByRole('progressbar')).toHaveValue(4);
+  expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '4');
   fireEvent.change(screen.getByLabelText('Add a photo of your written work'), {
     target: { files: [new File(['work'], 'work.png', { type: 'image/png' })] },
   });
@@ -45,4 +45,76 @@ test('resumes the saved check, submits handwritten work, and shows the Unit badg
   }));
   expect(await screen.findByText('🏅 Unit Mastered')).toBeInTheDocument();
   expect(screen.getByText('This Unit’s Orchard roots grew.')).toBeInTheDocument();
+});
+
+const formulaVisual = {
+  type: 'formula', title: 'Try it: change the values', display: 'V = I × R', result: 'V', unit: 'V', expression: 'I * R', view: 'graph', xVar: 'I',
+  variables: [{ name: 'I', label: 'Current', min: 0, max: 10, step: 1, value: 2, unit: 'A' },
+    { name: 'R', label: 'Resistance', min: 1, max: 20, step: 1, value: 5, unit: 'Ω' }],
+};
+const quickPath = (step, extra = {}) => ({
+  version: 3, completed: 0, total: 6, final: false, mastered: false, concepts: ['One', 'Two', 'Three', 'Four'], turns: [],
+  step: { title: 'Ohm’s law', teach: 'Voltage pushes current.', points: ['V = I × R', 'More resistance, less current'],
+    example: '2 A through 5 Ω is 10 V.', question: 'What happens to V if R doubles?', kind: 'scenario', visual: formulaVisual, ...step },
+  ...extra,
+});
+
+test('a bite-size step shows short points and a live formula, then a one-tap check', async () => {
+  const path = quickPath({ type: 'choice', options: ['It doubles', 'It halves', 'No change'] });
+  unitMasteryPath.mockReset().mockResolvedValueOnce({ path }).mockResolvedValueOnce({
+    path: { ...path, turns: [{ step: 0, outcome: 'retry', answered: 'It halves', feedback: 'Compare V = I × R again.' }] },
+  });
+  render(<UnitMasteryPath unit={{ id: 'physics-unit', title: 'Circuits' }} />);
+  expect(await screen.findByText('Voltage pushes current.')).toBeInTheDocument();
+  expect(screen.getByText('More resistance, less current')).toBeInTheDocument();
+  expect(screen.getByText('V = 2 × 5')).toBeInTheDocument();
+  expect(screen.getByText('= 10 V')).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Resistance'), { target: { value: '10' } });
+  expect(screen.getByText('V = 2 × 10')).toBeInTheDocument();
+  expect(screen.getByText('= 20 V')).toBeInTheDocument();
+  expect(screen.queryByText('What happens to V if R doubles?')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Quick check →' }));
+  expect(screen.getByText('What happens to V if R doubles?')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: /It halves/ }));
+  await waitFor(() => expect(unitMasteryPath).toHaveBeenLastCalledWith('physics-unit', expect.anything(), {
+    action: 'answer', version: 3, choice: 1,
+  }));
+  expect(await screen.findByText('Not quite — try again')).toBeInTheDocument();
+  expect(screen.getByText('Compare V = I × R again.')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /It halves/ })).toBeDisabled();
+  expect(screen.getByRole('button', { name: /It doubles/ })).toBeEnabled();
+});
+
+test('numeric checks send the typed answer and show the unit', async () => {
+  const path = quickPath({ type: 'number', unit: 'V', question: 'What is V when I = 4 A and R = 5 Ω?' }, { final: true, completed: 4, total: 6 });
+  unitMasteryPath.mockReset().mockResolvedValue({ path });
+  render(<UnitMasteryPath unit={{ id: 'physics-unit', title: 'Circuits' }} />);
+  expect(await screen.findByText('What is V when I = 4 A and R = 5 Ω?')).toBeInTheDocument();
+  expect(screen.queryByLabelText('Add a photo of your written work')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Check' })).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('Your answer'), { target: { value: '20' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Check' }));
+  await waitFor(() => expect(unitMasteryPath).toHaveBeenLastCalledWith('physics-unit', expect.anything(), {
+    action: 'answer', version: 3, answer: '20',
+  }));
+  expect(screen.getByText('V', { selector: '.eg-mastery-number span' })).toBeInTheDocument();
+});
+
+test('tap-to-explore visuals reveal one detail at a time', async () => {
+  const visual = { type: 'explore', title: 'Tap each stage', layout: 'flow', items: [
+    { label: 'Sunlight', detail: 'Light reaches the leaf.' }, { label: 'Chlorophyll', detail: 'It absorbs the light.' }] };
+  unitMasteryPath.mockReset().mockResolvedValue({ path: quickPath({ type: 'choice', options: ['a', 'b', 'c'], visual }) });
+  render(<UnitMasteryPath unit={{ id: 'bio-unit', title: 'Photosynthesis' }} />);
+  expect(await screen.findByText(/Light reaches the leaf/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Chlorophyll' }));
+  expect(screen.getByText(/It absorbs the light/)).toBeInTheDocument();
+  expect(screen.queryByText(/Light reaches the leaf/)).not.toBeInTheDocument();
+});
+
+test('a formula that cannot be evaluated is left out instead of breaking the step', async () => {
+  const visual = { ...formulaVisual, expression: 'I * Q' };
+  unitMasteryPath.mockReset().mockResolvedValue({ path: quickPath({ type: 'choice', options: ['a', 'b', 'c'], visual }) });
+  render(<UnitMasteryPath unit={{ id: 'physics-unit', title: 'Circuits' }} />);
+  expect(await screen.findByText('Voltage pushes current.')).toBeInTheDocument();
+  expect(screen.queryByLabelText('Resistance')).not.toBeInTheDocument();
 });

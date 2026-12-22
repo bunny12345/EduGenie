@@ -80,7 +80,8 @@ test('school provisioning prepares games and reuses shared Mastery Path material
   } });
   const step = (index: number, kind: string) => ({
     title: `Concept ${index}`, teach: 'A fraction has two parts.', example: 'Half an apple is one of two equal parts.',
-    question: `Explain fraction example ${index}.`, rubric: 'Explain equal parts.', written: false, kind, sourceIndex: 1,
+    points: ['The bottom number counts equal parts.', 'The top number counts the selected parts.'],
+    question: `Explain fraction example ${index}.`, rubric: 'Explain equal parts.', type: 'written', written: false, kind, sourceIndex: 1,
   });
   let generated = 0;
   const llm = { query: async () => {

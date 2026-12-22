@@ -548,7 +548,7 @@ export class ChatController {
   @UseGuards(AuthGuard)
   async advanceMasteryPath(
     @Req() req: any, @Res({ passthrough: true }) res: Response, @Param('lessonId') lessonId: string,
-    @Body() body: { action?: unknown; version?: unknown; answer?: unknown; imageDataUrl?: unknown },
+    @Body() body: { action?: unknown; version?: unknown; answer?: unknown; choice?: unknown; imageDataUrl?: unknown },
   ) {
     const studentId = requireStudentIdentity(req);
     const abort = new AbortController();

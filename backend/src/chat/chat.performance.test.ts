@@ -210,15 +210,35 @@ test('Mastery Path resumes per student and only awards mastery after all checks 
   f.tables.lessons[0].subject = 'Biology';
   f.tables.homework = [];
   const signal = new AbortController().signal;
-  const step = (index: number) => ({
-    title: `Step ${index}`, teach: 'Leaves capture light.', question: `Explain light and leaves: check ${index}.`,
-    rubric: 'PRIVATE marking guide', written: true, sourceIndex: 1,
-    example: 'A leaf in the sun gets light to make food.',
+  const base = (index: number) => ({
+    title: `Step ${index}`, question: `Explain light and leaves: check ${index}.`, sourceIndex: 1,
     kind: index % 2 ? 'scenario' : 'textbook',
   });
-  const plan = { concepts: [step(1), step(2), step(3)], final: [step(4), step(5)] };
+  const lesson = (index: number) => ({
+    ...base(index), teach: 'Leaves capture light.', points: ['Light hits the leaf.', 'The leaf makes food.'],
+    example: 'A leaf in the sun gets light to make food.',
+  });
+  const forceVisual = {
+    type: 'formula', title: 'Try it', display: 'F = m × a', result: 'F', unit: 'N', expression: 'm * a', view: 'graph', xVar: 'm',
+    variables: [{ name: 'm', label: 'Mass', min: 1, max: 10, step: 1, value: 2, unit: 'kg' },
+      { name: 'a', label: 'Acceleration', min: 1, max: 10, step: 1, value: 3, unit: 'm/s²' }],
+  };
+  const plan = {
+    concepts: [
+      { ...lesson(1), type: 'written', written: true, rubric: 'PRIVATE marking guide' },
+      { ...lesson(2), type: 'choice', options: ['Right option', 'Wrong one', 'Wrong two'], correct: 0,
+        hint: 'PRIVATE hint two', explain: 'PRIVATE explain two', visual: forceVisual },
+      { ...lesson(3), type: 'number', answer: 12, tolerance: 0.5, unit: 'N', hint: 'PRIVATE hint three', explain: 'PRIVATE explain three',
+        visual: { ...forceVisual, expression: 'm / 0' } },
+    ],
+    final: [
+      { ...base(4), type: 'number', answer: 7, tolerance: 0, hint: 'PRIVATE final hint', explain: 'Well done on the final.' },
+      { ...base(5), type: 'written', written: true, rubric: 'PRIVATE marking guide' },
+    ],
+  };
   let credits = 0;
   let plansGenerated = 0;
+  let assessments = 0;
   const photos: string[][] = [];
   f.orchard.creditUnitMastery = async (studentId, lessonId, subject) => {
     assert.deepEqual([studentId, lessonId, subject], [f.studentId, 'lesson', 'biology']);
@@ -228,13 +248,14 @@ test('Mastery Path resumes per student and only awards mastery after all checks 
   };
   f.llm.query = async (messages, options) => {
     assert(Array.isArray(messages));
-    if (messages[0].content.includes('Build a Mastery Path')) {
+    if (messages[0].content.includes('Build a bite-size Mastery Path')) {
       plansGenerated++;
       assert.match(messages[0].content, /structure and function/);
       assert.match(messages[1].content, /Leaves use sunlight/);
       return JSON.stringify(plan);
     }
     const { answer } = JSON.parse(messages[1].content);
+    assessments++;
     if (options?.imageBase64List?.length) photos.push(options.imageBase64List);
     return JSON.stringify({
       outcome: answer === 'Football results?' ? 'redirect' : answer === 'unclear' ? 'unreadable' : 'pass',
@@ -244,9 +265,11 @@ test('Mastery Path resumes per student and only awards mastery after all checks 
   let path = (await f.chat.advanceMasteryPath(f.studentId, 'lesson', { action: 'start' }, signal)).path!;
   assert.equal(path.completed, 0);
   assert.equal(path.total, 5);
-  assert.equal(path.step?.example, step(1).example);
+  assert.equal(path.step?.example, 'A leaf in the sun gets light to make food.');
+  assert.deepEqual(path.step?.points, ['Light hits the leaf.', 'The leaf makes food.']);
+  assert.equal(path.step?.type, 'written');
   assert.equal(path.step?.kind, 'scenario');
-  assert.doesNotMatch(JSON.stringify(path), /PRIVATE marking guide|check 5/);
+  assert.doesNotMatch(JSON.stringify(path), /PRIVATE|check 5/);
   const submit = async (answer: string, imageDataUrl?: string) => {
     const response = await f.chat.advanceMasteryPath(f.studentId, 'lesson', {
       action: 'answer', answer, imageDataUrl, version: path.version,
@@ -271,11 +294,39 @@ test('Mastery Path resumes per student and only awards mastery after all checks 
   await assert.rejects(f.chat.advanceMasteryPath(f.studentId, 'lesson', {
     action: 'answer', version: 0, answer: 'stale',
   }, signal), /another device/);
-  await submit('answer');
-  await submit('answer');
+  const quick = async (body: Record<string, unknown>) => {
+    path = (await f.chat.advanceMasteryPath(f.studentId, 'lesson', { action: 'answer', version: path.version, ...body }, signal)).path!;
+  };
+  const marked = assessments;
+  assert.equal(path.step?.type, 'choice');
+  assert.deepEqual([...path.step!.options!].sort(), ['Right option', 'Wrong one', 'Wrong two']);
+  assert.equal(path.step?.visual?.type, 'formula');
+  assert.doesNotMatch(JSON.stringify(path), /PRIVATE|correct/);
+  await assert.rejects(quick({ choice: 9 }), /Pick one/);
+  await quick({ choice: path.step!.options!.indexOf('Wrong one') });
+  assert.equal(path.completed, 1);
+  assert.equal(path.turns.at(-1)?.outcome, 'retry');
+  assert.equal(path.turns.at(-1)?.feedback, 'PRIVATE hint two');
+  assert.equal(path.turns.at(-1)?.answered, 'Wrong one');
+  await quick({ choice: path.step!.options!.indexOf('Right option') });
+  assert.equal(path.completed, 2);
+  assert.equal(path.turns.at(-1)?.feedback, 'PRIVATE explain two');
+  assert.equal(path.step?.type, 'number');
+  assert.equal(path.step?.unit, 'N');
+  assert.equal(path.step?.visual, undefined, 'a visual whose formula divides by zero is dropped, not shown');
+  await quick({ answer: 'twelve' });
+  assert.match(path.turns.at(-1)!.feedback, /as a number/);
+  await quick({ answer: 'F = 20' });
+  assert.equal(path.turns.at(-1)?.feedback, 'PRIVATE hint three');
+  await quick({ answer: '12.3 N' });
+  assert.equal(path.completed, 3);
+  assert.equal(assessments, marked, 'choice and number checks are marked without the model');
   assert.equal(path.final, true);
   assert.equal(path.step?.kind, 'textbook');
-  await submit('answer');
+  assert.equal(path.step?.type, 'number');
+  await quick({ answer: '7' });
+  assert.equal(path.completed, 4);
+  assert.equal(path.step?.type, 'written');
   assert.equal(path.mastered, false);
   assert.equal(credits, 0);
   await submit('answer');
@@ -285,6 +336,94 @@ test('Mastery Path resumes per student and only awards mastery after all checks 
   await f.chat.getMasteryPath(f.studentId, 'lesson');
   assert.equal(credits, 1);
   assert(!f.writes.some(({ table }) => table === 'messages' || table === 'conversation_snapshots'));
+});
+
+test('older Mastery Paths adopt the bite-size plan only when untouched and only from the shared template', async () => {
+  const f = fixture();
+  f.tables.teachers = [{ id: f.studentId, school_id: f.studentId }];
+  f.tables.lessons[0].subject = 'Biology';
+  f.tables.homework = [];
+  const old = (title: string) => ({ title, teach: 'A long older lesson.', question: `${title}?`, rubric: 'r', written: true, example: 'e', kind: 'textbook', source: 'Lesson.pdf' });
+  const legacy = { concepts: [old('Old 1'), old('Old 2'), old('Old 3')], final: [old('Old 4'), old('Old 5')] };
+  const row = (student: string, position: number) => ({
+    student_id: student, lesson_id: 'lesson', version: 0, position, plan: legacy, turns: [], completed_at: null, orchard_at: null,
+  });
+  f.tables.unit_mastery_paths = [row(f.studentId, 0), row('started-student', 1)];
+  const quick = (index: number) => ({
+    title: `New ${index}`, teach: 'Short idea.', points: ['One.', 'Two.'], example: 'Tiny.', question: `Quick ${index}?`, sourceIndex: 1,
+    kind: index % 2 ? 'scenario' : 'textbook', type: 'choice', options: ['Yes', 'No', 'Maybe'], correct: 0, hint: 'Hint.', explain: 'Why.',
+  });
+  const fresh = JSON.stringify({
+    concepts: [quick(1), quick(2), quick(3)],
+    final: [{ title: 'F1', type: 'number', answer: 1, question: 'Final one?', hint: 'h', explain: 'e', kind: 'textbook', sourceIndex: 1 },
+      { title: 'F2', type: 'written', written: true, question: 'Final two?', rubric: 'r', kind: 'scenario', sourceIndex: 1 }],
+  });
+  let generated = 0;
+  f.llm.query = async (messages) => {
+    assert(Array.isArray(messages));
+    assert.match(messages[0].content, /bite-size Mastery Path/);
+    generated++;
+    return fresh;
+  };
+  let path = (await f.chat.getMasteryPath(f.studentId, 'lesson')).path!;
+  assert.equal(path.step?.title, 'Old 1', 'the older plan is shown until the shared template exists');
+  assert.equal(path.step?.type, 'written');
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(generated, 1, 'the missing template is prepared once in the background');
+  path = (await f.chat.getMasteryPath(f.studentId, 'lesson')).path!;
+  assert.equal(path.step?.title, 'New 1');
+  assert.equal(path.step?.type, 'choice');
+  assert.equal(path.version, 1);
+  assert.equal(path.completed, 0);
+  assert.equal((await f.chat.getMasteryPath(f.studentId, 'lesson')).path!.version, 1);
+  const started = (await f.chat.getMasteryPath('started-student', 'lesson')).path!;
+  assert.equal(started.step?.title, 'Old 2', 'a path with progress keeps its original plan');
+  assert.equal(generated, 1, 'later visits and other students reuse the same template');
+});
+
+test('Mastery Path repairs missing final answers once and caches only a fully markable plan', async () => {
+  for (const repairSucceeds of [true, false]) {
+    const f = fixture();
+    f.tables.teachers = [{ id: f.studentId, school_id: f.studentId }];
+    f.tables.homework = [];
+    const concept = (index: number) => ({
+      title: `Concept ${index}`, teach: 'Count equal parts.', points: ['Parts have equal size.', 'Count the selected parts.'],
+      example: 'Two halves make one whole.', type: 'number', answer: index, hint: 'Count carefully.', explain: 'Each equal part counts once.',
+      question: `Count the parts in example ${index}.`, kind: index === 1 ? 'scenario' : 'textbook', sourceIndex: 1,
+    });
+    const final = [4, 5].map((answer) => ({
+      title: `Final ${answer}`, type: 'number', answer, tolerance: 0, hint: 'Count the equal parts.', explain: 'The equal parts add up.',
+      question: `How many parts in final example ${answer}?`, kind: answer === 4 ? 'textbook' : 'scenario', sourceIndex: 1,
+    }));
+    const valid = { concepts: [1, 2, 3].map(concept), final };
+    const rejected = JSON.stringify({ ...valid, final: final.map(({ answer, ...step }) => step) });
+    let generated = 0;
+    f.llm.query = async (messages) => {
+      assert(Array.isArray(messages));
+      generated++;
+      if (generated === 1) return rejected;
+      assert.equal(generated, 2, 'generation is capped at one corrective retry');
+      assert.match(messages[0].content, /FORMAT CORRECTION:.*final\[0\]\.answer must be a finite JSON number/);
+      assert.equal(messages.find((message) => message.role === 'assistant')?.content, rejected);
+      return repairSucceeds ? JSON.stringify(valid) : rejected;
+    };
+    const start = () => f.chat.advanceMasteryPath(f.studentId, 'lesson', { action: 'start' }, new AbortController().signal);
+    if (repairSucceeds) {
+      const { path } = await start();
+      assert.equal(path?.completed, 0);
+      assert.equal(f.tables.unit_mastery_templates.length, 1);
+      assert.equal(f.tables.unit_mastery_paths.length, 1);
+      const cached = f.tables.unit_mastery_templates[0].plan as { final: Array<{ answer: number }> };
+      assert.deepEqual(cached.final.map(({ answer }) => answer), [4, 5]);
+      await start();
+      assert.equal(generated, 2, 'later visits reuse the repaired template');
+    } else {
+      await assert.rejects(start(), /final\[0\]\.answer must be a finite JSON number/);
+      assert.equal(f.tables.unit_mastery_templates?.length || 0, 0);
+      assert.equal(f.tables.unit_mastery_paths?.length || 0, 0);
+    }
+    assert.equal(generated, 2);
+  }
 });
 
 test('Mastery Path rejects Units with no class visibility or teacher in the student school', async () => {

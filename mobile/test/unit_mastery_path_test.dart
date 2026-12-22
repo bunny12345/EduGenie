@@ -8,57 +8,275 @@ import 'package:mobile/services/api_client.dart';
 import 'package:mobile/services/chat_api_service.dart';
 import 'package:mobile/state/tutor_providers.dart';
 
-class _MasteryApi extends ChatApiService {
-  _MasteryApi(super.client);
+typedef _Path = Map<String, dynamic>;
 
-  Map<String, dynamic>? submitted;
-  final path = <String, dynamic>{
-    'version': 4,
-    'completed': 4,
-    'total': 5,
-    'final': true,
-    'concepts': ['One', 'Two', 'Three'],
-    'step': {
-      'title': 'Apply the idea',
-      'question': 'Explain the ray diagram.',
-      'teach': '',
-      'written': true,
-    },
-    'turns': [],
-  };
+class _MasteryApi extends ChatApiService {
+  _MasteryApi(super.client, this.path, [this.reply]);
+
+  _Path path;
+  final _Path Function(_Path action)? reply;
+  final submitted = <_Path>[];
 
   @override
-  Future<Map<String, dynamic>?> unitMasteryPath(String lessonId, {
+  Future<_Path?> unitMasteryPath(String lessonId, {
     Map<String, dynamic>? action, CancelToken? cancelToken,
   }) async {
     expect(lessonId, 'lenses');
     if (action == null) return path;
-    submitted = action;
-    return {...path, 'completed': 5, 'mastered': true, 'orchardCredited': true, 'step': null};
+    submitted.add(action);
+    return path = reply!(action);
   }
+}
+
+_Path _finalChallenge() => {
+  'version': 4,
+  'completed': 4,
+  'total': 5,
+  'final': true,
+  'concepts': ['One', 'Two', 'Three'],
+  'step': {
+    'title': 'Apply the idea',
+    'question': 'Explain the ray diagram.',
+    'teach': '',
+    'written': true,
+  },
+  'turns': [],
+};
+
+_Path _concept(Map<String, dynamic> step, {List<dynamic> turns = const []}) => {
+  'version': 3,
+  'completed': 1,
+  'total': 6,
+  'mastered': false,
+  'final': false,
+  'concepts': ['Light', 'Mirrors', 'Lenses', 'Eye'],
+  'turns': turns,
+  'step': {
+    'title': 'Mirrors',
+    'teach': 'Mirrors bounce light back.',
+    'points': ['Flat mirrors keep the angle', 'The image is reversed'],
+    'example': 'A ray hits at 30° and leaves at 30°.',
+    'question': 'Which angle matches the incoming ray?',
+    'written': false,
+    'type': 'choice',
+    'options': ['Alpha', 'Beta', 'Gamma'],
+    ...step,
+  },
+};
+
+const _ohm = {
+  'type': 'formula', 'title': 'Ohm’s law', 'display': 'I = V ÷ R', 'result': 'I', 'unit': 'A',
+  'expression': 'V / R', 'view': 'graph', 'xVar': 'V',
+  'variables': [
+    {'name': 'V', 'label': 'Voltage', 'min': 1, 'max': 24, 'step': 1, 'value': 12, 'unit': 'V'},
+    {'name': 'R', 'label': 'Resistance', 'min': 0, 'max': 10, 'step': 1, 'value': 4, 'unit': 'Ω'},
+  ],
+};
+
+const _water = {
+  'type': 'explore', 'title': 'Water cycle', 'layout': 'flow',
+  'items': [
+    {'label': 'Evaporation', 'detail': 'Heat lifts water into the air.'},
+    {'label': 'Condensation', 'detail': 'Vapour cools into clouds.'},
+    {'label': 'Rain', 'detail': 'Droplets fall back down.'},
+  ],
+};
+
+Future<_MasteryApi> _open(WidgetTester tester, _Path path, [_Path Function(_Path action)? reply]) async {
+  tester.view.physicalSize = const Size(800, 3000);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  final api = _MasteryApi(ApiClient(), path, reply);
+  await tester.pumpWidget(ProviderScope(
+    overrides: [chatApiServiceProvider.overrideWithValue(api)],
+    child: MaterialApp(home: Scaffold(body: UnitMasteryPath(
+      unit: const CurriculumLesson(id: 'lenses', title: 'Lenses', subject: 'Physics'),
+      onAskSam: () {},
+    ))),
+  ));
+  await tester.pumpAndSettle();
+  return api;
 }
 
 void main() {
   testWidgets('resumes a Unit final challenge and shows the badge after a passing answer', (tester) async {
-    final api = _MasteryApi(ApiClient());
-    await tester.pumpWidget(ProviderScope(
-      overrides: [chatApiServiceProvider.overrideWithValue(api)],
-      child: MaterialApp(home: Scaffold(body: UnitMasteryPath(
-        unit: const CurriculumLesson(id: 'lenses', title: 'Lenses', subject: 'Physics'),
-        onAskSam: () {},
-      ))),
-    ));
-    await tester.pumpAndSettle();
+    final semantics = tester.ensureSemantics();
+    final api = await _open(tester, _finalChallenge(), (action) => {
+      ..._finalChallenge(), 'completed': 5, 'mastered': true, 'orchardCredited': true, 'step': null,
+    });
+    expect(find.text('MASTERY PATH'), findsOneWidget);
+    expect(find.text('Lenses'), findsOneWidget);
+    expect(find.textContaining('Build your skills'), findsNothing);
+    expect(find.text('Step 5 of 5'), findsOneWidget);
+    expect(find.bySemanticsLabel('4 of 5 checks passed'), findsOneWidget);
+    expect(find.byKey(const ValueKey('mastery-segment-done')), findsNWidgets(4));
     expect(find.text('FINAL CHALLENGE · 2 OF 2'), findsOneWidget);
-    expect(tester.widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator)).value, .8);
     expect(find.text('Try writing this by hand and sending a photo of your work. You can also type it.'), findsOneWidget);
+    expect(find.text('Add photo of written work'), findsOneWidget);
     await tester.enterText(find.byType(TextField), 'The rays converge.');
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Check my answer'));
     await tester.tap(find.text('Check my answer'));
     await tester.pumpAndSettle();
-    expect(api.submitted, {'action': 'answer', 'version': 4, 'answer': 'The rays converge.'});
+    expect(api.submitted.single, {'action': 'answer', 'version': 4, 'answer': 'The rays converge.'});
     expect(find.text('🏅 Unit Mastered'), findsOneWidget);
     expect(find.text('This Unit’s Orchard roots grew.'), findsOneWidget);
+    expect(find.text('All 5 steps passed'), findsOneWidget);
+    semantics.dispose();
   });
+
+  testWidgets('keeps older Units without points or check types in the long-form layout', (tester) async {
+    final path = _concept({
+      'teach': 'A long explanation of how mirrors reflect light, in a full paragraph.',
+      'points': null, 'type': null, 'options': null, 'written': true,
+    });
+    final api = await _open(tester, path);
+    expect(find.text('LEARN · 2 OF 4'), findsOneWidget);
+    expect(find.text('A long explanation of how mirrors reflect light, in a full paragraph.'), findsOneWidget);
+    expect(find.text('Worked example'), findsOneWidget);
+    expect(find.text('Example'), findsNothing);
+    expect(find.text('Quick check'), findsNothing);
+    await tester.tap(find.text('Try the check'));
+    await tester.pumpAndSettle();
+    expect(find.text('YOUR TURN'), findsOneWidget);
+    expect(find.text('Check my answer'), findsOneWidget);
+    expect(find.text('Add photo of written work'), findsOneWidget);
+    expect(find.text('Try writing this by hand and sending a photo of your work. You can also type it.'), findsOneWidget);
+    expect(api.submitted, isEmpty);
+  });
+
+  testWidgets('shows short points and example, and reveals the check on demand', (tester) async {
+    await _open(tester, _concept({}));
+    expect(find.text('Mirrors bounce light back.'), findsOneWidget);
+    expect(find.text('Flat mirrors keep the angle'), findsOneWidget);
+    expect(find.text('Example'), findsOneWidget);
+    expect(find.text('QUICK CHECK'), findsNothing);
+    await tester.tap(find.text('Quick check'));
+    await tester.pumpAndSettle();
+    expect(find.text('QUICK CHECK'), findsOneWidget);
+    expect(find.text('Quick check'), findsNothing);
+    expect(find.text('Alpha'), findsOneWidget);
+  });
+
+  testWidgets('a choice check posts the option index and blocks a wrong option from being retried', (tester) async {
+    final wrong = {'answered': 'Beta', 'feedback': 'Look at the angle again.', 'outcome': 'retry', 'step': 1};
+    final right = {'answered': 'Gamma', 'feedback': 'Right: angle in equals angle out.', 'outcome': 'pass', 'step': 1};
+    var calls = 0;
+    final api = await _open(tester, _concept({}), (action) =>
+      ++calls == 1 ? _concept({}, turns: [wrong]) : {..._concept({}, turns: [wrong, right]), 'completed': 2});
+    await tester.tap(find.text('Quick check'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Beta'));
+    await tester.pumpAndSettle();
+    expect(api.submitted.single, {'action': 'answer', 'version': 3, 'choice': 1});
+    expect(find.text('Try again'), findsOneWidget);
+    expect(find.text('Look at the angle again.'), findsOneWidget);
+    expect(tester.widget<Text>(find.text('Beta')).style?.decoration, TextDecoration.lineThrough);
+    InkWell optionOf(String label) => tester.widget<InkWell>(find.ancestor(of: find.text(label), matching: find.byType(InkWell)));
+    expect(optionOf('Beta').onTap, isNull);
+    expect(optionOf('Alpha').onTap, isNotNull);
+    await tester.tap(find.text('Beta'), warnIfMissed: false);
+    await tester.pumpAndSettle();
+    expect(api.submitted, hasLength(1));
+    await tester.tap(find.text('Gamma'));
+    await tester.pumpAndSettle();
+    expect(api.submitted.last, {'action': 'answer', 'version': 3, 'choice': 2});
+    expect(find.text('Check passed'), findsOneWidget);
+    expect(find.text('Right: angle in equals angle out.'), findsOneWidget);
+    expect(find.text('Earlier attempts'), findsOneWidget);
+    expect(find.text('LEARN · 3 OF 4'), findsOneWidget);
+    expect(find.text('Gamma'), findsNothing);
+  });
+
+  testWidgets('a number check posts the typed answer without a photo option', (tester) async {
+    final pass = {'answered': '12.5', 'feedback': 'Yes.', 'outcome': 'pass', 'step': 1};
+    final api = await _open(tester, _concept({
+      'type': 'number', 'options': null, 'unit': 'm/s', 'question': 'What is the speed?',
+    }), (action) => {..._concept({}, turns: [pass]), 'completed': 2});
+    await tester.tap(find.text('Quick check'));
+    await tester.pumpAndSettle();
+    expect(find.text('QUICK CHECK'), findsOneWidget);
+    expect(find.text('m/s'), findsOneWidget);
+    expect(find.text('Add photo of written work'), findsNothing);
+    expect(tester.widget<TextField>(find.byType(TextField)).keyboardType,
+      const TextInputType.numberWithOptions(decimal: true, signed: true));
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Check')).onPressed, isNull);
+    await tester.enterText(find.byType(TextField), '12.5');
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Check'));
+    await tester.pumpAndSettle();
+    expect(api.submitted.single, {'action': 'answer', 'version': 3, 'answer': '12.5'});
+    expect(find.text('Check passed'), findsOneWidget);
+  });
+
+  testWidgets('submits a number check from the keyboard', (tester) async {
+    final retry = {'answered': '3', 'feedback': 'Count again.', 'outcome': 'retry', 'step': 1};
+    final api = await _open(tester, _concept({'type': 'number', 'options': null}),
+      (action) => _concept({'type': 'number', 'options': null}, turns: [retry]));
+    await tester.tap(find.text('Quick check'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '3');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(api.submitted.single, {'action': 'answer', 'version': 3, 'answer': '3'});
+    expect(find.text('Try again'), findsOneWidget);
+  });
+
+  testWidgets('moving a formula slider updates the live result and snaps to the step', (tester) async {
+    final semantics = tester.ensureSemantics();
+    await _open(tester, _concept({'visual': _ohm}));
+    expect(find.bySemanticsLabel(RegExp('Voltage')), findsOneWidget);
+    expect(find.bySemanticsLabel('I = 12 divided by 4 = 3 A'), findsOneWidget);
+    expect(find.text('TRY IT · move the sliders'), findsOneWidget);
+    expect(find.text('I = V ÷ R'), findsOneWidget);
+    expect(find.text('I = 12 ÷ 4 = 3 A'), findsOneWidget);
+    expect(find.text('12 V'), findsOneWidget);
+    final resistance = find.byType(Slider).last;
+    expect(tester.widget<Slider>(resistance).divisions, 10);
+    tester.widget<Slider>(resistance).onChanged!(6);
+    await tester.pump();
+    expect(find.text('I = 12 ÷ 6 = 2 A'), findsOneWidget);
+    expect(find.text('6 Ω'), findsOneWidget);
+    tester.widget<Slider>(resistance).onChanged!(4.6);
+    await tester.pump();
+    expect(find.text('I = 12 ÷ 5 = 2.4 A'), findsOneWidget);
+    tester.widget<Slider>(resistance).onChanged!(0);
+    await tester.pump();
+    expect(find.text('I = 12 ÷ 0 = —'), findsOneWidget);
+    await tester.drag(find.byType(Slider).first, const Offset(40, 0));
+    await tester.pump();
+    expect(find.text('12 V'), findsNothing);
+    semantics.dispose();
+  });
+
+  testWidgets('tapping an explore item shows only its detail', (tester) async {
+    await _open(tester, _concept({'visual': _water}));
+    expect(find.text('TAP TO EXPLORE'), findsOneWidget);
+    expect(find.text('Tap an item'), findsOneWidget);
+    expect(find.text('Heat lifts water into the air.'), findsNothing);
+    await tester.tap(find.text('Evaporation'));
+    await tester.pump();
+    expect(find.text('Heat lifts water into the air.'), findsOneWidget);
+    expect(find.text('Tap an item'), findsNothing);
+    await tester.tap(find.text('Rain'));
+    await tester.pump();
+    expect(find.text('Droplets fall back down.'), findsOneWidget);
+    expect(find.text('Heat lifts water into the air.'), findsNothing);
+  });
+
+  for (final layout in ['timeline', 'grid']) {
+    testWidgets('explore $layout shows tags and details', (tester) async {
+      await _open(tester, _concept({'visual': {
+        'type': 'explore', 'title': 'Events', 'layout': layout,
+        'items': [
+          {'label': 'Start', 'detail': 'It began.', 'tag': '1900'},
+          {'label': 'End', 'detail': 'It ended.', 'tag': '1950'},
+        ],
+      }}));
+      expect(find.text('1900'), findsOneWidget);
+      await tester.tap(find.text('End'));
+      await tester.pump();
+      expect(find.text('It ended.'), findsOneWidget);
+    });
+  }
 }

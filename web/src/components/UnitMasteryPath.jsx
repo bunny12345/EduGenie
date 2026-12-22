@@ -1,5 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { unitMasteryPath } from '../api';
+import MasteryVisual from './MasteryVisual';
+
+const LETTERS = ['A', 'B', 'C', 'D'];
 
 export default function UnitMasteryPath({ unit, preparePhoto, onAskSam, onOrchardCredit }) {
   const [path, setPath] = useState();
@@ -63,23 +66,35 @@ export default function UnitMasteryPath({ unit, preparePhoto, onAskSam, onOrchar
   const showCheck = path?.final || path?.completed === checkPosition ||
     (result?.step === path?.completed && result?.outcome !== 'pass');
   const earlier = path?.turns?.slice(0, -1) || [];
+  const step = path?.step;
+  const quick = step?.type === 'choice' || step?.type === 'number';
+  const triedOptions = new Set((path?.turns || [])
+    .filter((turn) => turn.step === path?.completed && turn.outcome !== 'pass').map((turn) => turn.answered));
+  const submit = (payload) => {
+    if (!busy && !preparing) run({ action: 'answer', version: path.version, ...payload });
+  };
   return (
     <div className="eg-mastery" aria-label="Mastery Path">
-      <header className="eg-mastery-banner">
-        <small>GUIDED LEARNING WITH SAM</small>
-        <h4>Mastery Path</h4>
-        <p>Build your skills in {unit.title}, one check at a time.</p>
+      <header className="eg-mastery-head">
+        <div>
+          <small>MASTERY PATH</small>
+          <h4>{unit.title}</h4>
+        </div>
         {path && <div className="eg-mastery-progress">
-          <label htmlFor="eg-mastery-progress">{path.completed} of {path.total} checks passed</label>
-          <progress id="eg-mastery-progress" value={path.completed} max={path.total} />
+          <div className="eg-mastery-segments" role="progressbar" aria-label="Mastery progress" aria-valuemin={0}
+            aria-valuemax={path.total} aria-valuenow={path.completed} aria-valuetext={`${path.completed} of ${path.total} checks passed`}>
+            {Array.from({ length: path.total }, (_, i) => <span key={i}
+              className={i < path.completed ? 'is-done' : i === path.completed ? 'is-current' : ''} />)}
+          </div>
+          <small>{path.mastered ? `All ${path.total} steps passed` : `Step ${Math.min(path.completed + 1, path.total)} of ${path.total}`}</small>
         </div>}
       </header>
       {error && <p role="alert" className="eg-mastery-error">{error}</p>}
       {path === undefined && error && <button type="button" onClick={() => run()}>Refresh progress</button>}
-      {path === null && <div className="eg-mastery-card">
-        <h5>From first steps to a final challenge</h5>
-        <p>Learn a small idea, study a worked example, then try it yourself. Each passed check unlocks the next step.</p>
-        <button type="button" disabled={busy} onClick={() => run({ action: 'start' })}>{busy ? 'Preparing your path…' : 'Start Mastery Path'}</button>
+      {path === null && <div className="eg-mastery-card eg-mastery-start">
+        <h5>Learn it in small steps</h5>
+        <p>Each step is one short idea, then a quick check. Pass it to unlock the next, and finish with a final challenge.</p>
+        <button type="button" className="eg-mastery-primary" disabled={busy} onClick={() => run({ action: 'start' })}>{busy ? 'Preparing your path…' : 'Start Mastery Path'}</button>
       </div>}
       {path?.mastered && <div className="eg-mastery-card" role="status">
         <h5>🏅 Unit Mastered</h5>
@@ -93,58 +108,86 @@ export default function UnitMasteryPath({ unit, preparePhoto, onAskSam, onOrchar
           <p><strong>Sam:</strong> {turn.feedback}</p>
         </div>)}
       </details>}
-      {result && <div className="eg-mastery-card" role="status">
-        <strong>{result.outcome === 'pass' ? 'Check passed' : 'Sam'}</strong>
+      {result && <div className={`eg-mastery-card eg-mastery-result is-${result.outcome === 'pass' ? 'pass' : 'retry'}`} role="status">
+        <strong>{result.outcome === 'pass' ? '✓ Check passed' : result.outcome === 'retry' ? 'Not quite — try again' : 'Sam'}</strong>
         <p>{result.feedback}</p>
         {result.outcome === 'redirect' && <button type="button" onClick={onAskSam}>Switch to Ask Sam</button>}
       </div>}
-      {path?.step && !path.final && <section className="eg-mastery-card">
-        <small>LEARN · CONCEPT {path.completed + 1} OF {path.concepts.length}</small>
-        <h5>{path.step.title}</h5>
-        <p>{path.step.teach}</p>
-        {path.step.example && <><strong>Worked example</strong><p>{path.step.example}</p></>}
-        {!showCheck && <button type="button" onClick={() => setCheckPosition(path.completed)}>Try the check</button>}
+      {step && !path.final && <section className="eg-mastery-card eg-mastery-learn">
+        <small className="eg-mastery-chip">LEARN · {path.completed + 1} OF {path.concepts.length}</small>
+        <h5>{step.title}</h5>
+        <p className={step.points ? 'eg-mastery-teach' : undefined}>{step.teach}</p>
+        {step.points?.length > 0 && <ul className="eg-mastery-points">
+          {step.points.map((point) => <li key={point}>{point}</li>)}
+        </ul>}
+        {step.example && <div className="eg-mastery-example">
+          <strong>{step.points ? 'Example' : 'Worked example'}</strong>
+          <p>{step.example}</p>
+        </div>}
+        {step.visual && <MasteryVisual key={`${path.version}:${path.completed}`} visual={step.visual} />}
+        {!showCheck && <button type="button" className="eg-mastery-primary"
+          onClick={() => setCheckPosition(path.completed)}>{step.points ? 'Quick check →' : 'Try the check'}</button>}
       </section>}
-      {path?.step && showCheck && <form className="eg-mastery-card" onSubmit={(event) => {
+      {step && showCheck && <form className="eg-mastery-card eg-mastery-check" onSubmit={(event) => {
         event.preventDefault();
-        if (!busy && !preparing && (answer.trim() || photo)) {
-          run({ action: 'answer', version: path.version, answer, imageDataUrl: photo?.url });
+        if (step.type === 'choice') return;
+        if (step.type === 'number') {
+          if (answer.trim()) submit({ answer });
+        } else if (answer.trim() || photo) {
+          submit({ answer, imageDataUrl: photo?.url });
         }
       }}>
-        <small>{path.final ? `FINAL CHALLENGE · ${path.completed - path.concepts.length + 1} OF 2` : 'YOUR TURN'}</small>
-        {path.final && <h5>{path.step.title}</h5>}
-        {path.step.kind && <strong>{path.step.kind === 'scenario' ? 'Scenario practice' : 'Textbook-based practice'}</strong>}
-        <p className="eg-mastery-question">{path.step.question}</p>
-        {path.step.source && <small>Unit reference: {path.step.source}</small>}
-        <label htmlFor="eg-mastery-answer">Your answer</label>
-        <textarea id="eg-mastery-answer" maxLength={3000} rows={3} value={answer} disabled={busy}
-          onChange={(event) => setAnswer(event.target.value)} />
-        {path.step.written && <p>Try writing this by hand and sending a photo of your work. You can also type it.</p>}
-        <label className="eg-mastery-photo">
-          Add a photo of your written work
-          <input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy || preparing}
-            onChange={async (event) => {
-              const file = event.target.files?.[0];
-              event.target.value = '';
-              if (!file) return;
-              setError('');
-              setPreparing(true);
-              try {
-                if (!/^image\/(?:jpeg|png|webp)$/.test(file.type) || file.size > 20 * 1024 * 1024) throw new Error('Choose a JPG, PNG or WebP under 20 MB.');
-                const url = await preparePhoto(file);
-                if (!url || url.length > 8_000_000) throw new Error('The prepared photo is too large. Try a smaller image.');
-                setPhoto({ url, name: file.name });
-              } catch (e) {
-                setError(e.message || 'Could not prepare the photo.');
-              } finally {
-                setPreparing(false);
-              }
-            }} />
-        </label>
-        <small>Include just your work, not your face or personal details.</small>
-        {photo && <div className="eg-mastery-attachment"><img src={photo.url} alt="Your written work" />
-          <button type="button" disabled={busy} onClick={() => setPhoto(null)}>Remove photo</button></div>}
-        <button type="submit" disabled={busy || preparing || (!answer.trim() && !photo)}>{busy ? 'Checking your work…' : 'Check my answer'}</button>
+        <small className="eg-mastery-chip">{path.final ? `FINAL CHALLENGE · ${path.completed - path.concepts.length + 1} OF 2` : 'YOUR TURN'}</small>
+        {path.final && <h5>{step.title}</h5>}
+        {step.kind && <strong className="eg-mastery-kind">{step.kind === 'scenario' ? 'Scenario practice' : 'Textbook-based practice'}</strong>}
+        <p className="eg-mastery-question">{step.question}</p>
+        {step.source && <small>Unit reference: {step.source}</small>}
+        {step.type === 'choice' && <div className="eg-mastery-options" role="group" aria-label="Choose an answer">
+          {step.options.map((option, i) => <button key={option} type="button" className="eg-mastery-option"
+            disabled={busy || triedOptions.has(option)} onClick={() => submit({ choice: i })}>
+            <span aria-hidden="true">{LETTERS[i]}</span>{option}
+          </button>)}
+        </div>}
+        {step.type === 'number' && <>
+          <label htmlFor="eg-mastery-number">Your answer</label>
+          <div className="eg-mastery-number">
+            <input id="eg-mastery-number" type="text" inputMode="decimal" autoComplete="off" maxLength={40} value={answer}
+              disabled={busy} onChange={(event) => setAnswer(event.target.value)} />
+            {step.unit && <span>{step.unit}</span>}
+          </div>
+          <button type="submit" className="eg-mastery-primary" disabled={busy || !answer.trim()}>{busy ? 'Checking…' : 'Check'}</button>
+        </>}
+        {!quick && <>
+          <label htmlFor="eg-mastery-answer">Your answer</label>
+          <textarea id="eg-mastery-answer" maxLength={3000} rows={3} value={answer} disabled={busy}
+            onChange={(event) => setAnswer(event.target.value)} />
+          {step.written && <p>Try writing this by hand and sending a photo of your work. You can also type it.</p>}
+          <label className="eg-mastery-photo">
+            Add a photo of your written work
+            <input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy || preparing}
+              onChange={async (event) => {
+                const file = event.target.files?.[0];
+                event.target.value = '';
+                if (!file) return;
+                setError('');
+                setPreparing(true);
+                try {
+                  if (!/^image\/(?:jpeg|png|webp)$/.test(file.type) || file.size > 20 * 1024 * 1024) throw new Error('Choose a JPG, PNG or WebP under 20 MB.');
+                  const url = await preparePhoto(file);
+                  if (!url || url.length > 8_000_000) throw new Error('The prepared photo is too large. Try a smaller image.');
+                  setPhoto({ url, name: file.name });
+                } catch (e) {
+                  setError(e.message || 'Could not prepare the photo.');
+                } finally {
+                  setPreparing(false);
+                }
+              }} />
+          </label>
+          <small>Include just your work, not your face or personal details.</small>
+          {photo && <div className="eg-mastery-attachment"><img src={photo.url} alt="Your written work" />
+            <button type="button" disabled={busy} onClick={() => setPhoto(null)}>Remove photo</button></div>}
+          <button type="submit" className="eg-mastery-primary" disabled={busy || preparing || (!answer.trim() && !photo)}>{busy ? 'Checking your work…' : 'Check my answer'}</button>
+        </>}
       </form>}
       {busy && <button type="button" onClick={async () => {
         cancel();

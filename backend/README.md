@@ -20,6 +20,12 @@ revision. Lesson plans contain no student data. Each student's progress is
 private and stays on the version they started; written feedback is still
 generated per attempt.
 
+Numeric checks, including final challenges, require a finite JSON-number
+answer plus a hint and explanation; written checks require a marking rubric.
+Incomplete generated plans are not saved. One corrective retry includes the
+specific validation error and the rejected plan, without regenerating valid
+cached templates or changing students' saved progress.
+
 ## Owner curriculum library
 
 In `/owner` → **Curriculum Upload**, publish a single PDF, plain text, or a
