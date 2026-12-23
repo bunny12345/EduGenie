@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -7,15 +8,23 @@ import 'tutor_providers.dart';
 
 Future<void> preloadStudentPages(
   ProviderContainer container,
-  bool Function() isMounted,
-) async {
+  bool Function() isMounted, {
+  CancelToken? cancelToken,
+}) async {
   final session = container.read(sessionProvider).value;
   if (session == null || session.role != 'student' || session.userId.isEmpty) {
     return;
   }
   final identity = (session.userId, session.schoolId, session.role);
+  final token = cancelToken ?? CancelToken();
+  final identitySubscription = container.listen(sessionProvider, (_, next) {
+    final current = next.value;
+    if ((current?.userId, current?.schoolId, current?.role) != identity) {
+      token.cancel('Student account changed.');
+    }
+  });
   bool active() {
-    if (!isMounted()) return false;
+    if (!isMounted() || token.isCancelled) return false;
     final current = container.read(sessionProvider).value;
     return (current?.userId, current?.schoolId, current?.role) == identity;
   }
@@ -62,9 +71,35 @@ Future<void> preloadStudentPages(
       () async {
         await warm(dashboardProvider);
         if (!active()) return;
-        for (final subject in container.read(studentSubjectsProvider)) {
+        final subjects = container.read(studentSubjectsProvider);
+        var masteryAllowed = false;
+        try {
+          final access = await container.read(studentApiServiceProvider).getExamAccess();
+          final exams = access['exams'];
+          if (exams is! List) throw StateError('Unable to verify Mastery Path exam access.');
+          masteryAllowed = exams.isEmpty;
+        } catch (error) {
+          debugPrint('Mastery Path preload skipped: exam access could not be verified (${error.runtimeType}).');
+        }
+        final prepared = <String>{};
+        for (final subject in subjects) {
           if (!active()) return;
           await warm(curriculumLessonsProvider(subject));
+          if (!active() || !masteryAllowed) continue;
+          final units = container.read(curriculumLessonsProvider(subject)).requireValue;
+          for (final unit in units) {
+            if (!active()) return;
+            if (!prepared.add(unit.id)) continue;
+            try {
+              await container.read(chatApiServiceProvider).unitMasteryPath(
+                unit.id, action: {'action': 'prepare'}, cancelToken: token,
+              );
+            } catch (error) {
+              if (!token.isCancelled) {
+                debugPrint('Mastery Path preload failed (${error.runtimeType}); opening the path will retry.');
+              }
+            }
+          }
         }
       },
     ),
@@ -83,5 +118,9 @@ Future<void> preloadStudentPages(
     }
   }
 
-  await Future.wait([worker(), worker()]);
+  try {
+    await Future.wait([worker(), worker()]);
+  } finally {
+    identitySubscription.close();
+  }
 }

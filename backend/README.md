@@ -30,11 +30,21 @@ retention checks after 24 hours. The badge and Orchard credit are awarded only
 after the retention checks are passed. Legacy paths with progress keep their
 original completion rules.
 
-Adaptive templates use a new revision key and the existing JSON columns; no
-additional migration is required. First start of an uncached adaptive path
-can return `preparing: true` and a null `path`; clients repeat the start request
-while the shared template is prepared. Installed legacy clients can keep
-using legacy paths but need an update (or the website) for an adaptive path.
+Adaptive templates use a revision key and the existing JSON columns; no
+additional migration is required. Curriculum publishing and school provisioning
+prepare shared templates ahead of time. After student sign-in, the existing
+quiet two-worker page preload queue discovers accessible curriculum Units and sends
+`POST /chat/mastery-path/:lessonId?pathVersion=3` with `{"action":"prepare"}` to
+warm missing shared templates without opening or updating student progress.
+No Unit selection is needed. Exam restrictions, account changes and portal
+teardown stop further preparation requests; selecting a Unit remains a fallback.
+Opening Mastery Path resumes the saved path or starts one automatically. For a
+cold template, start can return `preparing: true` and a null `path`; the clients
+retry while preparation finishes. Installed legacy clients can keep using legacy
+paths but need an update (or the website) for an adaptive path.
+While a student has Mastery Path open, both clients show an explicit preparation
+card with an indeterminate indicator until the first lesson is ready. A failed
+request replaces that status with a visible error and retry control.
 
 Numeric checks, including final challenges, require a finite JSON-number
 answer plus a hint and explanation; written checks require a marking rubric.
@@ -53,6 +63,11 @@ questions stay in the subject language; field names and grading types stay
 in English. Quick checks have three options, while written interpretation
 uses a rubric. The backend still validates sources, answer keys and question
 counts before saving a shared template.
+Other subjects also use strict response schemas for sessions, assessments and
+legacy bite-size plans. They allow only complete choice, numeric or written
+grading shapes, including formula/explore visuals where useful, so unsupported
+question types cannot repeatedly block a Unit. Semantic validation and bounded
+corrective retries still run before caching; valid existing templates are reused.
 
 Mastery Path names the Unit's language explicitly at each generation stage.
 It checks generated prose against the expected writing system, including

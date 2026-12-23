@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { unitMasteryPath } from '../api';
 import UnitMasteryPath from './UnitMasteryPath';
 
@@ -18,6 +18,45 @@ test('teaches with a worked example before revealing the independent check', asy
   fireEvent.click(screen.getByRole('button', { name: 'Try the check' }));
   expect(screen.getByText('Where do the rays meet?')).toBeInTheDocument();
   expect(screen.getByText('Unit reference: Light.pdf, page 8')).toBeInTheDocument();
+});
+
+test('opens a new path automatically and retries a failed start without a separate Start button', async () => {
+  unitMasteryPath.mockReset()
+    .mockResolvedValueOnce({ path: null })
+    .mockRejectedValueOnce(new Error('Could not prepare this path.'))
+    .mockResolvedValueOnce({ path: null })
+    .mockResolvedValueOnce({ path: quickPath({}) });
+  render(<UnitMasteryPath unit={{ id: 'physics-unit', title: 'Circuits' }} />);
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not prepare this path.');
+  expect(screen.queryByText('Your Mastery Path is being prepared')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Start Mastery Path' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Retry Mastery Path' }));
+  expect(await screen.findByText('Voltage pushes current.')).toBeInTheDocument();
+  expect(unitMasteryPath.mock.calls.map(([, , action]) => action?.action)).toEqual([undefined, 'start', undefined, 'start']);
+});
+
+test('opening a Unit still being prepared polls automatically until the first lesson is ready', async () => {
+  jest.useFakeTimers();
+  try {
+    unitMasteryPath.mockReset()
+      .mockResolvedValueOnce({ path: null })
+      .mockResolvedValueOnce({ path: null, preparing: true })
+      .mockResolvedValueOnce({ path: quickPath({}) });
+    const { unmount } = render(<UnitMasteryPath unit={{ id: 'physics-unit', title: 'Circuits' }} />);
+    try {
+      expect(screen.getByRole('status')).toHaveTextContent('Your Mastery Path is being prepared');
+      await waitFor(() => expect(unitMasteryPath).toHaveBeenCalledTimes(2));
+      expect(screen.getByRole('progressbar', { name: 'Preparing your Mastery Path' })).toBeInTheDocument();
+      await act(async () => { jest.advanceTimersByTime(3000); });
+      expect(screen.getByText('Voltage pushes current.')).toBeInTheDocument();
+      expect(screen.queryByText('Your Mastery Path is being prepared')).not.toBeInTheDocument();
+      expect(unitMasteryPath.mock.calls.map(([, , action]) => action?.action)).toEqual([undefined, 'start', 'start']);
+    } finally {
+      unmount();
+    }
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 test('resumes the saved check, submits handwritten work, and shows the Unit badge', async () => {

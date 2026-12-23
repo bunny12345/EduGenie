@@ -21,6 +21,7 @@ import { SchoolworkStatusService } from './schoolwork-status.service';
 import { LearningScoreService } from '../progress/learning-score.service';
 import { SAM_LANGUAGES } from './sam-languages';
 import { allMasteryContent, cachedMasteryTemplate, prepareMasteryTemplate, type MasteryPlan } from './mastery-path';
+import { masteryAssessmentSchema, masteryBiteSizeSchema, masterySessionSchema } from './mastery-language';
 import { RequestPerformance, RequestPerformanceInterceptor } from '../shared/request-performance';
 import { CurriculumMaterialCache } from '../shared/curriculum-material-cache';
 import { CurriculumService } from '../curriculum/curriculum.service';
@@ -447,11 +448,12 @@ test('theory subjects use textbook-only checks and refresh only untouched scenar
     hint: 'Think of the river mouth.', explain: 'The river deposits silt there.',
   });
   let sessions = 0;
-  f.llm.query = async (messages) => {
+  f.llm.query = async (messages, options) => {
     assert(Array.isArray(messages));
     const prompt = messages[0].content;
     if (prompt.includes('MAP UNIT CONCEPTS')) return JSON.stringify({ topics: [{ title: 'River landforms', objective: 'Name river landforms.', sources: [1] }] });
     if (prompt.includes('BUILD MASTERY SESSIONS')) {
+      assert.deepEqual(options?.jsonSchema, masterySessionSchema(true));
       assert.match(prompt, /understanding the textbook content.*not an invented scenario/);
       if (sessions++) assert.match(prompt, /FORMAT CORRECTION: application\.kind must be "textbook"/);
       return JSON.stringify({ sessions: [{ id: 1, basic: { ...check('Basic'), teach: 'Rivers shape land.', points: ['Rivers erode.', 'Rivers deposit.'],
@@ -459,6 +461,7 @@ test('theory subjects use textbook-only checks and refresh only untouched scenar
         reasoning: { ...check('Reason'), type: 'written', written: true, rubric: 'Deposition at the mouth.' }, recovery: check('Easier') }] });
     }
     assert.match(prompt, /both textbook-based/);
+    assert.deepEqual(options?.jsonSchema, masteryAssessmentSchema(true));
     return JSON.stringify({ final: [check('Final one'), check('Final two')].map((step) => ({ ...step, type: 'written', written: true, rubric: 'r' })),
       review: [check('Later one'), check('Later two'), { ...check('Later three'), type: 'written', written: true, rubric: 'r' }] });
   };
@@ -519,8 +522,9 @@ test('Mastery Path repairs missing final answers once and caches only a fully ma
     const valid = { concepts: [1, 2, 3].map(concept), final };
     const rejected = JSON.stringify({ ...valid, final: final.map(({ answer, ...step }) => step) });
     let generated = 0;
-    f.llm.query = async (messages) => {
+    f.llm.query = async (messages, options) => {
       assert(Array.isArray(messages));
+      assert.deepEqual(options?.jsonSchema, masteryBiteSizeSchema(false));
       generated++;
       if (generated === 1) return rejected;
       assert.equal(generated, 2, 'generation is capped at one corrective retry');
@@ -550,13 +554,15 @@ test('Mastery Path repairs missing final answers once and caches only a fully ma
 test('Mastery Path rejects Units with no class visibility or teacher in the student school', async () => {
   const f = fixture();
   await assert.rejects(f.chat.getMasteryPath(f.studentId, 'lesson'), /not available for your class/);
+  const prepare = () => f.chat.advanceMasteryPath(f.studentId, 'lesson', { action: 'prepare' }, new AbortController().signal, true);
+  await assert.rejects(prepare(), /not available for your class/);
   f.tables.teachers = [{ id: f.studentId, school_id: f.studentId }];
   f.tables.lesson_class_visibility = [];
   await assert.rejects(f.chat.getMasteryPath(f.studentId, 'lesson'), /not available for your class/);
   assert.equal(f.prompts.length, 0);
 });
 
-test('an uncached adaptive path prepares in the background without saving an incomplete student path', async () => {
+test('preloading shares one adaptive template job without starting student progress', async () => {
   const f = fixture();
   f.tables.teachers = [{ id: f.studentId, school_id: f.studentId }];
   f.tables.homework = [];
@@ -585,19 +591,23 @@ test('an uncached adaptive path prepares in the background without saving an inc
       review: [check('Later one'), check('Later two', 'scenario'), check('Later three')] });
   };
   const start = () => f.chat.advanceMasteryPath(f.studentId, 'lesson', { action: 'start' }, new AbortController().signal, true);
-  assert.deepEqual(await start(), { success: true, path: null, preparing: true });
+  const prepare = () => f.chat.advanceMasteryPath(f.studentId, 'lesson', { action: 'prepare' }, new AbortController().signal, true);
+  assert.deepEqual(await prepare(), { success: true, path: null });
   await started.promise;
   try {
+    await prepare();
     assert.deepEqual(await start(), { success: true, path: null, preparing: true });
     assert.equal(f.tables.unit_mastery_paths?.length ?? 0, 0);
   } finally {
     release.resolve();
   }
-  let response = await start();
-  for (let attempt = 0; !response.path && attempt < 30; attempt++) {
+  for (let attempt = 0; !f.tables.unit_mastery_templates?.length && attempt < 30; attempt++) {
     await new Promise((resolve) => setTimeout(resolve, 5));
-    response = await start();
   }
+  assert.equal(f.tables.unit_mastery_templates.length, 1);
+  assert.equal(f.tables.unit_mastery_paths?.length ?? 0, 0);
+  await prepare();
+  const response = await start();
   assert.equal(response.path?.session?.phase, 'concept');
   assert.equal(response.path?.total, 8);
   assert.equal(maps, 1);

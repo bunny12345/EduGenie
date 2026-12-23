@@ -43,7 +43,8 @@ import {
   generateQuizRush,
   submitQuizRush,
   getDueReviewNudge,
-  getStudentReportCards
+  getStudentReportCards,
+  unitMasteryPath
 } from '../api';
 import { getStudentAttendance, getStudentLeaveRequests, getStudentTimetable, listSupportTickets, getFlashcardOverview, getQuizRushOverview } from '../api';
 import { createStudentPageCache, preloadStudentPages, StudentPageCacheContext } from '../studentPageCache';
@@ -165,6 +166,15 @@ function subjectRank(subject) {
 
 function compareSubjects(a, b) {
   return subjectRank(a) - subjectRank(b) || String(a).localeCompare(String(b));
+}
+
+function dashboardSubjects(dashboard) {
+  const seen = new Set(dashboard?.curriculumSubjects || []);
+  safeArray(dashboard?.classTeachers).forEach((teacher) => {
+    const subject = String(teacher?.subject || '').trim();
+    if (subject && subject.toLowerCase() !== 'general') seen.add(subject);
+  });
+  return Array.from(seen).sort(compareSubjects);
 }
 
 function SubjectIcon({ subject }) {
@@ -694,6 +704,15 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
   const [mockTestSecondsLeft, setMockTestSecondsLeft] = useState(null); // countdown to activeMockTest.endAt
   const mockTestAutoSubmittedRef = React.useRef(false);
   const examAccess = useExamAccess(studentId, mockTestResult);
+  const masteryPreloadUnitId = selectedTutorLesson?.id;
+  useEffect(() => {
+    if (!studentId || activeSidebarTab !== 'AI Tutor' || !masteryPreloadUnitId || examAccess.blocked || activeMockTest) return;
+    const controller = new AbortController();
+    unitMasteryPath(masteryPreloadUnitId, controller.signal, { action: 'prepare' }).catch(() => {
+      if (!controller.signal.aborted) console.warn('Mastery Path preload failed; opening the path will retry.');
+    });
+    return () => controller.abort();
+  }, [studentId, activeSidebarTab, masteryPreloadUnitId, examAccess.blocked, activeMockTest]);
   const examAccessBlockedRef = React.useRef(examAccess.blocked);
   examAccessBlockedRef.current = examAccess.blocked;
   useEffect(() => {
@@ -888,15 +907,7 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
   }, [homework, latestSubmittedHomeworkId]);
 
   // Get unique subject list
-  const subjects = useMemo(() => {
-    const seen = new Set();
-    (dashboard?.curriculumSubjects || []).forEach((subject) => seen.add(subject));
-    (Array.isArray(dashboard?.classTeachers) ? dashboard.classTeachers : []).forEach((t) => {
-      const subj = String(t?.subject || '').trim();
-      if (subj && subj.toLowerCase() !== 'general') seen.add(subj);
-    });
-    return Array.from(seen).sort(compareSubjects);
-  }, [dashboard]);
+  const subjects = useMemo(() => dashboardSubjects(dashboard), [dashboard]);
 
   // Only show homework for subjects that have a teacher in this class
   const classHomework = useMemo(() => {
@@ -1296,12 +1307,14 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
 
   const preloadLatest = useRef();
   preloadLatest.current = { activeSidebarTab, orchardData, learningScoreData, gamesData, subjects,
+    masteryBlocked: examAccess.blocked || !!activeMockTest,
     className: studentProfile?.className || studentProfile?.class_name || dashboard?.className,
     loadCalendarPanel, loadLibraryPanel, loadLearningTimelinePanel, loadHomeworkPanel, loadProgressPanel, loadTestsPanel };
   useEffect(() => {
     let active = true;
+    const masteryController = new AbortController();
     const timer = setTimeout(() => {
-      const read = (key, loader) => cache.peek(key) === undefined ? cache.load(key, loader) : undefined;
+      const read = (key, loader) => cache.peek(key) === undefined ? cache.load(key, loader) : cache.peek(key);
       const panels = [
         ['orchard', async () => {
           if (preloadLatest.current.orchardData || preloadLatest.current.activeSidebarTab === 'My Orchard') return;
@@ -1336,18 +1349,30 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
         ['flashcards', () => read(`flashcards:${studentId}`, () => getFlashcardOverview(studentId))],
         ['quizRush', () => read(`quizRush:${studentId}`, () => getQuizRushOverview(studentId))],
         ['units', async () => {
-          const className = preloadLatest.current.className;
+          const dashboardSnapshot = await read('dashboard', () => getDashboard(studentId));
+          const className = preloadLatest.current.className || dashboardSnapshot?.className;
           if (!className) return undefined;
-          for (const subject of preloadLatest.current.subjects) {
+          const prepared = new Set();
+          for (const subject of dashboardSubjects(dashboardSnapshot)) {
             if (!active || document.visibilityState === 'hidden') break;
-            await read(`units:${className}:${subject}:`, () => listCurriculumLessons({ className, subject }));
+            const result = await read(`units:${className}:${subject}:`, () => listCurriculumLessons({ className, subject }));
+            for (const unit of safeArray(result?.lessons)) {
+              if (!active || document.visibilityState === 'hidden' || preloadLatest.current.masteryBlocked) break;
+              if (!unit.id || prepared.has(unit.id)) continue;
+              prepared.add(unit.id);
+              try {
+                await unitMasteryPath(unit.id, masteryController.signal, { action: 'prepare' });
+              } catch {
+                if (!masteryController.signal.aborted) console.warn('Mastery Path preload failed; opening the path will retry.');
+              }
+            }
           }
           return undefined;
         }],
       ];
       preloadStudentPages(panels, () => active && document.visibilityState !== 'hidden');
     }, 1500);
-    return () => { active = false; clearTimeout(timer); };
+    return () => { active = false; clearTimeout(timer); masteryController.abort(); };
   }, [studentId, cache, cacheOrchardDetail]);
 
   useEffect(() => {

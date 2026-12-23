@@ -191,6 +191,9 @@ class _StudentAiTutorScreenState extends ConsumerState<StudentAiTutorScreen> {
     final unit = tutorState.lesson;
     final masteryOpen = unit != null && _masteryUnitId == unit.id;
     final studentId = ref.watch(sessionProvider.select((session) => session.value?.userId));
+    if (studentId != null && unit != null) {
+      ref.watch(masteryPreloadProvider((studentId: studentId, unitId: unit.id)));
+    }
     return Scaffold(
       backgroundColor: const Color(0xFF0A1345),
       appBar: AppBar(

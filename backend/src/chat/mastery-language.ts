@@ -70,17 +70,77 @@ const choice = {
   ...check, type: { type: 'string', enum: ['choice'] }, options: list(text, 3),
   correct: { type: 'integer', enum: [0, 1, 2] }, hint: text, explain: text,
 };
-const written = object({
+const writtenFields = {
   ...check, type: { type: 'string', enum: ['written'] }, written: { type: 'boolean', enum: [true] }, rubric: text,
+};
+const written = object(writtenFields);
+const explore = object({
+  type: { type: 'string', enum: ['explore'] }, title: text,
+  layout: { type: 'string', enum: ['grid', 'flow', 'timeline'] },
+  items: list(object({ label: text, detail: text }), 2, 6),
 });
 const teaching = {
   teach: text, points: list(text, 2, 3), example: text,
-  visual: { anyOf: [{ type: 'null' }, object({
-    type: { type: 'string', enum: ['explore'] }, title: text,
-    layout: { type: 'string', enum: ['grid', 'flow', 'timeline'] },
-    items: list(object({ label: text, detail: text }), 2, 6),
-  })] },
+  visual: { anyOf: [{ type: 'null' }, explore] },
 };
+
+const numericFields = {
+  ...check, type: { type: 'string', enum: ['number'] }, answer: { type: 'number' },
+  tolerance: { type: 'number', minimum: 0 }, unit: text, hint: text, explain: text,
+};
+const formula = object({
+  type: { type: 'string', enum: ['formula'] }, title: text, display: text, result: text, unit: text, expression: text,
+  variables: list(object({
+    name: text, label: text, min: { type: 'number' }, max: { type: 'number' },
+    step: { type: 'number' }, value: { type: 'number' }, unit: text,
+  }), 1, 4),
+  view: { type: 'string', enum: ['graph', 'dots', 'line'] }, xVar: text,
+  scaleMin: { type: 'number' }, scaleMax: { type: 'number' },
+});
+const generalExplore = object({
+  ...explore.properties,
+  items: list(object({ label: text, detail: text, tag: text }), 2, 6),
+});
+const generalTeaching = { ...teaching, visual: { anyOf: [{ type: 'null' }, generalExplore, formula] } };
+
+function masteryChecks(textbookOnly: boolean, teach = false, allowChoice = true) {
+  const kind = { type: 'string', enum: textbookOnly ? ['textbook'] : ['textbook', 'scenario'] };
+  const fields = [numericFields, writtenFields, ...(allowChoice ? [choice] : [])];
+  return { anyOf: fields.map((grading) => object({ ...grading, ...(teach ? generalTeaching : {}), kind })) };
+}
+
+export function masterySessionSchema(textbookOnly: boolean) {
+  return {
+    name: 'mastery_session',
+    schema: object({ sessions: list(object({
+      id: { type: 'integer' },
+      basic: masteryChecks(textbookOnly, true),
+      application: masteryChecks(textbookOnly),
+      reasoning: masteryChecks(textbookOnly, false, false),
+      recovery: masteryChecks(textbookOnly),
+    }), 1) }),
+  };
+}
+
+export function masteryAssessmentSchema(textbookOnly: boolean) {
+  return {
+    name: 'mastery_assessment',
+    schema: object({
+      final: list(masteryChecks(textbookOnly, false, false), 2),
+      review: list(masteryChecks(textbookOnly), 3),
+    }),
+  };
+}
+
+export function masteryBiteSizeSchema(textbookOnly: boolean) {
+  return {
+    name: 'mastery_bite_size',
+    schema: object({
+      concepts: list(masteryChecks(textbookOnly, true), 4, 5),
+      final: list(masteryChecks(textbookOnly, false, false), 2),
+    }),
+  };
+}
 
 export const languageSession = {
   name: 'language_session',

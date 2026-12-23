@@ -510,9 +510,16 @@ export class ChatService {
     action?: unknown; version?: unknown; answer?: unknown; choice?: unknown; imageDataUrl?: unknown;
   }, signal: AbortSignal, adaptive = false) {
     const { unit, className } = await this.masteryUnit(studentId, lessonId);
-    if (body.action !== 'start' && body.action !== 'answer') throw new BadRequestException('Choose a Mastery Path action.');
+    const preparingOnly = adaptive && body.action === 'prepare';
+    if (!preparingOnly && body.action !== 'start' && body.action !== 'answer') throw new BadRequestException('Choose a Mastery Path action.');
     const row = await this.readMasteryRow(studentId, lessonId);
     this.assertMasteryClient(row, adaptive);
+    if (preparingOnly) {
+      signal.throwIfAborted();
+      const needsTemplate = !row || masteryUntouchedLegacy(row, adaptive, unit.subject) || masteryNeedsLanguageRepair(row, unit.subject);
+      if (needsTemplate) await this.prepareAdaptiveStart({ ...unit, class_name: unit.class_name || className });
+      return { success: true, path: null };
+    }
     if (row?.completed_at || (row && body.action === 'start')) {
       const current = await this.upgradeUntouchedMastery(row, { ...unit, class_name: unit.class_name || className }, signal, adaptive);
       if (!current) return { success: true, path: null, preparing: true };

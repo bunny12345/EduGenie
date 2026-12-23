@@ -15,6 +15,20 @@ final chatApiServiceProvider = Provider<ChatApiService>(
   (ref) => ChatApiService(ref.read(apiClientProvider)),
 );
 
+final masteryPreloadProvider = FutureProvider.autoDispose.family<void, ({String studentId, String unitId})>((ref, scope) async {
+  final token = CancelToken();
+  ref.onDispose(token.cancel);
+  try {
+    await ref.watch(chatApiServiceProvider).unitMasteryPath(
+      scope.unitId, action: {'action': 'prepare'}, cancelToken: token,
+    );
+  } catch (error) {
+    if (!token.isCancelled) {
+      debugPrint('Mastery Path preload failed (${error.runtimeType}); opening the path will retry.');
+    }
+  }
+});
+
 final curriculumLessonsProvider = FutureProvider.autoDispose.family<List<CurriculumLesson>, String>((ref, subject) {
   return retainStudentPage(ref, () => ref.watch(chatApiServiceProvider).listLessons(subject: subject));
 });

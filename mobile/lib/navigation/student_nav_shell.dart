@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -63,6 +64,7 @@ class _StudentShellState extends State<StudentShell> {
   bool _compact = false;
   final _push = PushNotificationService.instance;
   Timer? _preload;
+  final _preloadCancel = CancelToken();
 
   @override
   void initState() {
@@ -76,6 +78,7 @@ class _StudentShellState extends State<StudentShell> {
   @override
   void dispose() {
     _preload?.cancel();
+    _preloadCancel.cancel('Student portal closed.');
     _push.openedRoute.removeListener(_openPushRoute);
     super.dispose();
   }
@@ -83,7 +86,7 @@ class _StudentShellState extends State<StudentShell> {
   void _preloadPages() {
     if (!mounted) return;
     final container = ProviderScope.containerOf(context, listen: false);
-    unawaited(preloadStudentPages(container, () => mounted));
+    unawaited(preloadStudentPages(container, () => mounted, cancelToken: _preloadCancel));
   }
 
   void _openPushRoute() {

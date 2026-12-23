@@ -49,7 +49,7 @@ class ChatApiService {
         }
         if (timer.elapsed >= const Duration(minutes: 3)) {
           throw const MasteryPathRequestError(
-            'Your path is still being prepared. Try starting it again shortly.',
+            'Your path is still being prepared. Try again shortly.',
             refresh: false,
           );
         }

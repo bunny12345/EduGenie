@@ -4,7 +4,7 @@ import { SupabaseService } from '../supabase.service';
 import { LlmService } from '../llm/llm.service';
 import { isLanguageSubject } from './sam-languages';
 import { MasteryVisual, readMasteryVisual } from './mastery-formula';
-import { checkMasteryLanguage, languageAssessment, languageBiteSize, languageInstructions, languageSession, masteryLanguage, stepLanguageFields } from './mastery-language';
+import { checkMasteryLanguage, languageAssessment, languageBiteSize, languageInstructions, languageSession, masteryAssessmentSchema, masteryBiteSizeSchema, masteryLanguage, masterySessionSchema, stepLanguageFields } from './mastery-language';
 
 export type MasteryCheckType = 'choice' | 'number' | 'written';
 export type MasteryStep = {
@@ -356,7 +356,7 @@ Return JSON only, using the following structure with all required fields for the
         messages[1],
         { role: 'assistant', content: rejected },
         { role: 'user', content: 'Return the complete corrected JSON with all required marking fields, including both final challenges.' },
-      ], { requireModelResponse: true, responseFormat: 'json', maxOutputTokens: 8000, jsonSchema: language ? languageBiteSize : undefined });
+      ], { requireModelResponse: true, responseFormat: 'json', maxOutputTokens: 8000, jsonSchema: language ? languageBiteSize : masteryBiteSizeSchema(textbookOnly) });
       try {
         const candidate = readMasteryPlan(raw, references, textbookOnly);
         if (language) for (const step of allMasteryContent(candidate)) checkMasteryLanguage(language, stepLanguageFields(step));
@@ -490,7 +490,7 @@ Return {"sessions":[{"id":${id},"basic":{...},"application":{...},"reasoning":{.
         recovery: readCheck(session.recovery, 'recovery', topic.sources, seen) };
       return { result, questions: [...seen].filter((question) => !avoid.has(question)) };
     },
-    language ? languageSession : undefined,
+    language ? languageSession : masterySessionSchema(textbookOnly),
   );
   // Sessions are prepared a few at a time; one that repeats an earlier session is rebuilt with those questions to avoid.
   const drafts: Awaited<ReturnType<typeof buildSession>>[] = new Array(topics.length);
@@ -528,7 +528,7 @@ Return {"sessions":[{"id":${id},"basic":{...},"application":{...},"reasoning":{.
       }
       return { final: finalChecks, review: reviewChecks };
     },
-    language ? languageAssessment : undefined,
+    language ? languageAssessment : masteryAssessmentSchema(textbookOnly),
   );
   return { schema: ADAPTIVE_MASTERY_SCHEMA, concepts, practice, final, review };
 }

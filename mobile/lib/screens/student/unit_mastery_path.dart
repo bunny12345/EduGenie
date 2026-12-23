@@ -48,7 +48,7 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
   @override
   void initState() {
     super.initState();
-    _run();
+    _run(open: true);
   }
 
   @override
@@ -59,7 +59,7 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
     super.dispose();
   }
 
-  Future<void> _run([Map<String, dynamic>? action]) async {
+  Future<void> _run({Map<String, dynamic>? action, bool open = false}) async {
     if (_request != null) return;
     final token = _request = CancelToken();
     setState(() {
@@ -67,10 +67,16 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
       _busy = action != null;
     });
     try {
-      final path = await ref.read(chatApiServiceProvider).unitMasteryPath(
+      final api = ref.read(chatApiServiceProvider);
+      var path = await api.unitMasteryPath(
         widget.unit.id, action: action, cancelToken: token,
       );
       if (!mounted || token.isCancelled) return;
+      if (open && path == null) {
+        path = await api.unitMasteryPath(widget.unit.id, action: {'action': 'start'}, cancelToken: token);
+        if (!mounted || token.isCancelled) return;
+        if (path == null) throw StateError('Mastery Path returned no lesson.');
+      }
       if (path?['orchardCredited'] == true && !_creditNotified) {
         _creditNotified = true;
         ref.invalidate(orchardProvider);
@@ -158,7 +164,7 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
 
   void _submit(Map<String, dynamic> answer) {
     FocusScope.of(context).unfocus();
-    _run({'action': 'answer', 'version': _path?['version'], ...answer});
+    _run(action: {'action': 'answer', 'version': _path?['version'], ...answer});
   }
 
   Widget _card(List<Widget> children, {EdgeInsets padding = const EdgeInsets.all(16), Color color = _cardColor}) => Card(
@@ -489,15 +495,14 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
               ],
             ],
           ], padding: const EdgeInsets.fromLTRB(16, 12, 16, 14)),
+          if (!_ready && _error == null) Semantics(liveRegion: true, child: _card([
+            const Text('Your Mastery Path is being prepared', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+            const Text('Sam is getting your Unit lessons and practice ready. This can take a little while the first time.'),
+            const LinearProgressIndicator(color: _accent, backgroundColor: _track, semanticsLabel: 'Preparing your Mastery Path'),
+          ])),
           if (_error case final message?) _card([
             Semantics(liveRegion: true, child: Text(message, style: const TextStyle(color: Color(0xffffb9bd)))),
-            if (!_ready) OutlinedButton(onPressed: () => _run(), child: const Text('Refresh progress')),
-          ]),
-          if (_ready && path == null) _card([
-            const Text('From first steps to a final challenge', style: TextStyle(fontWeight: FontWeight.bold)),
-            const Text('Learn a short idea, practise it in a few ways, then take on a mixed challenge and a next-day review.'),
-            FilledButton(onPressed: _busy ? null : () => _run({'action': 'start'}),
-              child: Text(_busy ? 'Preparing your path…' : 'Start Mastery Path')),
+            if (!_ready) OutlinedButton(onPressed: () => _run(open: true), child: const Text('Retry Mastery Path')),
           ]),
           if (path?['mastered'] == true) _card([
             const Text('🏅 Unit Mastered', style: TextStyle(color: Color(0xff83e5ba), fontWeight: FontWeight.w800, fontSize: 22)),

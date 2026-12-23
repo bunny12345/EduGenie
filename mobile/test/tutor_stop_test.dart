@@ -42,6 +42,16 @@ class _Chat extends ChatApiService {
   final deltas = <void Function(String)?>[];
   final approvedReplies = <void Function(Map<String, dynamic>)?>[];
   final sent = <Map<String, dynamic>>[];
+  final masteryPreparations = <String>[];
+
+  @override
+  Future<Map<String, dynamic>?> unitMasteryPath(String lessonId, {
+    Map<String, dynamic>? action, CancelToken? cancelToken,
+  }) async {
+    expect(action, {'action': 'prepare'});
+    masteryPreparations.add(lessonId);
+    return null;
+  }
 
   @override
   Future<Map<String, dynamic>> sendChat({
@@ -194,6 +204,7 @@ void main() {
       await tester.tap(find.text('Plants').last);
       await tester.pump();
       await tester.pump();
+      expect(chat.masteryPreparations, ['unit']);
       expect(chat.requests, hasLength(1));
       expect(chat.sent.single['message'], contains('for the first time'));
       expect(container.read(tutorProvider).messages, isEmpty);

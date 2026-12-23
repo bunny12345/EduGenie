@@ -35,6 +35,8 @@ void main() {
   var gameTitle = 'Flashcards';
   var activeRequests = 0;
   var maximumRequests = 0;
+  var unitLessons = <Map<String, dynamic>>[];
+  var exams = <Map<String, dynamic>>[];
 
   setUp(() async {
     requests = [];
@@ -42,6 +44,8 @@ void main() {
     gameTitle = 'Flashcards';
     activeRequests = 0;
     maximumRequests = 0;
+    unitLessons = [];
+    exams = [];
     dio = Dio();
     dio.interceptors.add(InterceptorsWrapper(
       onRequest: (options, handler) async {
@@ -55,12 +59,13 @@ void main() {
             'success': true, 'score': 400, 'trees': <dynamic>[],
             'homework': [], 'tests': [], 'subjects': [], 'events': [],
             'resources': [], 'cards': [], 'tickets': [], 'lessons': [],
-            'nextOffset': null,
+            'nextOffset': null, 'path': null, 'exams': exams,
             'preferences': <String, dynamic>{}, 'summary': <String, dynamic>{},
             'devices': 0,
             'games': [
               {'gameKey': 'flashcards', 'title': gameTitle, 'status': 'live'},
             ],
+            if (options.path == '/curriculum/lessons') 'lessons': unitLessons,
           },
         ));
         activeRequests--;
@@ -263,6 +268,45 @@ void main() {
     expect(requests.length, greaterThan(16));
     expect(requests.every((request) => request.method == 'GET'), isTrue);
     expect(container.read(curriculumLessonsProvider('Science')).hasValue, isTrue);
+  });
+
+  for (final blocked in [false, true]) {
+    test('sign-in prepares every accessible Unit without selection (exam blocked: $blocked)', () async {
+      unitLessons = [
+        {'id': 'plants', 'title': 'Plants', 'subject': 'Science'},
+        {'id': 'light', 'title': 'Light', 'subject': 'Science'},
+      ];
+      if (blocked) exams = [{'testId': 'strict-exam'}];
+      await preloadStudentPages(container, () => true);
+      final posts = requests.where((request) => request.method != 'GET').toList();
+      expect(posts.map((request) => request.path).toList(), blocked ? [] : [
+        '/chat/mastery-path/plants?pathVersion=3',
+        '/chat/mastery-path/light?pathVersion=3',
+      ]);
+      expect(posts.every((request) => request.data['action'] == 'prepare'), isTrue);
+      expect(maximumRequests, lessThanOrEqualTo(2));
+    });
+  }
+
+  test('changing accounts during Mastery preparation cancels it and skips subsequent Units', () async {
+    unitLessons = [
+      {'id': 'plants', 'title': 'Plants', 'subject': 'Science'},
+      {'id': 'light', 'title': 'Light', 'subject': 'Science'},
+    ];
+    final posts = <RequestOptions>[];
+    dio.interceptors.insert(0, InterceptorsWrapper(
+      onRequest: (options, handler) {
+        if (options.method == 'POST') {
+          posts.add(options);
+          session.select('student-b');
+        }
+        handler.next(options);
+      },
+    ));
+    await preloadStudentPages(container, () => true);
+    expect(posts, hasLength(1));
+    expect(posts.single.path, contains('/plants?'));
+    expect(posts.single.cancelToken?.isCancelled, isTrue);
   });
 
   test('signing out releases retained page data', () async {

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -13,9 +15,10 @@ typedef _Path = Map<String, dynamic>;
 class _MasteryApi extends ChatApiService {
   _MasteryApi(super.client, this.path, [this.reply]);
 
-  _Path path;
+  _Path? path;
   final _Path Function(_Path action)? reply;
   final submitted = <_Path>[];
+  Completer<_Path?>? preparation;
 
   @override
   Future<_Path?> unitMasteryPath(String lessonId, {
@@ -24,6 +27,7 @@ class _MasteryApi extends ChatApiService {
     expect(lessonId, 'lenses');
     if (action == null) return path;
     submitted.add(action);
+    if (action['action'] == 'start' && preparation != null) return path = await preparation!.future;
     return path = reply!(action);
   }
 }
@@ -82,7 +86,7 @@ const _water = {
   ],
 };
 
-Future<_MasteryApi> _open(WidgetTester tester, _Path path, [_Path Function(_Path action)? reply]) async {
+Future<_MasteryApi> _open(WidgetTester tester, _Path? path, [_Path Function(_Path action)? reply]) async {
   tester.view.physicalSize = const Size(800, 3000);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
@@ -99,6 +103,46 @@ Future<_MasteryApi> _open(WidgetTester tester, _Path path, [_Path Function(_Path
 }
 
 void main() {
+  for (final outcome in ['ready', 'failed', 'closed']) {
+    testWidgets('preparation is visible until the path is $outcome', (tester) async {
+      final pending = Completer<_Path?>();
+      final api = _MasteryApi(ApiClient(), null)..preparation = pending;
+      await tester.pumpWidget(ProviderScope(
+        overrides: [chatApiServiceProvider.overrideWithValue(api)],
+        child: MaterialApp(home: Scaffold(body: UnitMasteryPath(
+          unit: const CurriculumLesson(id: 'lenses', title: 'Lenses', subject: 'Physics'),
+          onAskSam: () {},
+        ))),
+      ));
+      await tester.pump();
+      expect(find.text('Your Mastery Path is being prepared'), findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      expect(api.submitted.single, {'action': 'start'});
+      if (outcome == 'closed') await tester.pumpWidget(const SizedBox.shrink());
+      if (outcome == 'failed') {
+        pending.completeError(const MasteryPathRequestError('Could not prepare this path.', refresh: false));
+      } else {
+        pending.complete(_concept({}));
+      }
+      await tester.pumpAndSettle();
+      expect(find.text('Your Mastery Path is being prepared'), findsNothing);
+      if (outcome == 'failed') {
+        expect(find.text('Could not prepare this path.'), findsOneWidget);
+        expect(find.text('Retry Mastery Path'), findsOneWidget);
+      } else if (outcome == 'ready') {
+        expect(find.text('Mirrors bounce light back.'), findsOneWidget);
+      }
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('a new Unit starts automatically without a separate Start button', (tester) async {
+    final api = await _open(tester, null, (_) => _concept({}));
+    expect(api.submitted.single, {'action': 'start'});
+    expect(find.text('Mirrors bounce light back.'), findsOneWidget);
+    expect(find.text('Start Mastery Path'), findsNothing);
+  });
+
   testWidgets('a guided question keeps the session short and can reuse option wording', (tester) async {
     final path = {
       ..._concept({'question': 'Try a simpler example first.'}, turns: [

@@ -28,7 +28,7 @@ export default function UnitMasteryPath({ unit, preparePhoto, onAskSam, onOrchar
   const creditNotified = useRef(false);
   const request = useRef(null);
 
-  const run = useCallback(async (action) => {
+  const run = useCallback(async (action, open = false) => {
     if (request.current) return;
     const controller = new AbortController();
     request.current = controller;
@@ -36,13 +36,18 @@ export default function UnitMasteryPath({ unit, preparePhoto, onAskSam, onOrchar
     if (action) setBusy(true);
     try {
       let response = await unitMasteryPath(unit.id, controller.signal, action);
+      if (open && !response.path && !controller.signal.aborted) {
+        action = { action: 'start' };
+        response = await unitMasteryPath(unit.id, controller.signal, action);
+      }
       const deadline = Date.now() + 180_000;
       while (action?.action === 'start' && response.preparing && !controller.signal.aborted) {
-        if (Date.now() >= deadline) throw new Error('Your path is still being prepared. Try starting it again shortly.');
+        if (Date.now() >= deadline) throw new Error('Your path is still being prepared. Try again shortly.');
         await waitForPreparation(controller.signal);
         if (!controller.signal.aborted) response = await unitMasteryPath(unit.id, controller.signal, action);
       }
       if (controller.signal.aborted) return;
+      if (open && !response.path) throw new Error('Could not open Mastery Path. Try again.');
       setPath(response.path);
       if (action?.action === 'answer') {
         setAnswer('');
@@ -71,7 +76,7 @@ export default function UnitMasteryPath({ unit, preparePhoto, onAskSam, onOrchar
   }, []);
 
   useEffect(() => {
-    run();
+    run(undefined, true);
     return cancel;
   }, [run, cancel]);
 
@@ -117,13 +122,13 @@ export default function UnitMasteryPath({ unit, preparePhoto, onAskSam, onOrchar
             : path.mastered ? `All ${path.total} steps passed` : `Step ${Math.min(path.completed + 1, path.total)} of ${path.total}`}</small>
         </div>}
       </header>
-      {error && <p role="alert" className="eg-mastery-error">{error}</p>}
-      {path === undefined && error && <button type="button" onClick={() => run()}>Refresh progress</button>}
-      {path === null && <div className="eg-mastery-card eg-mastery-start">
-        <h5>Learn it in small steps</h5>
-        <p>Learn a short idea, practise it in a few ways, then take on a mixed challenge and a next-day review.</p>
-        <button type="button" className="eg-mastery-primary" disabled={busy} onClick={() => run({ action: 'start' })}>{busy ? 'Preparing your path…' : 'Start Mastery Path'}</button>
+      {!path && !error && <div className="eg-mastery-card" role="status">
+        <h5>Your Mastery Path is being prepared</h5>
+        <p>Sam is getting your Unit lessons and practice ready. This can take a little while the first time.</p>
+        <progress aria-label="Preparing your Mastery Path" />
       </div>}
+      {error && <p role="alert" className="eg-mastery-error">{error}</p>}
+      {!path && error && <button type="button" onClick={() => run(undefined, true)}>Retry Mastery Path</button>}
       {path?.mastered && <div className="eg-mastery-card" role="status">
         <h5>🏅 Unit Mastered</h5>
         <p>{session ? `You passed the concept practice, mixed challenge and next-day review for ${unit.title}.`

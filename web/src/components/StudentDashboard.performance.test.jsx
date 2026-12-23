@@ -31,6 +31,7 @@ beforeEach(() => {
   api.getProgress.mockResolvedValue({ subjectScores: [] });
   api.getTests.mockResolvedValue({ tests: [] });
   api.getExamAccess.mockResolvedValue({ exams: [] });
+  api.unitMasteryPath.mockResolvedValue({ success: true, path: null });
   api.getLibrary.mockResolvedValue({ resources: [] });
   api.getCalendar.mockResolvedValue({ events: [] });
   api.getSettings.mockResolvedValue({ prefs: {} });
@@ -89,6 +90,7 @@ test('Stop discards a late reply without interrupting the next tutor request', a
     fireEvent.click(await screen.findByRole('option', { name: 'Science' }));
     fireEvent.click(await screen.findByRole('option', { name: 'Plants' }));
     const input = await screen.findByPlaceholderText(/Ask about Plants/);
+    expect(api.unitMasteryPath.mock.calls.map(([id, , action]) => [id, action])).toEqual([['unit', { action: 'prepare' }]]);
     fireEvent.change(input, { target: { value: 'First question' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send', exact: true }));
     expect(await screen.findByRole('button', { name: 'Stop' })).toBeInTheDocument();
@@ -575,8 +577,13 @@ test('a strict test saves answers then freezes both answers and submission after
   }
 });
 
-test('slower student pages are preloaded quietly after sign-in and handed to the page', async () => {
+test.each([false, true])('sign-in preloads pages and prepares Unit Mastery without selection (exam blocked: %s)', async (blocked) => {
   jest.useFakeTimers();
+  api.getExamAccess.mockResolvedValue({ exams: blocked ? [{ testId: 'strict-exam' }] : [] });
+  api.listCurriculumLessons.mockResolvedValue({ success: true, lessons: [
+    { id: 'plants', title: 'Plants', subject: 'Science' },
+    { id: 'light', title: 'Light', subject: 'Science' },
+  ] });
   const report = { success: true, score: 400 };
   api.getOrchard.mockResolvedValue({ success: true, trees: [{ subjectKey: 'science' }] });
   api.getOrchardTree.mockResolvedValue({ success: true, subjectKey: 'science' });
@@ -585,13 +592,41 @@ test('slower student pages are preloaded quietly after sign-in and handed to the
   const { unmount } = render(<StudentDashboard studentId="student" onLogout={() => {}} />);
   try {
     expect(api.getLearningScore).not.toHaveBeenCalled();
+    await act(async () => {});
     await act(async () => { jest.advanceTimersByTime(1500); });
     expect(api.getOrchard).toHaveBeenCalledWith('student');
     expect(api.getOrchardTree).toHaveBeenCalledWith('student', 'science');
     expect(api.getLearningScore).toHaveBeenCalledWith('student');
     expect(api.getGamesCatalog).toHaveBeenCalledTimes(1);
+    expect(api.unitMasteryPath.mock.calls.map(([id, , action]) => [id, action])).toEqual(blocked ? [] : [
+      ['plants', { action: 'prepare' }], ['light', { action: 'prepare' }],
+    ]);
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Progress', exact: true })); });
     expect(StudentProgress.mock.calls.at(-1)[0].initialData).toBe(report);
+  } finally {
+    unmount();
+    jest.clearAllTimers();
+    jest.useRealTimers();
+  }
+});
+
+test('closing the student portal cancels Mastery preparation and does not request the next Unit', async () => {
+  jest.useFakeTimers();
+  api.listCurriculumLessons.mockResolvedValue({ lessons: [
+    { id: 'plants', subject: 'Science' }, { id: 'light', subject: 'Science' },
+  ] });
+  let finish;
+  api.unitMasteryPath.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+  const { unmount } = render(<StudentDashboard studentId="student" onLogout={() => {}} />);
+  try {
+    await act(async () => {});
+    await act(async () => { jest.advanceTimersByTime(1500); });
+    expect(api.unitMasteryPath).toHaveBeenCalledTimes(1);
+    const signal = api.unitMasteryPath.mock.calls[0][1];
+    unmount();
+    expect(signal.aborted).toBe(true);
+    await act(async () => { finish({ success: true, path: null }); });
+    expect(api.unitMasteryPath).toHaveBeenCalledTimes(1);
   } finally {
     unmount();
     jest.clearAllTimers();

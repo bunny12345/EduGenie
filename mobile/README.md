@@ -78,6 +78,13 @@ Rebuild the app to load this change; it does not update installed releases.
 
 Each selected Unit also offers **Ask Sam** and **Mastery Path**. Mastery Path
 uses the same server-side progress as the website, independent of Ask Sam.
+The sign-in page preload queue discovers accessible Units and quietly prepares
+their shared lessons, without waiting for Unit selection or starting progress.
+Requests respect exam restrictions, account changes and portal disposal.
+Opening Mastery Path
+resumes progress or opens the first lesson without a separate Start button.
+A preparation card explains when Sam is still getting the lessons ready;
+failures show an error and retry control rather than an empty panel.
 Students may type or attach a photo of handwritten work and must pass each
 concept check and the final challenge for the Unit Mastered badge. Only a
 completed path contributes to its Unit's Orchard roots. Raw photos are not

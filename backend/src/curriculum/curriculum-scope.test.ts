@@ -4,7 +4,7 @@ import type { SupabaseService } from '../supabase.service';
 import { LlmService } from '../llm/llm.service';
 import { prepareMasteryTemplate } from '../chat/mastery-path';
 import { SAM_LANGUAGES } from '../chat/sam-languages';
-import { languageAssessment, languageSession } from '../chat/mastery-language';
+import { languageAssessment, languageSession, masteryAssessmentSchema, masterySessionSchema } from '../chat/mastery-language';
 import { assertManagedUnitAccess, managedSchoolUnits, visibleManagedDecks } from './curriculum-scope';
 
 function fixture() {
@@ -98,7 +98,8 @@ test('school provisioning prepares games and reuses shared Mastery Path material
   let correctedOutline = false;
   let rebuiltWithAvoid = false;
   let generated = 0;
-  const llm = { query: async (messages: { content: string }[], options: { responseFormat?: string }) => {
+  const correctedTypes = new Set<string>();
+  const llm = { query: async (messages: { content: string }[], options: { responseFormat?: string; jsonSchema?: object }) => {
     generated++;
     const instructions = messages[0].content;
     assert.equal(options.responseFormat, 'json');
@@ -117,14 +118,18 @@ test('school provisioning prepares games and reuses shared Mastery Path material
         .map((title, i) => ({ title, objective: `Understand ${title}.`, covers: [i + 1] })) });
     }
     if (instructions.includes('BUILD MASTERY SESSIONS')) {
+      assert.deepEqual(options.jsonSchema, masterySessionSchema(false), 'non-language checks must use a strict grading schema');
       assert.equal(input.topics.length, 1, 'each session is generated separately');
+      const invalid = input.topics[0].id === 1 && !correctedTypes.has(input.subject);
+      if (invalid) correctedTypes.add(input.subject);
       // Session 2 first repeats session 1's application question, so it must be rebuilt with questions to avoid.
       const repeat = input.subject !== 'Computing' && input.topics[0].id === 2 && !input.avoidQuestions;
       if (input.avoidQuestions) rebuiltWithAvoid = input.avoidQuestions.length > 0;
       return JSON.stringify({ sessions: input.topics.map(({ id, excerpts }: { id: number; excerpts: { id: number }[] }) => ({
         id,
         basic: { ...check(`basics ${id}`, 'textbook'), teach: 'A fraction represents part of a whole.',
-          points: ['Count equal parts.', 'Count the selected parts.'], example: 'One slice out of two is one half.', sourceIndex: excerpts[0].id },
+          points: ['Count equal parts.', 'Count the selected parts.'], example: 'One slice out of two is one half.', sourceIndex: excerpts[0].id,
+          ...(invalid ? { type: 'expression' } : {}) },
         application: { ...check(`application ${repeat ? 1 : id}`, 'scenario'), sourceIndex: excerpts[0].id },
         reasoning: { ...check(`reasoning ${id}`, 'textbook'), sourceIndex: excerpts[0].id },
         recovery: { title: 'Pick one', question: `Which is half ${id}?`, type: 'multiple_choice', options: ['1/2', '1/3', '2/3'], correct: 'A',
@@ -132,6 +137,7 @@ test('school provisioning prepares games and reuses shared Mastery Path material
       })) });
     }
     assert.match(instructions, /BUILD MASTERY ASSESSMENTS/);
+    assert.deepEqual(options.jsonSchema, masteryAssessmentSchema(false));
     assert.equal(input.earlierQuestions.length, selected.length * 4);
     return JSON.stringify({ final: [check('final one', 'textbook'), check('final two', 'scenario')],
       review: [check('review one', 'textbook'), check('review two', 'scenario'), check('review three', 'textbook')] });
@@ -144,6 +150,7 @@ test('school provisioning prepares games and reuses shared Mastery Path material
   assert.equal(templates.length, 2);
   assert.deepEqual(mappedExcerpts, Array.from({ length: 25 }, (_, i) => i + 1), 'the concept map sees every indexed excerpt');
   assert.equal(correctedOutline, true, 'an outline that skips a mapped objective is rejected and corrected');
+  assert.equal(correctedTypes.size, 2, 'invalid basic types are corrected for both Units before caching');
   assert.equal(rebuiltWithAvoid, true, 'a session repeating an earlier question is rebuilt with questions to avoid');
   const plans = templates as { plan: { concepts: unknown[]; practice: { recovery: { type: string; options: string[]; correct: number } }[]; final: unknown[]; review: unknown[] } }[];
   for (const { recovery } of plans.flatMap(({ plan }) => plan.practice)) {
