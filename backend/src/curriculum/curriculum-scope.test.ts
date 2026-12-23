@@ -95,7 +95,7 @@ test('school provisioning prepares games and reuses shared Mastery Path material
   });
   const titles = ['Equal parts', 'Comparing fractions', 'Equivalent fractions', 'Fraction sums'];
   const mappedExcerpts: number[] = [];
-  let correctedOutline = false;
+  let outlineRequests = 0;
   let rebuiltWithAvoid = false;
   let generated = 0;
   const correctedTypes = new Set<string>();
@@ -113,8 +113,8 @@ test('school provisioning prepares games and reuses shared Mastery Path material
       return JSON.stringify({ topics: section.map((title) => ({ title, objective: `Understand ${title}.`, sources: [source] })) });
     }
     if (instructions.includes('ORGANIZE UNIT CONCEPTS')) {
-      correctedOutline = instructions.includes('Every mapped concept ID must be covered');
-      return JSON.stringify({ topics: (correctedOutline ? selected : selected.slice(0, 3))
+      outlineRequests++;
+      return JSON.stringify({ topics: selected.slice(0, 3)
         .map((title, i) => ({ title, objective: `Understand ${title}.`, covers: [i + 1] })) });
     }
     if (instructions.includes('BUILD MASTERY SESSIONS')) {
@@ -149,10 +149,13 @@ test('school provisioning prepares games and reuses shared Mastery Path material
   assert.deepEqual(calls.sort(), ['cards:extra', 'cards:shared', 'quiz:extra', 'quiz:shared']);
   assert.equal(templates.length, 2);
   assert.deepEqual(mappedExcerpts, Array.from({ length: 25 }, (_, i) => i + 1), 'the concept map sees every indexed excerpt');
-  assert.equal(correctedOutline, true, 'an outline that skips a mapped objective is rejected and corrected');
+  assert.equal(outlineRequests, 1, 'omitted objectives are retained without repeatedly asking the model for the same outline');
   assert.equal(correctedTypes.size, 2, 'invalid basic types are corrected for both Units before caching');
   assert.equal(rebuiltWithAvoid, true, 'a session repeating an earlier question is rebuilt with questions to avoid');
-  const plans = templates as { plan: { concepts: unknown[]; practice: { recovery: { type: string; options: string[]; correct: number } }[]; final: unknown[]; review: unknown[] } }[];
+  const plans = templates as { plan: { concepts: { title: string; source: string }[]; practice: { recovery: { type: string; options: string[]; correct: number } }[]; final: unknown[]; review: unknown[] } }[];
+  const complete = plans.find(({ plan }) => plan.concepts.length === titles.length)!.plan;
+  assert.deepEqual(complete.concepts.map(({ title }) => title), titles, 'the omitted skill is still taught');
+  assert.match(complete.concepts.at(-1)!.source, /page 25/, 'the retained skill keeps its original source');
   for (const { recovery } of plans.flatMap(({ plan }) => plan.practice)) {
     assert.equal(recovery.type, 'choice', 'common check-type synonyms are normalised');
     assert.equal(recovery.options[recovery.correct], '1/2', 'a lettered answer key maps to the right option after shuffling');

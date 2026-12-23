@@ -18,7 +18,7 @@ import { normalizeSubjectKey } from '../orchard/orchard.constants';
 import { SAM_WRITING_POLICY, isLanguageOnlyRequest, isLanguageSubject, speechLanguageName, spokenLanguage, teachingRequest, writtenTutorHistory, writtenTutorRequest } from './sam-languages';
 import { describeSpeechMismatch, encodeRealtimeMp3, generateRealtimePcm, pcmToWav, speechMatchesScript, spokenWords } from './realtime-sam-voice';
 import { ElevenLabsVoiceConfig, elevenLabsLanguage, elevenLabsSpeechText, elevenLabsSpeed, elevenLabsVoiceConfig, requestElevenLabsSpeech } from './elevenlabs-sam-voice';
-import { ADAPTIVE_MASTERY_SCHEMA, allMasteryContent, cachedMasteryTemplate, gradeQuickCheck, isQuickCheck, masteryAdvance, masteryNeedsLanguageRepair, masteryPosition, masteryRedirect, masterySafety, masteryStyle, masteryText, masteryUntouchedLegacy, masteryView, MasteryRow, prepareMasteryTemplate, readMasteryVerdict } from './mastery-path';
+import { ADAPTIVE_MASTERY_SCHEMA, allMasteryContent, cachedMasteryTemplate, gradeQuickCheck, isQuickCheck, masteryAdvance, masteryNeedsLanguageRepair, masteryPosition, masteryRedirect, masterySafety, masteryStyle, masteryText, masteryUntouchedLegacy, masteryView, MasteryRow, prepareMasteryTemplate, prioritizeMasteryTemplate, readMasteryVerdict } from './mastery-path';
 import { masteryLanguage } from './mastery-language';
 
 type QuickClassContext = {
@@ -470,7 +470,8 @@ export class ChatService {
 
   private readonly masteryPreparation = new Map<string, { failed?: boolean }>();
 
-  private async prepareAdaptiveStart(unit: Parameters<typeof prepareMasteryTemplate>[2]) {
+  private async prepareAdaptiveStart(unit: Parameters<typeof prepareMasteryTemplate>[2], interactive = true) {
+    if (interactive) prioritizeMasteryTemplate(unit.id);
     const key = `${unit.id}:${unit.class_name}`;
     const running = this.masteryPreparation.get(key);
     if (running?.failed) {
@@ -482,7 +483,7 @@ export class ChatService {
     if (this.masteryPreparation.has(key)) return null;
     const status: { failed?: boolean } = {};
     this.masteryPreparation.set(key, status);
-    void prepareMasteryTemplate(this.db, this.llm, unit, true).then(() => {
+    void prepareMasteryTemplate(this.db, this.llm, unit, true, interactive).then(() => {
       this.masteryPreparation.delete(key);
     }, (error: unknown) => {
       console.warn('Adaptive Mastery Path preparation failed', { lessonId: unit.id, reason: error instanceof Error ? error.message : 'Unknown error' });
@@ -517,7 +518,7 @@ export class ChatService {
     if (preparingOnly) {
       signal.throwIfAborted();
       const needsTemplate = !row || masteryUntouchedLegacy(row, adaptive, unit.subject) || masteryNeedsLanguageRepair(row, unit.subject);
-      if (needsTemplate) await this.prepareAdaptiveStart({ ...unit, class_name: unit.class_name || className });
+      if (needsTemplate) await this.prepareAdaptiveStart({ ...unit, class_name: unit.class_name || className }, false);
       return { success: true, path: null };
     }
     if (row?.completed_at || (row && body.action === 'start')) {

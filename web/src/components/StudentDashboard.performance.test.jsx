@@ -610,6 +610,51 @@ test.each([false, true])('sign-in preloads pages and prepares Unit Mastery witho
   }
 });
 
+test('sign-in prepares Units even while unrelated page preloads are still pending', async () => {
+  jest.useFakeTimers();
+  let finishOrchard;
+  let finishReport;
+  api.getOrchard.mockImplementation(() => new Promise((resolve) => { finishOrchard = resolve; }));
+  api.getLearningScore.mockImplementation(() => new Promise((resolve) => { finishReport = resolve; }));
+  api.listCurriculumLessons.mockResolvedValue({ lessons: [{ id: 'plants', subject: 'Science' }] });
+  const { unmount } = render(<StudentDashboard studentId="student" onLogout={() => {}} />);
+  try {
+    await act(async () => {});
+    await act(async () => { jest.advanceTimersByTime(1500); });
+    expect(api.unitMasteryPath).toHaveBeenCalledWith('plants', expect.any(AbortSignal), { action: 'prepare' });
+  } finally {
+    unmount();
+    await act(async () => {
+      finishOrchard?.({ success: true, trees: [] });
+      finishReport?.({ success: true });
+    });
+    jest.clearAllTimers();
+    jest.useRealTimers();
+  }
+});
+
+test('sign-in preparation resumes when a background tab becomes visible', async () => {
+  jest.useFakeTimers();
+  const visibility = jest.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+  api.listCurriculumLessons.mockResolvedValue({ lessons: [{ id: 'plants', subject: 'Science' }] });
+  const { unmount } = render(<StudentDashboard studentId="student" onLogout={() => {}} />);
+  try {
+    await act(async () => {});
+    await act(async () => { jest.advanceTimersByTime(1500); });
+    expect(api.unitMasteryPath).not.toHaveBeenCalled();
+    visibility.mockReturnValue('visible');
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(api.unitMasteryPath).toHaveBeenCalledTimes(1);
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(api.unitMasteryPath).toHaveBeenCalledTimes(1);
+  } finally {
+    unmount();
+    visibility.mockRestore();
+    jest.clearAllTimers();
+    jest.useRealTimers();
+  }
+});
+
 test('closing the student portal cancels Mastery preparation and does not request the next Unit', async () => {
   jest.useFakeTimers();
   api.listCurriculumLessons.mockResolvedValue({ lessons: [

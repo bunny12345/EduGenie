@@ -33,14 +33,22 @@ original completion rules.
 Adaptive templates use a revision key and the existing JSON columns; no
 additional migration is required. Curriculum publishing and school provisioning
 prepare shared templates ahead of time. After student sign-in, the existing
-quiet two-worker page preload queue discovers accessible curriculum Units and sends
+quiet two-worker page preload queue prioritizes discovering accessible curriculum Units and sends
 `POST /chat/mastery-path/:lessonId?pathVersion=3` with `{"action":"prepare"}` to
 warm missing shared templates without opening or updating student progress.
 No Unit selection is needed. Exam restrictions, account changes and portal
 teardown stop further preparation requests; selecting a Unit remains a fallback.
+Web preparation resumes when a hidden tab becomes visible. Shared generation
+runs at most two Units at a time per backend process; an opened Unit moves
+ahead of queued background work without duplicating an existing job.
 Opening Mastery Path resumes the saved path or starts one automatically. For a
 cold template, start can return `preparing: true` and a null `path`; the clients
-retry while preparation finishes. Installed legacy clients can keep using legacy
+retry while preparation finishes, backing off from three-second to ten-second
+polling rather than reporting a generation failure after three minutes.
+Closing the panel cancels polling; actual request failures still show a retry.
+First-time generation is not instant, especially for large Units or a cold
+curriculum; only completed templates are cached and reused.
+Installed legacy clients can keep using legacy
 paths but need an update (or the website) for an adaptive path.
 While a student has Mastery Path open, both clients show an explicit preparation
 card with an indeterminate indicator until the first lesson is ready. A failed
@@ -56,6 +64,9 @@ as required by OpenAI's JSON response mode. Each concept session is generated
 in its own request (up to three at a time); validation errors name the exact
 field so up to two corrective retries can fix it, and a session that repeats
 an earlier question is rebuilt with those questions to avoid.
+If concept organization omits mapped objectives, the server logs the omission
+and retains those original, source-linked sessions. No skill is dropped and
+the whole Unit no longer fails solely because the organizer skipped an ID.
 
 Language Units use strict OpenAI response schemas for concept practice,
 mixed checks, next-day review and legacy bite-size plans. Teaching and

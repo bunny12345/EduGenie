@@ -103,6 +103,55 @@ Future<_MasteryApi> _open(WidgetTester tester, _Path? path, [_Path Function(_Pat
 }
 
 void main() {
+  for (final close in [false, true]) {
+    testWidgets('Mastery preparation backs off without a false timeout and ${close ? 'cancels' : 'finishes'}', (tester) async {
+      final dio = Dio();
+      final token = CancelToken();
+      var requests = 0;
+      var ready = false;
+      var finished = false;
+      final path = {'version': 0, 'concepts': ['Leaves']};
+      dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+        requests++;
+        handler.resolve(Response(requestOptions: options, statusCode: 200,
+          data: {'success': true, 'path': ready ? path : null, 'preparing': !ready}));
+      }));
+      final request = ChatApiService(ApiClient(dio: dio)).unitMasteryPath(
+        'queued-unit', action: {'action': 'start'}, cancelToken: token,
+      ).whenComplete(() => finished = true);
+      try {
+        await tester.pump();
+        for (var poll = 0; poll < 20; poll++) {
+          await tester.pump(const Duration(seconds: 3));
+        }
+        expect(requests, 21);
+        await tester.pump(const Duration(seconds: 3));
+        expect(requests, 21, reason: 'long preparation reduces request frequency');
+        for (var poll = 0; poll < 16; poll++) {
+          await tester.pump(const Duration(seconds: 10));
+        }
+        expect(finished, isFalse);
+        if (close) {
+          final cancelled = expectLater(request, throwsA(isA<DioException>().having(CancelToken.isCancel, 'cancelled', isTrue)));
+          token.cancel();
+          await tester.pump();
+          await cancelled;
+          final count = requests;
+          await tester.pump(const Duration(seconds: 10));
+          expect(requests, count);
+        } else {
+          ready = true;
+          await tester.pump(const Duration(seconds: 10));
+          expect(await request, path);
+        }
+      } finally {
+        token.cancel();
+        await tester.pump(const Duration(seconds: 10));
+        dio.close(force: true);
+      }
+    });
+  }
+
   for (final outcome in ['ready', 'failed', 'closed']) {
     testWidgets('preparation is visible until the path is $outcome', (tester) async {
       final pending = Completer<_Path?>();

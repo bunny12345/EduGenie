@@ -288,6 +288,27 @@ void main() {
     });
   }
 
+  test('sign-in prepares Units before unrelated page preloads finish', () async {
+    unitLessons = [{'id': 'plants', 'title': 'Plants', 'subject': 'Science'}];
+    final otherPages = Completer<void>();
+    dio.interceptors.insert(0, InterceptorsWrapper(
+      onRequest: (options, handler) async {
+        if (options.path == '/orchard' || options.path == '/progress/learning-score') {
+          await otherPages.future;
+        }
+        handler.next(options);
+      },
+    ));
+    final pending = preloadStudentPages(container, () => true);
+    try {
+      await pumpEventQueue();
+      expect(requests.any((request) => request.path == '/chat/mastery-path/plants?pathVersion=3'), isTrue);
+    } finally {
+      otherPages.complete();
+      await pending;
+    }
+  });
+
   test('changing accounts during Mastery preparation cancels it and skips subsequent Units', () async {
     unitLessons = [
       {'id': 'plants', 'title': 'Plants', 'subject': 'Science'},

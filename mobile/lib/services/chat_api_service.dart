@@ -34,7 +34,7 @@ class ChatApiService {
   }) async {
     final url = '/chat/mastery-path/${Uri.encodeComponent(lessonId)}?pathVersion=3';
     try {
-      final timer = Stopwatch()..start();
+      var preparationPolls = 0;
       while (true) {
         _checkCancelled(cancelToken);
         final response = action == null
@@ -47,13 +47,9 @@ class ChatApiService {
         if (action?['action'] != 'start' || data['preparing'] != true) {
           return data['path'] as Map<String, dynamic>?;
         }
-        if (timer.elapsed >= const Duration(minutes: 3)) {
-          throw const MasteryPathRequestError(
-            'Your path is still being prepared. Try again shortly.',
-            refresh: false,
-          );
-        }
-        final pause = Future<void>.delayed(const Duration(seconds: 3));
+        final pause = Future<void>.delayed(Duration(
+          seconds: preparationPolls++ < 20 ? 3 : 10,
+        ));
         if (cancelToken == null) {
           await pause;
         } else {

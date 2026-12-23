@@ -39,33 +39,6 @@ Future<void> preloadStudentPages(
   }
 
   final tasks = <(String, Future<void> Function())>[
-    ('orchard', () => warm(orchardProvider)),
-    ('learning report', () => warm(learningScoreProvider)),
-    ('games', () => warm(gamesCatalogProvider)),
-    ('homework', () => warm(homeworkProvider)),
-    ('tests', () => warm(testsProvider)),
-    ('progress', () => warm(progressProvider)),
-    ('calendar', () => warm(calendarEventsProvider)),
-    ('library', () => warm(libraryProvider)),
-    ('rewards', () => warm(rewardsProvider)),
-    ('settings', () => warm(settingsProvider)),
-    ('report cards', () => warm(reportCardsProvider)),
-    ('attendance', () => warm(studentAttendanceProvider)),
-    ('leave requests', () => warm(studentLeaveProvider)),
-    ('timetable', () => warm(studentTimetableProvider(null))),
-    ('notifications', () => warm(notificationPreviewProvider)),
-    ('support requests', () => warm(studentSupportTicketsProvider)),
-    ('flashcard units', () => warm(flashcardOverviewProvider)),
-    ('quiz units', () => warm(quizRushOverviewProvider)),
-    (
-      'tree detail',
-      () async {
-        final trees = container.read(orchardProvider).value?.trees;
-        if (trees != null && trees.isNotEmpty) {
-          await warm(orchardTreeProvider(trees.first.subjectKey));
-        }
-      },
-    ),
     (
       'curriculum units',
       () async {
@@ -100,6 +73,33 @@ Future<void> preloadStudentPages(
               }
             }
           }
+        }
+      },
+    ),
+    ('orchard', () => warm(orchardProvider)),
+    ('learning report', () => warm(learningScoreProvider)),
+    ('games', () => warm(gamesCatalogProvider)),
+    ('homework', () => warm(homeworkProvider)),
+    ('tests', () => warm(testsProvider)),
+    ('progress', () => warm(progressProvider)),
+    ('calendar', () => warm(calendarEventsProvider)),
+    ('library', () => warm(libraryProvider)),
+    ('rewards', () => warm(rewardsProvider)),
+    ('settings', () => warm(settingsProvider)),
+    ('report cards', () => warm(reportCardsProvider)),
+    ('attendance', () => warm(studentAttendanceProvider)),
+    ('leave requests', () => warm(studentLeaveProvider)),
+    ('timetable', () => warm(studentTimetableProvider(null))),
+    ('notifications', () => warm(notificationPreviewProvider)),
+    ('support requests', () => warm(studentSupportTicketsProvider)),
+    ('flashcard units', () => warm(flashcardOverviewProvider)),
+    ('quiz units', () => warm(quizRushOverviewProvider)),
+    (
+      'tree detail',
+      () async {
+        final trees = container.read(orchardProvider).value?.trees;
+        if (trees != null && trees.isNotEmpty) {
+          await warm(orchardTreeProvider(trees.first.subjectKey));
         }
       },
     ),

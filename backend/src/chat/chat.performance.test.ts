@@ -20,7 +20,7 @@ import { LocalFeedService } from '../shared/local-feed.service';
 import { SchoolworkStatusService } from './schoolwork-status.service';
 import { LearningScoreService } from '../progress/learning-score.service';
 import { SAM_LANGUAGES } from './sam-languages';
-import { allMasteryContent, cachedMasteryTemplate, prepareMasteryTemplate, type MasteryPlan } from './mastery-path';
+import { allMasteryContent, cachedMasteryTemplate, prepareMasteryTemplate, prioritizeMasteryTemplate, type MasteryPlan } from './mastery-path';
 import { masteryAssessmentSchema, masteryBiteSizeSchema, masterySessionSchema } from './mastery-language';
 import { RequestPerformance, RequestPerformanceInterceptor } from '../shared/request-performance';
 import { CurriculumMaterialCache } from '../shared/curriculum-material-cache';
@@ -612,6 +612,62 @@ test('preloading shares one adaptive template job without starting student progr
   assert.equal(response.path?.total, 8);
   assert.equal(maps, 1);
   assert.equal(f.tables.unit_mastery_templates.length, 1);
+});
+
+test('shared preparation runs two Units at a time, prioritizes an opened Unit, and releases failed slots', async () => {
+  const f = fixture();
+  const ids = ['active-a', 'active-b', 'background', 'opened'];
+  const gates = new Map(ids.map((id) => [id, deferred()]));
+  const started: string[] = [];
+  const waitForStarts = async (count: number) => {
+    for (let attempt = 0; started.length < count && attempt < 100; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  };
+  f.tables.lesson_chunks = ids.map((id) => ({ id, lesson_id: id, document_id: id, chunk_text: 'Leaves capture sunlight.' }));
+  f.tables.lesson_documents = ids.map((id) => ({ id, lesson_id: id, file_name: `${id}.pdf` }));
+  const check = (title: string, kind = 'textbook') => ({
+    title, question: `${title}?`, sourceIndex: 1, kind, type: 'number', answer: 1, hint: 'Think.', explain: 'That fits.',
+  });
+  f.llm.query = async (messages) => {
+    assert(Array.isArray(messages));
+    const prompt = messages[0].content;
+    const input = JSON.parse(messages[1].content);
+    if (prompt.includes('MAP UNIT CONCEPTS')) {
+      started.push(input.unit);
+      await gates.get(input.unit)!.promise;
+      if (input.unit === 'active-a') throw new Error('simulated preparation failure');
+      return JSON.stringify({ topics: [{ title: 'Leaves', objective: 'Explain leaves.', sources: [1] }] });
+    }
+    if (prompt.includes('BUILD MASTERY SESSIONS')) {
+      return JSON.stringify({ sessions: [{ id: 1, basic: { ...check('Basic'), teach: 'Leaves capture light.',
+        points: ['Light reaches the leaf.', 'The leaf makes food.'], example: 'A plant grows by the window.' },
+        application: check('Apply', 'scenario'), reasoning: check('Reason'), recovery: check('Try again') }] });
+    }
+    return JSON.stringify({ final: [check('Mixed one'), check('Mixed two', 'scenario')],
+      review: [check('Later one'), check('Later two', 'scenario'), check('Later three')] });
+  };
+  const unit = (id: string) => ({ id, title: id, subject: 'Science', class_name: 'Class 8' });
+  const jobs = ids.map((id) => prepareMasteryTemplate(f.db, f.llm, unit(id), true));
+  const settled = Promise.allSettled(jobs);
+  try {
+    await waitForStarts(2);
+    assert.deepEqual(started, ['active-a', 'active-b'], 'a long first Unit must not block every other Unit');
+    prioritizeMasteryTemplate('opened');
+    const shared = prepareMasteryTemplate(f.db, f.llm, unit('opened'), true, true);
+    gates.get('active-a')!.resolve();
+    await assert.rejects(jobs[0], /simulated preparation failure/);
+    await waitForStarts(3);
+    assert.deepEqual(started, ['active-a', 'active-b', 'opened'], 'opening a queued Unit moves it ahead of login warming');
+    gates.get('opened')!.resolve();
+    await shared;
+    await waitForStarts(4);
+    assert.deepEqual(started, ['active-a', 'active-b', 'opened', 'background']);
+  } finally {
+    gates.forEach((gate) => gate.resolve());
+    await settled;
+  }
+  assert.equal(f.tables.unit_mastery_templates.length, 3, 'a failed draft is not cached and a shared job is not duplicated');
 });
 
 test('adaptive Mastery resumes guided practice and awards credit only after the timed review', async () => {

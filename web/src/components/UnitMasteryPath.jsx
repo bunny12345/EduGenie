@@ -4,7 +4,7 @@ import MasteryVisual from './MasteryVisual';
 
 const LETTERS = ['A', 'B', 'C', 'D'];
 
-function waitForPreparation(signal) {
+function waitForPreparation(signal, delay) {
   return new Promise((resolve) => {
     if (signal.aborted) { resolve(); return; }
     const done = () => {
@@ -12,7 +12,7 @@ function waitForPreparation(signal) {
       signal.removeEventListener('abort', done);
       resolve();
     };
-    const timer = setTimeout(done, 3000);
+    const timer = setTimeout(done, delay);
     signal.addEventListener('abort', done, { once: true });
   });
 }
@@ -40,10 +40,9 @@ export default function UnitMasteryPath({ unit, preparePhoto, onAskSam, onOrchar
         action = { action: 'start' };
         response = await unitMasteryPath(unit.id, controller.signal, action);
       }
-      const deadline = Date.now() + 180_000;
+      const preparingSince = Date.now();
       while (action?.action === 'start' && response.preparing && !controller.signal.aborted) {
-        if (Date.now() >= deadline) throw new Error('Your path is still being prepared. Try again shortly.');
-        await waitForPreparation(controller.signal);
+        await waitForPreparation(controller.signal, Date.now() - preparingSince < 60_000 ? 3000 : 10_000);
         if (!controller.signal.aborted) response = await unitMasteryPath(unit.id, controller.signal, action);
       }
       if (controller.signal.aborted) return;

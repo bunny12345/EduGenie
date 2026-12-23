@@ -59,6 +59,32 @@ test('opening a Unit still being prepared polls automatically until the first le
   }
 });
 
+test('queued preparation stays pending beyond three minutes and stops polling when closed', async () => {
+  jest.useFakeTimers();
+  unitMasteryPath.mockReset()
+    .mockResolvedValueOnce({ path: null })
+    .mockResolvedValue({ path: null, preparing: true });
+  const { unmount } = render(<UnitMasteryPath unit={{ id: 'queued-unit', title: 'Circuits' }} />);
+  try {
+    await act(async () => {});
+    for (let second = 0; second < 210; second += 10) {
+      await act(async () => { jest.advanceTimersByTime(10_000); });
+    }
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Your Mastery Path is being prepared');
+    const calls = unitMasteryPath.mock.calls.length;
+    const signal = unitMasteryPath.mock.calls.at(-1)[1];
+    unmount();
+    expect(signal.aborted).toBe(true);
+    await act(async () => { jest.advanceTimersByTime(30_000); });
+    expect(unitMasteryPath).toHaveBeenCalledTimes(calls);
+  } finally {
+    unmount();
+    jest.clearAllTimers();
+    jest.useRealTimers();
+  }
+});
+
 test('resumes the saved check, submits handwritten work, and shows the Unit badge', async () => {
   unitMasteryPath.mockReset();
   const path = {

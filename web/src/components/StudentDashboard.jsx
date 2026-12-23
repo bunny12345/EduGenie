@@ -1312,10 +1312,36 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
     loadCalendarPanel, loadLibraryPanel, loadLearningTimelinePanel, loadHomeworkPanel, loadProgressPanel, loadTestsPanel };
   useEffect(() => {
     let active = true;
+    let running = false;
+    let scheduled = false;
+    const prepared = new Set();
     const masteryController = new AbortController();
-    const timer = setTimeout(() => {
+    const preload = () => {
+      if (!active || running || !scheduled || document.visibilityState === 'hidden') return;
+      running = true;
       const read = (key, loader) => cache.peek(key) === undefined ? cache.load(key, loader) : cache.peek(key);
       const panels = [
+        ['units', async () => {
+          const dashboardSnapshot = await read('dashboard', () => getDashboard(studentId));
+          const className = preloadLatest.current.className || dashboardSnapshot?.className;
+          if (!className) return undefined;
+          for (const subject of dashboardSubjects(dashboardSnapshot)) {
+            if (!active || document.visibilityState === 'hidden') break;
+            const result = await read(`units:${className}:${subject}:`, () => listCurriculumLessons({ className, subject }));
+            for (const unit of safeArray(result?.lessons)) {
+              if (!active || document.visibilityState === 'hidden' || preloadLatest.current.masteryBlocked) break;
+              if (!unit.id || prepared.has(unit.id)) continue;
+              prepared.add(unit.id);
+              try {
+                await unitMasteryPath(unit.id, masteryController.signal, { action: 'prepare' });
+              } catch {
+                prepared.delete(unit.id);
+                if (!masteryController.signal.aborted) console.warn('Mastery Path preload failed; opening the path will retry.');
+              }
+            }
+          }
+          return undefined;
+        }],
         ['orchard', async () => {
           if (preloadLatest.current.orchardData || preloadLatest.current.activeSidebarTab === 'My Orchard') return;
           const res = await cache.load(`orchard:${studentId}`, () => getOrchard(studentId));
@@ -1348,31 +1374,18 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
         ['support', () => read('support', () => listSupportTickets(0))],
         ['flashcards', () => read(`flashcards:${studentId}`, () => getFlashcardOverview(studentId))],
         ['quizRush', () => read(`quizRush:${studentId}`, () => getQuizRushOverview(studentId))],
-        ['units', async () => {
-          const dashboardSnapshot = await read('dashboard', () => getDashboard(studentId));
-          const className = preloadLatest.current.className || dashboardSnapshot?.className;
-          if (!className) return undefined;
-          const prepared = new Set();
-          for (const subject of dashboardSubjects(dashboardSnapshot)) {
-            if (!active || document.visibilityState === 'hidden') break;
-            const result = await read(`units:${className}:${subject}:`, () => listCurriculumLessons({ className, subject }));
-            for (const unit of safeArray(result?.lessons)) {
-              if (!active || document.visibilityState === 'hidden' || preloadLatest.current.masteryBlocked) break;
-              if (!unit.id || prepared.has(unit.id)) continue;
-              prepared.add(unit.id);
-              try {
-                await unitMasteryPath(unit.id, masteryController.signal, { action: 'prepare' });
-              } catch {
-                if (!masteryController.signal.aborted) console.warn('Mastery Path preload failed; opening the path will retry.');
-              }
-            }
-          }
-          return undefined;
-        }],
       ];
-      preloadStudentPages(panels, () => active && document.visibilityState !== 'hidden');
-    }, 1500);
-    return () => { active = false; clearTimeout(timer); masteryController.abort(); };
+      preloadStudentPages(panels, () => active && document.visibilityState !== 'hidden')
+        .finally(() => { running = false; });
+    };
+    const timer = setTimeout(() => { scheduled = true; preload(); }, 1500);
+    document.addEventListener('visibilitychange', preload);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', preload);
+      masteryController.abort();
+    };
   }, [studentId, cache, cacheOrchardDetail]);
 
   useEffect(() => {
