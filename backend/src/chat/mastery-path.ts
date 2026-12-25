@@ -79,7 +79,7 @@ export function readMasteryJson(raw: string): Record<string, unknown> {
   throw new ServiceUnavailableException('Sam could not prepare a reliable Mastery Path response. Try again.');
 }
 
-function requiredText(value: unknown, max: number, label = 'text'): string {
+export function requiredText(value: unknown, max: number, label = 'text'): string {
   if (typeof value !== 'string' || !value.trim()) {
     throw new ServiceUnavailableException(`Sam returned an incomplete Mastery Path response: ${label} must be a nonempty string. Try again.`);
   }
@@ -213,8 +213,8 @@ export function readMasteryPlan(raw: string, references?: string[], textbookOnly
   return { schema: MASTERY_SCHEMA, concepts, final };
 }
 
-type MasteryUnit = { id: string; title: string; subject: string; class_name: string };
-type MasteryChunk = { id: string; document_id: string; page_number: number; chunk_index: number; chunk_text: string };
+export type MasteryUnit = { id: string; title: string; subject: string; class_name: string };
+export type MasteryChunk = { id: string; document_id: string; page_number: number; chunk_index: number; chunk_text: string };
 const pendingTemplates = new Map<string, Promise<MasteryPlan>>();
 type TemplateJob = { lessonId: string; interactive: boolean; run: () => Promise<void> };
 const templateQueue: TemplateJob[] = [];
@@ -251,7 +251,7 @@ function masteryVisualGuide(subject: string): string {
   return 'Use a formula visual for quantitative ideas and explore visuals (flow, timeline or grid) for everything else.';
 }
 
-async function loadAdaptiveChunks(db: SupabaseService, id: string) {
+export async function loadAdaptiveChunks(db: SupabaseService, id: string) {
   const data: MasteryChunk[] = [];
   for (let from = 0; ; from += 500) {
     const page = await db.client.from('lesson_chunks').select('id,document_id,page_number,chunk_index,chunk_text')
@@ -421,7 +421,7 @@ function numberedIds(value: unknown, allowed: ReadonlySet<number>, label: string
   return [...new Set(value)];
 }
 
-function batches<T>(items: T[], size: number): T[][] {
+export function batches<T>(items: T[], size: number): T[][] {
   return Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, (i + 1) * size));
 }
 

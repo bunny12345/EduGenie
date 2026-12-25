@@ -7,6 +7,7 @@ import 'package:dio/dio.dart';
 import '../models/chat_message.dart';
 import '../models/curriculum_lesson.dart';
 import '../models/interactive_learning.dart';
+import '../models/question_bank.dart';
 import 'api_client.dart';
 import '../utils/performance_diagnostics.dart';
 
@@ -32,7 +33,7 @@ class ChatApiService {
     Map<String, dynamic>? action,
     CancelToken? cancelToken,
   }) async {
-    final url = '/chat/mastery-path/${Uri.encodeComponent(lessonId)}?pathVersion=3';
+    final url = _masteryUrl(lessonId);
     try {
       var preparationPolls = 0;
       while (true) {
@@ -59,6 +60,30 @@ class ChatApiService {
     } on DioException catch (error) {
       if (CancelToken.isCancel(error)) rethrow;
       throw MasteryPathRequestError(_errorMessage(error), refresh: error.response?.statusCode == 409);
+    }
+  }
+
+  String _masteryUrl(String lessonId) => '/chat/mastery-path/${Uri.encodeComponent(lessonId)}?pathVersion=3';
+
+  /// Question Bank "Teach me as a story" for one item of the current concept.
+  /// Sends the version-less `{action: story, itemId}` body to the same endpoint
+  /// as the other mastery actions and never changes the student's progress.
+  Future<QuestionBankStory> unitMasteryStory(String lessonId, String itemId, {CancelToken? cancelToken}) async {
+    try {
+      final response = await _client.dio.post<Map<String, dynamic>>(
+        _masteryUrl(lessonId),
+        data: {'action': 'story', 'itemId': itemId},
+        cancelToken: cancelToken,
+      );
+      final data = response.data;
+      final story = data != null && data['success'] == true ? QuestionBankStory.tryParse(data['story'], itemId) : null;
+      if (story == null) {
+        throw const MasteryPathRequestError('Sam could not write this story right now. Please try again.', refresh: false);
+      }
+      return story;
+    } on DioException catch (error) {
+      if (CancelToken.isCancel(error)) rethrow;
+      throw MasteryPathRequestError(_errorMessage(error), refresh: false);
     }
   }
 

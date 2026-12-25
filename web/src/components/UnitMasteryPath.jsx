@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { unitMasteryPath } from '../api';
 import MasteryVisual from './MasteryVisual';
+import MasteryQuestionBank from './MasteryQuestionBank';
 
 const LETTERS = ['A', 'B', 'C', 'D'];
 
@@ -25,6 +26,8 @@ export default function UnitMasteryPath({ unit, preparePhoto, onAskSam, onOrchar
   const [photo, setPhoto] = useState(null);
   const [preparing, setPreparing] = useState(false);
   const [checkPosition, setCheckPosition] = useState(null);
+  const [bankStalled, setBankStalled] = useState(false);
+  const [bankRetry, setBankRetry] = useState(0);
   const creditNotified = useRef(false);
   const request = useRef(null);
 
@@ -84,6 +87,34 @@ export default function UnitMasteryPath({ unit, preparePhoto, onAskSam, onOrchar
     creditNotified.current = true;
     onOrchardCredit?.();
   }, [path?.orchardCredited, onOrchardCredit]);
+
+  // Exam questions are optional study material that Sam can still be preparing. Quietly re-read the same step and
+  // merge only the questions, and only while the student is still on that exact step.
+  const bankKey = path?.questionBank?.status === 'preparing' ? `${path.version}:${path.session?.key}` : '';
+  useEffect(() => {
+    if (!bankKey) return undefined;
+    const controller = new AbortController();
+    setBankStalled(false);
+    (async () => {
+      for (let attempt = 0; attempt < 24 && !controller.signal.aborted; attempt++) {
+        await waitForPreparation(controller.signal, Math.min(2000 + attempt * 1000, 8000));
+        if (controller.signal.aborted) return;
+        try {
+          const fresh = (await unitMasteryPath(unit.id, controller.signal)).path;
+          if (controller.signal.aborted || `${fresh?.version}:${fresh?.session?.key}` !== bankKey) return;
+          if (fresh.questionBank?.status !== 'preparing') {
+            setPath((current) => current && `${current.version}:${current.session?.key}` === bankKey
+              ? { ...current, questionBank: fresh.questionBank } : current);
+            return;
+          }
+        } catch {
+          break;
+        }
+      }
+      if (!controller.signal.aborted) setBankStalled(true);
+    })();
+    return () => controller.abort();
+  }, [bankKey, bankRetry, unit.id]);
 
   const result = path?.turns?.at(-1);
   const session = path?.session;
@@ -164,6 +195,8 @@ export default function UnitMasteryPath({ unit, preparePhoto, onAskSam, onOrchar
           <p>{step.example}</p>
         </div>}
         {step.visual && <MasteryVisual key={`${path.version}:${path.completed}`} visual={step.visual} />}
+        {session && path.questionBank && <MasteryQuestionBank key={`${path.version}:${session.key}`} unitId={unit.id} bank={path.questionBank}
+          stalled={bankStalled} onCheckAgain={() => setBankRetry((value) => value + 1)} />}
         {!showCheck && <button type="button" className="eg-mastery-primary"
           onClick={() => setCheckPosition(key)}>{step.points ? 'Quick check →' : 'Try the check'}</button>}
       </section>}

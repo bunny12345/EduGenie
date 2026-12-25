@@ -18,7 +18,8 @@ export class OwnerCurriculumController {
 
   @Get()
   async list(@Query() selection: Selection) {
-    return { success: true, units: await this.curriculum.listOwnerCurriculum(this.target(selection)) };
+    const target = this.target(selection);
+    return { success: true, units: await this.curriculum.listOwnerCurriculum(target), questionBanks: await this.curriculum.listQuestionBanks(target) };
   }
 
   @Get('lessons/:lessonId/documents/:documentId/download')
@@ -73,6 +74,26 @@ export class OwnerCurriculumController {
         schoolId: '', ownerId: req.owner.id, previewId: String(body?.previewId || ''), confirmed: body?.confirmed === true,
       }),
     })));
+  }
+
+  @Post('question-bank')
+  uploadQuestionBank(@Req() req: Request, @Res() res: Response, @Query() selection: Selection) {
+    const target = this.target(selection);
+    return this.curriculum.withPdfProcessing(() => receivePdf(req, (filePath) => streamPdfOperation(res, async () => ({
+      success: true,
+      questionBank: await this.curriculum.uploadQuestionBank(target, {
+        subject: String(selection.subject || ''), className: String(selection.className || ''),
+        fileName: String(selection.fileName || 'question-bank.pdf'), filePath,
+      }),
+    }))));
+  }
+
+  @Post('delete-question-bank')
+  async removeQuestionBank(@Body() body: Selection & { bankId?: string }) {
+    const target = this.target(body);
+    try { await this.curriculum.deleteQuestionBank(target, String(body.bankId || '')); }
+    catch (error) { throw new BadRequestException((error as Error).message); }
+    return { success: true };
   }
 
   @Post('visibility')

@@ -99,6 +99,69 @@ the textbook-plus-scenario balance. Older scenario templates for these
 subjects are not reused: they are prepared once under a separate revision,
 and only untouched student paths adopt them. Paths with answers keep their plan.
 
+### Question banks in Mastery Path
+
+An academic owner can attach an optional question-bank PDF to a subject and
+class, for a syllabus or a single school, from `/owner` → **Curriculum Upload**
+(offered right after a textbook is published, and listed per subject).
+Subjects without a bank behave exactly as before. Apply
+[`20261223_question_banks.sql`](db/migrations/20261223_question_banks.sql)
+before use; it only adds four service-role-only tables with RLS enabled and
+changes no existing table or policy. Until it is applied, students see no
+question bank and an owner upload reports that the database update is needed.
+`apply-rls.yml` applies every file in `db/migrations/`.
+
+Owner routes sit under the existing `/auth/owner/curriculum` prefix and owner
+MFA, so no CloudFront change is needed:
+
+- `GET /auth/owner/curriculum` also returns `questionBanks` for the selected
+  syllabus or school.
+- `POST /auth/owner/curriculum/question-bank?syllabus|schoolId&subject&className&fileName`
+  takes a binary `application/pdf` body (up to 100 MB) and streams NDJSON
+  progress, like the textbook upload. Questions, marks, pages and any printed
+  answers are extracted from the PDF (up to 2,000 questions per bank). Each
+  upload is a separate bank; a subject and class can hold several, and removing
+  a bank deletes only that file's questions.
+- `POST /auth/owner/curriculum/delete-question-bank` with `{ bankId, ... }`
+  removes a bank and everything generated from it.
+
+Question-bank material is generated per Unit and bank, after the Unit's shared
+Mastery Path template exists, then cached insert-only; in-progress student
+paths are never reset. The model assigns the bank's questions to each concept
+and, for each question, writes plain-language steps, a memory hook, an
+exam-ready answer and keywords. When the PDF printed no answer, the model
+writes one from the Unit text, or marks the question not answerable. Generation
+runs at most two jobs per process, never blocks a request, and a failed job
+waits 60 seconds before it is retried. Language subjects are checked for the
+Unit's language, and a wrong-language result is discarded.
+
+Adaptive clients (`pathVersion=3`) receive `path.questionBank` only on a concept
+teaching step that has questions:
+
+```json
+{ "status": "ready | preparing | withheld", "concept": "…", "message": "…",
+  "items": [{ "id": "…", "question": "…", "marks": 3, "steps": ["…"],
+              "answer": "…", "remember": "…", "keywords": ["…"] }] }
+```
+
+`preparing` carries no items; clients re-read the same `GET` with a short
+backoff and merge the result only while the path version and session key still
+match. `withheld` appears while the student has locked homework in the subject:
+the questions are reviewed with the homework-answer guard and fail closed, so
+they cannot reveal an assigned answer. At most 10 questions show per concept.
+
+**Teach me as a story:** `POST /chat/mastery-path/:lessonId?pathVersion=3` with
+`{ "action": "story", "itemId": "…" }` returns
+`{ "success": true, "story": { "itemId", "title", "paragraphs": [], "takeaway" } }`.
+It only serves questions from concepts the student has already reached
+(404 otherwise), rejects malformed ids (400), and returns 503 with the withheld
+message when homework protection applies. Stories are cached per question.
+
+Question-bank study is optional and ungraded. It never changes mastery
+progress, retention checks, the Unit badge or Orchard credit. Owners should
+spot-check model-written answers for questions the PDF did not answer. A
+question can appear under more than one Unit of the same subject and class.
+
 ## Owner curriculum library
 
 In `/owner` → **Curriculum Upload**, publish a single PDF, plain text, or a
@@ -122,6 +185,8 @@ prefix and owner MFA. Managed documents are stored once in
 Keep this directory private and include it in disk capacity and backup plans.
 Downloads go through authenticated endpoints. Multi-unit previews expire after
 15 minutes and must be published from the same owner account and backend process.
+Each subject can also hold an optional question-bank PDF that feeds the student
+Mastery Path; see [Question banks in Mastery Path](#question-banks-in-mastery-path).
 
 ## Legacy curriculum PDF uploads
 

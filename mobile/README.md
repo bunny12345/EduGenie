@@ -94,6 +94,20 @@ concept check and the final challenge for the Unit Mastered badge. Only a
 completed path contributes to its Unit's Orchard roots. Raw photos are not
 stored in the Mastery Path transcript. Deploy the backend and apply its
 Mastery Path migration before distributing updated clients.
+When the academic owner has uploaded a question bank for the subject, each
+concept's lesson step also shows a **Questions you may get on this concept** panel
+below the lesson (`QuestionBankPanel`, parsed by `models/question_bank.dart`).
+Each question reveals simple steps one at a time (**Show me how** / **Next
+step**, or **Show everything**), then a "Remember" hook, the exam-ready answer,
+and **Teach me as a story** (`unitMasteryStory` in
+`chat_api_service.dart`). While Sam is still preparing the questions, the panel
+says so and re-reads quietly (4 to 10 second backoff for about two minutes, then
+**Check again**), merging only while the same lesson step is open; leaving the
+screen cancels polling and story requests. Locked homework withholds the panel.
+Question-bank study is optional and never changes mastery, the badge or Orchard
+credit. Apply the backend's `20261223_question_banks.sql` migration first; older
+backends simply send no question bank. Native builds still need separate
+authorization to distribute.
 New adaptive paths show a short lesson per concept, with retrieval, application
 and reasoning checks and a guided practice question when needed. After the mixed
 challenge, three fresh review checks unlock 24 hours later. Only passing that

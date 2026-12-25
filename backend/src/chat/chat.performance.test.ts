@@ -22,6 +22,7 @@ import { LearningScoreService } from '../progress/learning-score.service';
 import { SAM_LANGUAGES } from './sam-languages';
 import { allMasteryContent, cachedMasteryTemplate, prepareMasteryTemplate, prioritizeMasteryTemplate, type MasteryPlan } from './mastery-path';
 import { masteryAssessmentSchema, masteryBiteSizeSchema, masterySessionSchema } from './mastery-language';
+import { questionBankIdle, type QuestionBankView } from './mastery-question-bank';
 import { RequestPerformance, RequestPerformanceInterceptor } from '../shared/request-performance';
 import { CurriculumMaterialCache } from '../shared/curriculum-material-cache';
 import { CurriculumService } from '../curriculum/curriculum.service';
@@ -123,12 +124,13 @@ function fixture(options: { teacher?: boolean; holdEmbedding?: boolean; holdPers
               const masteryMatches = table === 'unit_mastery_paths' && changes ? (tables[table] || []).filter(matches) : null;
               if (changes) (tables[table] || []).filter(matches).forEach((row) => Object.assign(row, changes));
               if (deleting) tables[table] = (tables[table] || []).filter((row) => !matches(row));
-              if (additions && ['lessons', 'lesson_documents', 'lesson_chunks', 'lesson_class_visibility', 'unit_mastery_paths', 'unit_mastery_templates'].includes(table)) {
+              if (additions && ['lessons', 'lesson_documents', 'lesson_chunks', 'lesson_class_visibility', 'unit_mastery_paths', 'unit_mastery_templates', 'unit_question_bank_plans', 'unit_question_bank_stories'].includes(table)) {
                 tables[table] = [...(tables[table] || []), ...additions];
               }
               const rows = additions || tables[table] || [];
               resolve({ data: masteryMatches ?? ((options.teacher && table === 'lessons') ||
-                  ['lesson_class_visibility', 'lesson_documents', 'lesson_chunks', 'teachers', 'schools', 'school_curriculum_hidden_units', 'unit_mastery_paths', 'unit_mastery_templates'].includes(table) ||
+                  ['lesson_class_visibility', 'lesson_documents', 'lesson_chunks', 'teachers', 'schools', 'school_curriculum_hidden_units', 'unit_mastery_paths', 'unit_mastery_templates',
+                    'curriculum_question_banks', 'curriculum_question_bank_items', 'unit_question_bank_plans', 'unit_question_bank_stories'].includes(table) ||
                   (table === 'lessons' && equals.some(([key]) => key.startsWith('curriculum_')))
                 ? rows.filter(matches) : rows), error: null });
             }
@@ -723,6 +725,113 @@ test('adaptive Mastery resumes guided practice and awards credit only after the 
   assert.equal(path.mastered, true);
   assert.equal(path.orchardCredited, true);
   assert.equal(credits, 1);
+});
+
+function questionBankFixture(options: Parameters<typeof fixture>[0] = {}, locked = false) {
+  const f = fixture(options);
+  const bankId = randomUUID();
+  f.tables.teachers = [{ id: f.studentId, school_id: f.studentId }];
+  if (!locked) f.tables.homework = [];
+  const check = (title: string, teach: string, answer: number) => ({
+    title, teach, question: `${title}?`, rubric: 'private', type: 'number', answer, tolerance: 0, hint: 'Think.', explain: 'Because.',
+  });
+  f.tables.unit_mastery_paths = [{
+    student_id: f.studentId, lesson_id: 'lesson', version: 0, position: 0, turns: [], completed_at: null, orchard_at: null,
+    plan: { schema: 3, concepts: [check('Sunlight', 'Leaves use sunlight to make food.', 1), check('Roots', 'Roots absorb water.', 2), check('Stomata', 'Stomata let air in.', 3)],
+      practice: ['a', 'b', 'c'].map((tag) => ({ application: check(`Apply ${tag}`, '', 2), reasoning: check(`Reason ${tag}`, '', 3), recovery: check(`Recover ${tag}`, '', 8) })),
+      final: [check('Mixed', '', 4)], review: [check('Later', '', 5)] },
+  }];
+  f.tables.curriculum_question_banks = [{
+    id: bankId, curriculum_school_id: f.studentId, curriculum_syllabus: null, class_name: 'Class 8', subject: 'Science',
+    file_name: 'bank.pdf', status: 'completed', question_count: 3, created_at: '2026-01-01T00:00:00Z',
+  }];
+  f.tables.curriculum_question_bank_items = [
+    { id: 'q1', bank_id: bankId, item_index: 1, question: 'Why do plants need sunlight to make food?', answer: null, marks: 2 },
+    { id: 'q2', bank_id: bankId, item_index: 2, question: 'What do roots absorb from the soil?', answer: null, marks: 1 },
+    { id: 'q3', bank_id: bankId, item_index: 3, question: 'Name the capital of France.', answer: null, marks: 1 },
+  ];
+  f.tables.unit_question_bank_plans = [];
+  f.tables.unit_question_bank_stories = [];
+  const base = f.llm.query;
+  f.llm.query = async (input, opts) => {
+    const messages = input as Array<{ role: string; content: string }>;
+    const system = messages[0].content;
+    const data = system.includes('QUESTION BANK') || system.includes('QUESTION STORY') ? JSON.parse(messages[1].content) : null;
+    if (system.includes('QUESTION BANK PLACEMENT')) {
+      return JSON.stringify({ assignments: data.questions.map(({ id, text }: { id: number; text: string }) => ({ id, concept: /sunlight/i.test(text) ? 1 : /roots/i.test(text) ? 2 : 0 })) });
+    }
+    if (system.includes('QUESTION BANK COACHING')) {
+      return JSON.stringify({ items: data.questions.map(({ id, text }: { id: number; text: string }) => ({
+        id, answerable: true, answer: `Answer: ${text}`, steps: ['First step.', 'Second step.'], remember: 'Easy hook.', keywords: ['key'],
+      })) });
+    }
+    if (system.includes('QUESTION STORY')) {
+      return JSON.stringify({ title: 'A leaf story', paragraphs: ['One.', 'Two.', 'Three.'], takeaway: 'Leaves make food from sunlight.' });
+    }
+    return base(input, opts);
+  };
+  type BankPath = { questionBank?: QuestionBankView; session?: { teach?: boolean }; step?: { question?: string } } | null;
+  const read = async () => (await f.chat.getMasteryPath(f.studentId, 'lesson', true)).path as unknown as BankPath;
+  return { f, read, bankId, story: (itemId: unknown) => f.chat.masteryStory(f.studentId, 'lesson', itemId, new AbortController().signal) };
+}
+
+test('question-bank exam questions appear under the concept being learned and stay out of every other step', async () => {
+  const { f, read, story } = questionBankFixture();
+  const first = await read();
+  assert.equal(first?.session?.teach, true);
+  assert.deepEqual([first?.questionBank?.status, first?.questionBank?.items], ['preparing', []]);
+  await questionBankIdle();
+  const ready = await read();
+  assert.equal(ready?.questionBank?.status, 'ready');
+  assert.equal(ready?.questionBank?.concept, 'Sunlight');
+  assert.deepEqual(ready?.questionBank?.items.map((entry) => entry.id), ['q1']);
+  assert.doesNotMatch(JSON.stringify(ready), /private/);
+  assert.equal(f.tables.unit_question_bank_plans.length, 1);
+  const prompts = f.prompts.length;
+  await read();
+  assert.equal(f.prompts.length, prompts, 'a ready overlay is served without another model call');
+
+  const told = await story('q1');
+  assert.deepEqual([told.success, told.story.itemId, told.story.title], [true, 'q1', 'A leaf story']);
+  await assert.rejects(story('q2'), /not available in your Mastery Path/, 'questions of a concept not reached yet are not reachable');
+  await assert.rejects(story('q3'), /not available/);
+  await assert.rejects(story('not-a-real-id'), /not available/);
+  await assert.rejects(story({ $ne: 'x' }), /Choose an exam question/);
+  await assert.rejects(story('../etc'), /Choose an exam question/);
+});
+
+test('paths without a bank, with a bank for another subject, or for a client that cannot show it are unchanged', async () => {
+  const { f, read, bankId } = questionBankFixture();
+  f.tables.curriculum_question_banks = [];
+  assert.equal('questionBank' in (await read())!, false);
+  f.tables.curriculum_question_banks = [{ id: bankId, curriculum_school_id: f.studentId, class_name: 'Class 8', subject: 'History', status: 'completed', created_at: '2026-01-01T00:00:00Z' }];
+  assert.equal('questionBank' in (await read())!, false);
+  f.tables.curriculum_question_banks = [{ id: bankId, curriculum_school_id: f.studentId, class_name: 'Class 8', subject: 'Science', status: 'processing', created_at: '2026-01-01T00:00:00Z' }];
+  assert.equal('questionBank' in (await read())!, false, 'a bank that has not finished processing is ignored');
+  await assert.rejects(f.chat.getMasteryPath(f.studentId, 'lesson', false), /update your app/);
+});
+
+test('locked homework withholds the exam questions and their stories, including when the review itself fails', async () => {
+  for (const options of [{ unsafeReply: true }, { invalidReview: true }]) {
+    const { read, story } = questionBankFixture(options, true);
+    await read();
+    await questionBankIdle();
+    const held = await read();
+    assert.deepEqual([held?.questionBank?.status, held?.questionBank?.items], ['withheld', []], JSON.stringify(options));
+    assert.match(held?.questionBank?.message ?? '', /holding these exam questions back/);
+    assert.doesNotMatch(JSON.stringify(held), /Why do plants need sunlight/);
+    await assert.rejects(story('q1'), /holding these exam questions back/);
+  }
+});
+
+test('an unlocked student with open homework that does not match sees the exam questions', async () => {
+  const { f, read } = questionBankFixture({}, true);
+  f.tables.homework = [{ id: randomUUID(), subject: 'Science', title: 'Another sheet', note: 'Draw a leaf' }];
+  f.llm.query = ((base) => async (input, opts) => (input as Array<{ content: string }>)[0].content.includes('HOMEWORK ANSWER-LEAK REVIEW')
+    ? JSON.stringify({ homeworkIndex: null, safe: true }) : base(input, opts))(f.llm.query);
+  await read();
+  await questionBankIdle();
+  assert.equal((await read())?.questionBank?.status, 'ready');
 });
 
 function curriculumFixture(f: ReturnType<typeof fixture>) {

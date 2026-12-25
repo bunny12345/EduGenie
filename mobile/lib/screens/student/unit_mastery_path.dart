@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -7,11 +8,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../models/curriculum_lesson.dart';
+import '../../models/question_bank.dart';
 import '../../services/chat_api_service.dart';
 import '../../state/student_providers.dart';
 import '../../state/tutor_providers.dart';
 import '../../widgets/image_source_sheet.dart';
 import '../../widgets/mastery_visual.dart';
+import '../../widgets/question_bank_panel.dart';
 
 const _accent = Color(0xffc7bfff);
 const _success = Color(0xff83e5ba);
@@ -19,6 +22,10 @@ const _cardColor = Color(0xff17245b);
 const _panel = Color(0xff1d2c70);
 const _track = Color(0xff313d76);
 const _ink = Color(0xff141e51);
+
+// Quiet refresh of a still-preparing Question Bank: 4s, 6s, 8s, then every 10s
+// until about two minutes have been spent waiting.
+const _bankPollWindow = Duration(minutes: 2);
 
 class UnitMasteryPath extends ConsumerStatefulWidget {
   const UnitMasteryPath({super.key, required this.unit, required this.onAskSam});
@@ -44,6 +51,14 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
   String? _error;
   Uint8List? _photo;
   String? _imageDataUrl;
+  Timer? _bankTimer;
+  CancelToken? _bankRequest;
+  CancelToken _storyToken = CancelToken();
+  String? _bankPollKey;
+  String? _bankScope;
+  int _bankAttempts = 0;
+  Duration _bankWaited = Duration.zero;
+  bool _bankGaveUp = false;
 
   @override
   void initState() {
@@ -52,7 +67,18 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
   }
 
   @override
+  void didUpdateWidget(UnitMasteryPath oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.unit.id != widget.unit.id) {
+      _stopBankPolling();
+      _resetStories();
+    }
+  }
+
+  @override
   void dispose() {
+    _stopBankPolling();
+    _storyToken.cancel();
     _request?.cancel();
     _answer.dispose();
     _scroll.dispose();
@@ -91,6 +117,7 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
           _imageDataUrl = null;
         }
       });
+      _syncQuestionBank();
       if (action?['action'] == 'answer') _showFeedback();
     } on MasteryPathRequestError catch (error) {
       if (!mounted || token.isCancelled) return;
@@ -103,6 +130,7 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
           _imageDataUrl = null;
         }
       });
+      _syncQuestionBank();
     } catch (error) {
       if (!mounted || token.isCancelled) return;
       debugPrint('Mastery Path request failed (${error.runtimeType}).');
@@ -115,6 +143,120 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
         });
       }
     }
+  }
+
+  // Question Bank helpers. The bank only exists on a concept's LEARN step.
+  QuestionBank? _teachingBank(Map<String, dynamic>? path) =>
+      _bankKeyOf(path) == null ? null : QuestionBank.tryParse(path?['questionBank']);
+
+  // Identifies the exact position a quiet refresh may merge into.
+  String? _bankKeyOf(Map<String, dynamic>? path) {
+    final session = path?['session'];
+    if (session is! Map || session['teach'] != true || session['phase'] != 'concept') return null;
+    return '${path?['version']}|${path?['completed']}|${session['key']}|${session['conceptIndex']}';
+  }
+
+  void _resetStories() {
+    _storyToken.cancel();
+    _storyToken = CancelToken();
+  }
+
+  Future<QuestionBankStory> _loadStory(String itemId) =>
+      ref.read(chatApiServiceProvider).unitMasteryStory(widget.unit.id, itemId, cancelToken: _storyToken);
+
+  void _syncQuestionBank() {
+    if (!mounted) return;
+    final path = _path;
+    final session = path?['session'];
+    final scope = session is Map ? '${session['key']}|${session['conceptIndex']}' : null;
+    if (scope != _bankScope) {
+      _bankScope = scope;
+      _resetStories();
+    }
+    final key = _ready ? _bankKeyOf(path) : null;
+    final preparing = key != null && _teachingBank(path)?.status == QuestionBankStatus.preparing;
+    if (!preparing) {
+      _stopBankPolling();
+      return;
+    }
+    if (key == _bankPollKey) return;
+    _stopBankPolling();
+    _bankPollKey = key;
+    _scheduleBankPoll();
+  }
+
+  void _stopBankPolling() {
+    _bankTimer?.cancel();
+    _bankTimer = null;
+    _bankRequest?.cancel();
+    _bankRequest = null;
+    _bankPollKey = null;
+    _bankAttempts = 0;
+    _bankWaited = Duration.zero;
+    _bankGaveUp = false;
+  }
+
+  void _giveUpBankPolling() {
+    _bankTimer?.cancel();
+    _bankTimer = null;
+    _bankRequest?.cancel();
+    _bankRequest = null;
+    if (mounted) setState(() => _bankGaveUp = true);
+  }
+
+  void _scheduleBankPoll() {
+    final delay = Duration(seconds: _bankAttempts < 3 ? 4 + 2 * _bankAttempts : 10);
+    if (_bankWaited + delay > _bankPollWindow) {
+      _giveUpBankPolling();
+      return;
+    }
+    _bankAttempts++;
+    _bankWaited += delay;
+    _bankTimer = Timer(delay, _pollQuestionBank);
+  }
+
+  Future<void> _pollQuestionBank() async {
+    final key = _bankPollKey;
+    if (!mounted || key == null) return;
+    final token = _bankRequest = CancelToken();
+    Map<String, dynamic>? fresh;
+    try {
+      fresh = await ref.read(chatApiServiceProvider).unitMasteryPath(widget.unit.id, cancelToken: token);
+    } catch (_) {
+      // Quiet by design: a failed refresh is simply retried on schedule.
+    }
+    if (!mounted || token.isCancelled || !identical(_bankRequest, token) || key != _bankPollKey) return;
+    _bankRequest = null;
+    final current = _path;
+    if (current == null || _bankKeyOf(current) != key) {
+      _stopBankPolling();
+      return;
+    }
+    if (fresh != null) {
+      if (_bankKeyOf(fresh) != key) {
+        _giveUpBankPolling();
+        return;
+      }
+      final bank = fresh['questionBank'];
+      setState(() {
+        _path = {...current}..remove('questionBank');
+        if (bank != null) _path!['questionBank'] = bank;
+      });
+    }
+    if (_teachingBank(_path)?.status == QuestionBankStatus.preparing) {
+      _scheduleBankPoll();
+    } else {
+      _stopBankPolling();
+    }
+  }
+
+  Future<void> _checkBankAgain() async {
+    setState(() {
+      _bankPollKey = null;
+      _bankGaveUp = false;
+    });
+    await _run();
+    _syncQuestionBank();
   }
 
   Future<void> _pickPhoto() async {
@@ -474,6 +616,7 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
     final showCheck = !teaching || completed == _checkPosition ||
         (result?['step'] == completed && result?['outcome'] != 'pass');
     final version = path?['version'] as int? ?? 0;
+    final questionBank = _ready && step != null ? _teachingBank(path) : null;
     return DefaultTextStyle(
       style: const TextStyle(color: Colors.white, fontSize: 15, height: 1.4),
       child: ListView(
@@ -538,6 +681,12 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
           if (_ready && step != null && teaching)
             _learnCard(step, completed: completed, concepts: concepts, version: version, showCheck: showCheck,
               conceptIndex: session == null ? completed : index),
+          if (questionBank != null) QuestionBankPanel(
+            bank: questionBank,
+            scopeKey: '${session?['key']}|$index',
+            loadStory: _loadStory,
+            onCheckAgain: questionBank.status == QuestionBankStatus.preparing && _bankGaveUp ? _checkBankAgain : null,
+          ),
           if (_ready && step != null && showCheck)
             _checkCard(step, completed: completed, concepts: concepts, total: total, finalChallenge: finalChallenge,
               turns: session == null ? turns : const [], sessionLabel: sessionLabel, recovery: recovery,
@@ -549,6 +698,7 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
               _busy = false;
               _ready = false;
             });
+            _syncQuestionBank();
             _run();
           }, child: const Text('Stop')),
         ],

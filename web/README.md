@@ -133,6 +133,26 @@ described in the backend README. This code does not run production migrations.
 Verify both flows with
 `CI=true npm test -- --watchAll=false --runInBand src/components/OwnerPortal.test.jsx src/components/SchoolDashboard.test.jsx src/ownerApi.test.js`.
 
+## Question banks in Mastery Path
+
+In the owner portal's **Curriculum Upload**, choose **Question bank PDF (whole
+subject)** to attach a PDF to a subject and class (for a syllabus or a registered
+school). After a
+textbook is published, the page offers to add a question bank for that subject.
+Each subject lists its banks with their status and question count, and a bank
+can be removed after confirmation. Subjects without a bank are unchanged.
+Uploads use the existing binary PDF stream (`/auth/owner/curriculum/question-bank`).
+
+In the student Mastery Path, a concept's lesson step shows **Questions you may
+get on this concept** (`MasteryQuestionBank.jsx`) below the lesson. Each
+question reveals simple steps one at a time (or all at once), then a
+"Remember" hook, the exam-ready answer, and **Teach me as a story**. While Sam
+is preparing the questions the panel says so and re-reads quietly; locked
+homework withholds it. It is optional study and never changes mastery or
+Orchard credit. Apply the backend's `20261223_question_banks.sql` migration
+first (see the backend README). Verify with
+`CI=true npm test -- --watchAll=false --runInBand src/components/UnitMasteryPath.test.jsx src/components/OwnerPortal.test.jsx`.
+
 ## School, teacher and student forgot password
 
 The School, Teacher and Student login forms include a **Forgot password?** link that

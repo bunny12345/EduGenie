@@ -1,5 +1,5 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, Optional, ServiceUnavailableException } from '@nestjs/common';
-import { randomUUID } from 'crypto';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
+import { createHash, randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import fetch, { Response } from 'node-fetch';
@@ -18,8 +18,10 @@ import { normalizeSubjectKey } from '../orchard/orchard.constants';
 import { SAM_WRITING_POLICY, isLanguageOnlyRequest, isLanguageSubject, speechLanguageName, spokenLanguage, teachingRequest, writtenTutorHistory, writtenTutorRequest } from './sam-languages';
 import { describeSpeechMismatch, encodeRealtimeMp3, generateRealtimePcm, pcmToWav, speechMatchesScript, spokenWords } from './realtime-sam-voice';
 import { ElevenLabsVoiceConfig, elevenLabsLanguage, elevenLabsSpeechText, elevenLabsSpeed, elevenLabsVoiceConfig, requestElevenLabsSpeech } from './elevenlabs-sam-voice';
-import { ADAPTIVE_MASTERY_SCHEMA, allMasteryContent, cachedMasteryTemplate, gradeQuickCheck, isQuickCheck, masteryAdvance, masteryNeedsLanguageRepair, masteryPosition, masteryRedirect, masterySafety, masteryStyle, masteryText, masteryUntouchedLegacy, masteryView, MasteryRow, prepareMasteryTemplate, prioritizeMasteryTemplate, readMasteryVerdict } from './mastery-path';
+import { ADAPTIVE_MASTERY_SCHEMA, allMasteryContent, cachedMasteryTemplate, gradeQuickCheck, isQuickCheck, masteryAdvance, masteryNeedsLanguageRepair, masteryPosition, masteryRedirect, masterySafety, masteryStyle, masteryText, masteryUntouchedLegacy, masteryView, MasteryPlan, MasteryRow, prepareMasteryTemplate, prioritizeMasteryTemplate, readMasteryVerdict } from './mastery-path';
 import { masteryLanguage } from './mastery-language';
+import { scopedQuestionBanks } from '../curriculum/question-bank';
+import { questionBankEntry, questionBankStory, questionBankView, questionBankWithheld, QuestionBankView, warmQuestionBanks } from './mastery-question-bank';
 
 type QuickClassContext = {
   expiresAt: number;
@@ -403,7 +405,7 @@ export class ChatService {
       if (teacher.error || visibility.error) throw new ServiceUnavailableException('Unit access could not be verified.');
       if (!teacher.data?.length || !visibility.data?.length) throw new ForbiddenException('This Unit is not available for your class.');
     }
-    return { unit, className: profile.className };
+    return { unit, className: profile.className, schoolId: profile.schoolId };
   }
 
   private async readMasteryRow(studentId: string, lessonId: string): Promise<MasteryRow | null> {
@@ -470,7 +472,15 @@ export class ChatService {
 
   private readonly masteryPreparation = new Map<string, { failed?: boolean }>();
 
-  private async prepareAdaptiveStart(unit: Parameters<typeof prepareMasteryTemplate>[2], interactive = true) {
+  // Starts the question-bank overlays for a prepared Unit in the background; failures never reach the student.
+  private warmStudentQuestionBanks(unit: Parameters<typeof prepareMasteryTemplate>[2], plan: MasteryPlan, schoolId?: string) {
+    if (!schoolId) return;
+    void scopedQuestionBanks(this.db, { schoolId, className: unit.class_name, subject: unit.subject })
+      .then((banks) => banks.length ? warmQuestionBanks(this.db, this.llm, unit, plan.concepts, banks) : undefined)
+      .catch(() => console.warn('Question bank warm-up skipped', { lessonId: unit.id }));
+  }
+
+  private async prepareAdaptiveStart(unit: Parameters<typeof prepareMasteryTemplate>[2], interactive = true, schoolId?: string) {
     if (interactive) prioritizeMasteryTemplate(unit.id);
     const key = `${unit.id}:${unit.class_name}`;
     const running = this.masteryPreparation.get(key);
@@ -479,12 +489,16 @@ export class ChatService {
     }
     if (running) return null;
     const cached = await cachedMasteryTemplate(this.db, unit, true);
-    if (cached) return cached;
+    if (cached) {
+      this.warmStudentQuestionBanks(unit, cached, schoolId);
+      return cached;
+    }
     if (this.masteryPreparation.has(key)) return null;
     const status: { failed?: boolean } = {};
     this.masteryPreparation.set(key, status);
-    void prepareMasteryTemplate(this.db, this.llm, unit, true, interactive).then(() => {
+    void prepareMasteryTemplate(this.db, this.llm, unit, true, interactive).then((plan) => {
       this.masteryPreparation.delete(key);
+      this.warmStudentQuestionBanks(unit, plan, schoolId);
     }, (error: unknown) => {
       console.warn('Adaptive Mastery Path preparation failed', { lessonId: unit.id, reason: error instanceof Error ? error.message : 'Unknown error' });
       status.failed = true;
@@ -499,18 +513,86 @@ export class ChatService {
     }
   }
 
+  private readonly questionBankReviews = new Map<string, { safe: boolean; at: number }>();
+
+  // Exam-question study material is held back whenever it could reveal a locked homework answer.
+  private async questionBankSafe(studentId: string, title: string, material: string, signal?: AbortSignal) {
+    const homework = (await this.getHomeworkGuardrailEntries(studentId)).filter((entry) => !entry.unlocked);
+    if (!homework.length) return true;
+    const key = createHash('sha256').update(JSON.stringify([studentId, homework.map(({ homeworkId, title: name, questionText }) => [homeworkId, name, questionText]), material])).digest('hex');
+    const cached = this.questionBankReviews.get(key);
+    if (cached && Date.now() - cached.at < 10 * 60_000) return cached.safe;
+    const review = await this.reviewHomeworkReply(material, `Study exam questions in ${title}`, homework, [], [], null, signal);
+    const safe = review.safe && !review.match;
+    for (const [stale, entry] of this.questionBankReviews) if (Date.now() - entry.at >= 10 * 60_000) this.questionBankReviews.delete(stale);
+    this.questionBankReviews.set(key, { safe, at: Date.now() });
+    return safe;
+  }
+
+  private async guardQuestionBank(studentId: string, title: string, view: QuestionBankView, signal?: AbortSignal): Promise<QuestionBankView> {
+    if (view.status !== 'ready') return view;
+    const material = view.items.map((item) => [item.question, ...item.steps, item.answer, item.remember].join('\n')).join('\n\n');
+    try {
+      if (await this.questionBankSafe(studentId, title, material, signal)) return view;
+    } catch {
+      signal?.throwIfAborted();
+    }
+    return { status: 'withheld', concept: view.concept, message: questionBankWithheld, items: [] };
+  }
+
+  // Optional, ungraded exam-question study on a concept's Learn step. Any problem simply leaves the path as it was.
+  private async masteryPayload(row: MasteryRow | null, unit: { id: string; title: string; subject: string; class_name: string },
+    className: string, schoolId: string, adaptive: boolean, signal?: AbortSignal) {
+    const path = masteryView(row);
+    if (!row || !path || !adaptive || row.plan.schema !== ADAPTIVE_MASTERY_SCHEMA || !path.session?.teach) return path;
+    try {
+      const input = { id: unit.id, title: unit.title, subject: unit.subject, class_name: unit.class_name || className };
+      const banks = await scopedQuestionBanks(this.db, { schoolId, className: input.class_name, subject: input.subject });
+      if (!banks.length) return path;
+      const view = await questionBankView(this.db, this.llm, input, row.plan.concepts, path.session.conceptIndex, banks);
+      if (!view) return path;
+      return { ...path, questionBank: await this.guardQuestionBank(row.student_id, unit.title, view, signal) };
+    } catch (error) {
+      signal?.throwIfAborted();
+      console.warn('Question bank study could not be added to the Mastery Path', { lessonId: unit.id, reason: error instanceof Error ? error.message : 'Unknown error' });
+      return path;
+    }
+  }
+
+  async masteryStory(studentId: string, lessonId: string, itemId: unknown, signal: AbortSignal) {
+    const { unit, className, schoolId } = await this.masteryUnit(studentId, lessonId);
+    if (typeof itemId !== 'string' || !/^[\w-]{1,100}$/.test(itemId)) throw new BadRequestException('Choose an exam question.');
+    const row = await this.readMasteryRow(studentId, lessonId);
+    if (!row || row.plan.schema !== ADAPTIVE_MASTERY_SCHEMA) throw new BadRequestException('Start this Mastery Path first.');
+    const session = masteryPosition(row).session;
+    const lastConcept = session?.phase === 'concept' ? session.conceptIndex : row.plan.concepts.length - 1;
+    const input = { id: unit.id, title: unit.title, subject: unit.subject, class_name: unit.class_name || className };
+    const banks = await scopedQuestionBanks(this.db, { schoolId, className: input.class_name, subject: input.subject });
+    const found = await questionBankEntry(this.db, input, row.plan.concepts, lastConcept, banks, itemId);
+    if (!found) throw new NotFoundException('This exam question is not available in your Mastery Path.');
+    signal.throwIfAborted();
+    const story = await questionBankStory(this.db, this.llm, input, found.concept, found.entry);
+    signal.throwIfAborted();
+    const material = [story.title, ...story.paragraphs, story.takeaway].join('\n');
+    let safe = false;
+    try { safe = await this.questionBankSafe(studentId, unit.title, material, signal); }
+    catch { signal.throwIfAborted(); }
+    if (!safe) throw new ServiceUnavailableException(questionBankWithheld);
+    return { success: true, story };
+  }
+
   async getMasteryPath(studentId: string, lessonId: string, adaptive = false) {
-    const { unit, className } = await this.masteryUnit(studentId, lessonId);
+    const { unit, className, schoolId } = await this.masteryUnit(studentId, lessonId);
     let row = await this.readMasteryRow(studentId, lessonId);
     this.assertMasteryClient(row, adaptive);
     if (row) row = await this.upgradeUntouchedMastery(row, { ...unit, class_name: unit.class_name || className }, undefined, adaptive);
-    return { success: true, path: masteryView(await this.settleMastery(row, unit.subject)) };
+    return { success: true, path: await this.masteryPayload(await this.settleMastery(row, unit.subject), unit, className, schoolId, adaptive) };
   }
 
   async advanceMasteryPath(studentId: string, lessonId: string, body: {
     action?: unknown; version?: unknown; answer?: unknown; choice?: unknown; imageDataUrl?: unknown;
   }, signal: AbortSignal, adaptive = false) {
-    const { unit, className } = await this.masteryUnit(studentId, lessonId);
+    const { unit, className, schoolId } = await this.masteryUnit(studentId, lessonId);
     const preparingOnly = adaptive && body.action === 'prepare';
     if (!preparingOnly && body.action !== 'start' && body.action !== 'answer') throw new BadRequestException('Choose a Mastery Path action.');
     const row = await this.readMasteryRow(studentId, lessonId);
@@ -518,13 +600,13 @@ export class ChatService {
     if (preparingOnly) {
       signal.throwIfAborted();
       const needsTemplate = !row || masteryUntouchedLegacy(row, adaptive, unit.subject) || masteryNeedsLanguageRepair(row, unit.subject);
-      if (needsTemplate) await this.prepareAdaptiveStart({ ...unit, class_name: unit.class_name || className }, false);
+      if (needsTemplate) await this.prepareAdaptiveStart({ ...unit, class_name: unit.class_name || className }, false, schoolId);
       return { success: true, path: null };
     }
     if (row?.completed_at || (row && body.action === 'start')) {
       const current = await this.upgradeUntouchedMastery(row, { ...unit, class_name: unit.class_name || className }, signal, adaptive);
       if (!current) return { success: true, path: null, preparing: true };
-      return { success: true, path: masteryView(await this.settleMastery(current, unit.subject)) };
+      return { success: true, path: await this.masteryPayload(await this.settleMastery(current, unit.subject), unit, className, schoolId, adaptive, signal) };
     }
     if (body.action === 'answer' && (!row || body.version !== row.version || masteryNeedsLanguageRepair(row, unit.subject))) {
       throw new ConflictException('Your path changed on another device. Refresh your progress before answering.');
@@ -547,7 +629,7 @@ export class ChatService {
     signal.throwIfAborted();
     if (!row) {
       const input = { ...unit, class_name: unit.class_name || className };
-      const plan = adaptive ? await this.prepareAdaptiveStart(input) : await prepareMasteryTemplate(this.db, this.llm, input);
+      const plan = adaptive ? await this.prepareAdaptiveStart(input, true, schoolId) : await prepareMasteryTemplate(this.db, this.llm, input);
       if (!plan) return { success: true, path: null, preparing: true };
       signal.throwIfAborted();
       if (homework.length) {
@@ -560,12 +642,12 @@ export class ChatService {
       // Re-read for the local mock, which does not enforce the production primary key.
       if (this.db.client.isMock) {
         const existing = await this.readMasteryRow(studentId, lessonId);
-        if (existing) return { success: true, path: masteryView(existing) };
+        if (existing) return { success: true, path: await this.masteryPayload(existing, unit, className, schoolId, adaptive, signal) };
       }
       const inserted = await this.db.client.from('unit_mastery_paths').insert([next]).select();
       if (inserted.error?.code === '23505') throw new ConflictException('Your path was started on another device. Refresh your progress.');
       if (inserted.error) throw new ServiceUnavailableException('Mastery Path could not be saved. Try again.');
-      return { success: true, path: masteryView(next) };
+      return { success: true, path: await this.masteryPayload(next, unit, className, schoolId, adaptive, signal) };
     }
 
     const check = current?.step;
@@ -612,7 +694,7 @@ Pass only when the student's own submission clearly satisfies the check and rubr
     }).eq('student_id', studentId).eq('lesson_id', lessonId).eq('version', row.version).select();
     if (saved.error) throw new ServiceUnavailableException('Your answer could not be saved. Try again.');
     if (!saved.data?.length) throw new ConflictException('Your path changed on another device. Refresh your progress before answering.');
-    return { success: true, path: masteryView(await this.settleMastery(next, unit.subject)) };
+    return { success: true, path: await this.masteryPayload(await this.settleMastery(next, unit.subject), unit, className, schoolId, adaptive, signal) };
   }
 
   private unitChunkScore(chunk: CurriculumMaterial['chunks'][number], embedding: number[], queryWords: Set<string>) {

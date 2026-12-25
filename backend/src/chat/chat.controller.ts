@@ -548,7 +548,7 @@ export class ChatController {
   @UseGuards(AuthGuard)
   async advanceMasteryPath(
     @Req() req: any, @Res({ passthrough: true }) res: Response, @Param('lessonId') lessonId: string,
-    @Body() body: { action?: unknown; version?: unknown; answer?: unknown; choice?: unknown; imageDataUrl?: unknown },
+    @Body() body: { action?: unknown; version?: unknown; answer?: unknown; choice?: unknown; imageDataUrl?: unknown; itemId?: unknown },
     @Query('pathVersion') pathVersion?: string,
   ) {
     const studentId = requireStudentIdentity(req);
@@ -556,6 +556,7 @@ export class ChatController {
     const onClose = () => { if (!res.writableEnded) abort.abort(); };
     res.once('close', onClose);
     try {
+      if (pathVersion === '3' && body?.action === 'story') return await this.chatService.masteryStory(studentId, lessonId, body.itemId, abort.signal);
       return await this.chatService.advanceMasteryPath(studentId, lessonId, body ?? {}, abort.signal, pathVersion === '3');
     } finally {
       res.off('close', onClose);

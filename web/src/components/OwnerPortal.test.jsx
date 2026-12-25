@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import OwnerPortal from './OwnerPortal';
 import RoleGateway from './RoleGateway';
 import { createOwnerClient } from '../ownerAuthClient';
@@ -621,4 +621,59 @@ test('an owner session that cannot be renewed requires a fresh login and MFA', a
   } finally {
     jest.useRealTimers();
   }
+});
+
+test('owner uploads an optional question bank for a subject, sees it listed and can remove it', async () => {
+  const banks = [{ id: 'b1', className: 'Class 10', subject: 'Mathematics', fileName: 'maths-bank.pdf', status: 'completed', questionCount: 120, errorMessage: null }];
+  const units = [{ id: 'm1', subject: 'Mathematics', class_name: 'Class 10', title: 'Arithmetic', order_index: 1, documents: [{ id: 'd1' }] }];
+  let current = [];
+  ownerCurriculumRequest.mockImplementation(async (token, action) => action === 'delete-question-bank' ? (current = [], { success: true }) : { success: true, units, questionBanks: current });
+  ownerCurriculumPdf.mockImplementation(async () => { current = banks; return { success: true, questionBank: { id: 'b1', questionCount: 120 } }; });
+  render(<OwnerPortal />);
+  await login();
+  await verify({ openRegistration: false });
+  fireEvent.click(screen.getByRole('button', { name: 'Curriculum Upload' }));
+  fireEvent.change(screen.getByLabelText('Syllabus'), { target: { value: 'CBSE' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Open syllabus library' }));
+  await screen.findByText('Arithmetic');
+  expect(screen.getByText('No question bank yet. Students learn from the textbook only.')).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Add question bank' }));
+  expect(screen.getByLabelText('Upload type')).toHaveValue('question-bank');
+  expect(screen.getByLabelText('Class')).toHaveValue('Class 10');
+  expect(screen.getByLabelText('Subject')).toHaveValue('Mathematics');
+  expect(screen.queryByLabelText('Unit title')).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Question bank PDF (up to 100 MiB)'), { target: { files: [new File(['%PDF-'], 'maths-bank.pdf', { type: 'application/pdf' })] } });
+  fireEvent.click(screen.getByRole('button', { name: 'Upload question bank' }));
+  expect(await screen.findByText('maths-bank.pdf')).toBeInTheDocument();
+  expect(ownerCurriculumPdf).toHaveBeenCalledWith('mfa-token', 'question-bank', { syllabus: 'CBSE', className: 'Class 10', subject: 'Mathematics' }, expect.any(File));
+  expect(screen.getByText(/120 questions/)).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Remove question bank' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm question bank removal' }));
+  expect(await screen.findByText('Question bank removed.')).toBeInTheDocument();
+  expect(ownerCurriculumRequest).toHaveBeenCalledWith('mfa-token', 'delete-question-bank', {}, { syllabus: 'CBSE', bankId: 'b1' });
+  await waitFor(() => expect(screen.queryByText('maths-bank.pdf')).not.toBeInTheDocument());
+  expect(screen.getByText('No question bank yet. Students learn from the textbook only.')).toBeInTheDocument();
+});
+
+test('publishing a unit offers the optional question bank for that subject', async () => {
+  ownerCurriculumRequest.mockResolvedValue({ success: true, units: [] });
+  render(<OwnerPortal />);
+  await login();
+  await verify({ openRegistration: false });
+  fireEvent.click(screen.getByRole('button', { name: 'Curriculum Upload' }));
+  fireEvent.change(screen.getByLabelText('Syllabus'), { target: { value: 'CBSE' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Open syllabus library' }));
+  await screen.findByText('No units have been published here yet.');
+  fireEvent.change(screen.getByLabelText('Class'), { target: { value: 'Class 6' } });
+  fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'Computing' } });
+  fireEvent.change(screen.getByLabelText('Upload type'), { target: { value: 'unit-text' } });
+  fireEvent.change(screen.getByLabelText('Unit title'), { target: { value: 'Algorithms' } });
+  fireEvent.change(screen.getByLabelText('Unit text'), { target: { value: 'An algorithm is a set of instructions.' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Publish curriculum' }));
+  expect(await screen.findByText(/Have a question bank for Computing\?/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Add a question bank PDF' }));
+  expect(screen.getByLabelText('Upload type')).toHaveValue('question-bank');
+  expect(screen.queryByText(/Have a question bank for Computing\?/)).not.toBeInTheDocument();
 });

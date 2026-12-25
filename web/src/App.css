@@ -2545,6 +2545,69 @@ textarea {
   .eg-mastery-marker { transition: cx .15s ease, cy .15s ease; }
 }
 
+/* Question bank study: exam questions placed under the concept being learned. */
+.eg-mastery-bank {
+  display: grid;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid #49518d;
+}
+.eg-mastery .eg-mastery-bank-title { font-size: 1rem; line-height: 1.3; color: #ddd8ff; }
+.eg-mastery-bank-item {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid #49518d;
+  border-radius: 12px;
+  background: #1f2d72;
+}
+.eg-mastery-bank-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 6px 10px; }
+.eg-mastery .eg-mastery-bank-question { flex: 1 1 220px; font-weight: 650; line-height: 1.45; }
+.eg-mastery-bank-marks {
+  padding: 2px 10px;
+  border-radius: 99px;
+  color: #151e50;
+  background: #ffd166;
+  font-size: .8rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.eg-mastery-bank-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.eg-mastery-bank-steps { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.eg-mastery-bank-steps li {
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  border-left: 4px solid #83e5ba;
+  border-radius: 8px;
+  background: #17245b;
+}
+.eg-mastery-bank-answer {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border-left: 4px solid #ffd166;
+  border-radius: 8px;
+  background: #17245b;
+}
+.eg-mastery-bank-answer strong { color: #ddd8ff; font-size: .85rem; }
+.eg-mastery-bank-keywords { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 0; padding: 0; list-style: none; }
+.eg-mastery-bank-keywords li { padding: 2px 10px; border-radius: 99px; color: #151e50; background: #83e5ba; font-size: .8rem; font-weight: 700; }
+.eg-mastery-bank-story {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px dashed #ccc4ff;
+  border-radius: 10px;
+  background: #17245b;
+  line-height: 1.55;
+}
+.eg-mastery-bank-story > strong { font-size: 1.05rem; }
+.eg-mastery .eg-mastery-bank-takeaway { padding: 8px 10px; border-radius: 8px; background: #12382f; }
+.eg-mastery .eg-mastery-bank-note { color: #d3cbff; }
+.eg-mastery .eg-mastery-bank-next,
+.eg-mastery .eg-mastery-bank-story-button { justify-self: start; }
+
 .eg-ai-chat-screen > *:first-child {
   margin-top: auto;
 }
@@ -9858,6 +9921,10 @@ textarea {
 .eg-owner-subject-chip.is-selected { box-shadow: 0 0 0 2px #6d35d4; }
 .eg-owner-subject-chip:focus-visible, .eg-owner-class-tab:focus-visible { outline: 2px solid #6d35d4; outline-offset: 2px; }
 .eg-owner-subject-hint { margin: 0; font-size: 13px; color: #17603a; background: #e8f7ee; border-radius: 8px; padding: 8px 10px; }
+.eg-owner-bank { display: grid; gap: 8px; margin-top: 12px; padding-top: 10px; border-top: 1px dashed #cfd6ea; }
+.eg-owner-bank-empty, .eg-owner-bank-offer { margin: 0; font-size: 13px; color: #43516b; }
+.eg-owner-bank-offer { padding: 10px 12px; border-radius: 10px; background: #f3edff; color: #302059; }
+.eg-owner-curriculum-subjects .eg-owner-bank-row.is-failed small { color: #a3262f; }
 .eg-owner-library { display: grid; gap: 12px; padding: 16px; border: 1px solid #dae1f3; border-radius: 14px; background: #fff; }
 .eg-owner-library-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .eg-owner-library-head h3 { margin: 0; color: #302059; }

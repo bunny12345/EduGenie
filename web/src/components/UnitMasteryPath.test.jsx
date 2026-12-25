@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { unitMasteryPath } from '../api';
 import UnitMasteryPath from './UnitMasteryPath';
 
@@ -215,4 +215,127 @@ test('the mixed challenge is not mastery; the next-day review appears only after
   expect(await screen.findByText('NEXT-DAY REVIEW · 1 OF 3')).toBeInTheDocument();
   expect(screen.getByText('Try it from memory.')).toBeInTheDocument();
   expect(screen.queryByText('Mixed challenge passed!')).not.toBeInTheDocument();
+});
+
+describe('question bank study on a concept', () => {
+  const session = { phase: 'concept', conceptIndex: 0, conceptsDone: 0, check: 1, checks: 3, teach: true, key: '0:main' };
+  const items = [{
+    id: 'q1', question: 'State Ohm’s law.', marks: 2, steps: ['Name the three quantities.', 'Write the relationship.', 'Mention the condition.'],
+    answer: 'V is directly proportional to I at constant temperature.', remember: 'Voltage Is Rising with current.', keywords: ['current', 'constant temperature'],
+  }, { id: 'q2', question: 'Define resistance.', marks: 1, steps: ['Say what it opposes.'], answer: 'Opposition to current.', remember: 'Resistance resists.', keywords: [] }];
+  const withBank = (questionBank) => quickPath({}, { session, questionBank });
+
+  test('reveals one step at a time, then the exam-ready answer and what to remember', async () => {
+    unitMasteryPath.mockReset().mockResolvedValue({ path: withBank({ status: 'ready', concept: 'One', items }) });
+    render(<UnitMasteryPath unit={{ id: 'physics-unit', title: 'Circuits' }} />);
+    expect(await screen.findByText('Questions you may get on this concept')).toBeInTheDocument();
+    expect(screen.getByText('2 marks')).toBeInTheDocument();
+    expect(screen.getByText('1 mark')).toBeInTheDocument();
+    expect(screen.queryByText('Name the three quantities.')).not.toBeInTheDocument();
+    const first = screen.getByText('State Ohm’s law.').closest('article');
+    fireEvent.click(within(first).getByRole('button', { name: 'Show me how' }));
+    expect(within(first).getByText('Step 1 of 3')).toBeInTheDocument();
+    expect(within(first).queryByText('Write the relationship.')).not.toBeInTheDocument();
+    fireEvent.click(within(first).getByRole('button', { name: 'Next step' }));
+    fireEvent.click(within(first).getByRole('button', { name: 'Next step' }));
+    expect(within(first).getByText('Mention the condition.')).toBeInTheDocument();
+    expect(within(first).queryByRole('button', { name: 'Next step' })).not.toBeInTheDocument();
+    expect(within(first).getByText('V is directly proportional to I at constant temperature.')).toBeInTheDocument();
+    expect(within(first).getByText('Voltage Is Rising with current.')).toBeInTheDocument();
+    expect(within(first).getByText('constant temperature')).toBeInTheDocument();
+    const second = screen.getByText('Define resistance.').closest('article');
+    fireEvent.click(within(second).getByRole('button', { name: 'Show everything' }));
+    expect(within(second).getByText('Opposition to current.')).toBeInTheDocument();
+  });
+
+  test('Teach me as a story requests the story for that question once and can hide it', async () => {
+    unitMasteryPath.mockReset().mockImplementation(async (id, signal, action) => action?.action === 'story'
+      ? { story: { itemId: action.itemId, title: 'The Busy Road', paragraphs: ['Cars are current.', 'Narrow roads resist.', 'Wide roads let more through.'], takeaway: 'More resistance means less current.' } }
+      : { path: withBank({ status: 'ready', concept: 'One', items }) });
+    render(<UnitMasteryPath unit={{ id: 'physics-unit', title: 'Circuits' }} />);
+    const first = (await screen.findByText('State Ohm’s law.')).closest('article');
+    fireEvent.click(within(first).getByRole('button', { name: 'Teach me as a story' }));
+    expect(await within(first).findByText('The Busy Road')).toBeInTheDocument();
+    expect(within(first).getByText('Cars are current.')).toBeInTheDocument();
+    expect(within(first).getByText(/More resistance means less current\./)).toBeInTheDocument();
+    expect(unitMasteryPath).toHaveBeenCalledWith('physics-unit', expect.any(AbortSignal), { action: 'story', itemId: 'q1' });
+    fireEvent.click(within(first).getByRole('button', { name: 'Hide story' }));
+    fireEvent.click(within(first).getByRole('button', { name: 'Teach me as a story' }));
+    expect(within(first).getByText('The Busy Road')).toBeInTheDocument();
+    expect(unitMasteryPath.mock.calls.filter(([, , action]) => action?.action === 'story')).toHaveLength(1);
+  });
+
+  test('a failed story shows the reason and can be retried', async () => {
+    let attempts = 0;
+    unitMasteryPath.mockReset().mockImplementation(async (id, signal, action) => {
+      if (!action) return { path: withBank({ status: 'ready', concept: 'One', items: [items[1]] }) };
+      if (++attempts === 1) throw new Error('Sam is holding these exam questions back while your homework is still open.');
+      return { story: { itemId: 'q2', title: 'Brakes', paragraphs: ['One.', 'Two.', 'Three.'], takeaway: 'Resistance resists.' } };
+    });
+    render(<UnitMasteryPath unit={{ id: 'physics-unit', title: 'Circuits' }} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Teach me as a story' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('holding these exam questions back');
+    fireEvent.click(screen.getByRole('button', { name: 'Try the story again' }));
+    expect(await screen.findByText('Brakes')).toBeInTheDocument();
+  });
+
+  test('a preparing bank shows a friendly message, re-reads quietly and merges the questions only for the same step', async () => {
+    jest.useFakeTimers();
+    try {
+      const preparing = withBank({ status: 'preparing', concept: 'One', message: 'Sam is preparing exam questions for this concept…', items: [] });
+      unitMasteryPath.mockReset().mockResolvedValueOnce({ path: preparing })
+        .mockResolvedValueOnce({ path: preparing })
+        .mockResolvedValueOnce({ path: withBank({ status: 'ready', concept: 'One', items }) });
+      const { unmount } = render(<UnitMasteryPath unit={{ id: 'physics-unit', title: 'Circuits' }} />);
+      try {
+        await act(async () => {});
+        expect(screen.getByText('Sam is preparing exam questions for this concept…')).toBeInTheDocument();
+        expect(screen.getByText('Voltage pushes current.')).toBeInTheDocument();
+        await act(async () => { jest.advanceTimersByTime(2100); });
+        expect(screen.getByText('Sam is preparing exam questions for this concept…')).toBeInTheDocument();
+        await act(async () => { jest.advanceTimersByTime(3100); });
+        expect(screen.getByText('State Ohm’s law.')).toBeInTheDocument();
+        expect(screen.queryByText('Sam is preparing exam questions for this concept…')).not.toBeInTheDocument();
+        expect(unitMasteryPath.mock.calls.every(([, , action]) => !action)).toBe(true);
+      } finally {
+        unmount();
+      }
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('questions read for a different step are never merged into the current one', async () => {
+    jest.useFakeTimers();
+    try {
+      const preparing = withBank({ status: 'preparing', concept: 'One', message: 'Sam is preparing exam questions for this concept…', items: [] });
+      unitMasteryPath.mockReset().mockResolvedValueOnce({ path: preparing }).mockResolvedValue({
+        path: { ...withBank({ status: 'ready', concept: 'Two', items }), version: 4, session: { ...session, conceptIndex: 1, key: '3:main' } },
+      });
+      const { unmount } = render(<UnitMasteryPath unit={{ id: 'physics-unit', title: 'Circuits' }} />);
+      try {
+        await act(async () => {});
+        await act(async () => { jest.advanceTimersByTime(2100); });
+        expect(screen.queryByText('State Ohm’s law.')).not.toBeInTheDocument();
+        expect(screen.getByText('Sam is preparing exam questions for this concept…')).toBeInTheDocument();
+      } finally {
+        unmount();
+      }
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('withheld questions explain why without exposing any content, and paths without a bank are unchanged', async () => {
+    const message = 'Sam is holding these exam questions back while your homework is still open. They return after you submit it.';
+    unitMasteryPath.mockReset().mockResolvedValue({ path: withBank({ status: 'withheld', concept: 'One', message, items: [] }) });
+    const { unmount } = render(<UnitMasteryPath unit={{ id: 'physics-unit', title: 'Circuits' }} />);
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Show me how' })).not.toBeInTheDocument();
+    unmount();
+    unitMasteryPath.mockReset().mockResolvedValue({ path: quickPath({}, { session }) });
+    render(<UnitMasteryPath unit={{ id: 'physics-unit', title: 'Circuits' }} />);
+    await screen.findByText('Voltage pushes current.');
+    expect(screen.queryByText('Questions you may get on this concept')).not.toBeInTheDocument();
+  });
 });
