@@ -475,7 +475,7 @@ export class ChatService {
   // Starts the question-bank overlays for a prepared Unit in the background; failures never reach the student.
   private warmStudentQuestionBanks(unit: Parameters<typeof prepareMasteryTemplate>[2], plan: MasteryPlan, schoolId?: string) {
     if (!schoolId) return;
-    void scopedQuestionBanks(this.db, { schoolId, className: unit.class_name, subject: unit.subject })
+    void scopedQuestionBanks(this.db, { schoolId, className: unit.class_name, subject: unit.subject, lessonId: unit.id })
       .then((banks) => banks.length ? warmQuestionBanks(this.db, this.llm, unit, plan.concepts, banks) : undefined)
       .catch(() => console.warn('Question bank warm-up skipped', { lessonId: unit.id }));
   }
@@ -547,7 +547,7 @@ export class ChatService {
     if (!row || !path || !adaptive || row.plan.schema !== ADAPTIVE_MASTERY_SCHEMA || !path.session?.teach) return path;
     try {
       const input = { id: unit.id, title: unit.title, subject: unit.subject, class_name: unit.class_name || className };
-      const banks = await scopedQuestionBanks(this.db, { schoolId, className: input.class_name, subject: input.subject });
+      const banks = await scopedQuestionBanks(this.db, { schoolId, className: input.class_name, subject: input.subject, lessonId: input.id });
       if (!banks.length) return path;
       const view = await questionBankView(this.db, this.llm, input, row.plan.concepts, path.session.conceptIndex, banks);
       if (!view) return path;
@@ -567,7 +567,7 @@ export class ChatService {
     const session = masteryPosition(row).session;
     const lastConcept = session?.phase === 'concept' ? session.conceptIndex : row.plan.concepts.length - 1;
     const input = { id: unit.id, title: unit.title, subject: unit.subject, class_name: unit.class_name || className };
-    const banks = await scopedQuestionBanks(this.db, { schoolId, className: input.class_name, subject: input.subject });
+    const banks = await scopedQuestionBanks(this.db, { schoolId, className: input.class_name, subject: input.subject, lessonId: input.id });
     const found = await questionBankEntry(this.db, input, row.plan.concepts, lastConcept, banks, itemId);
     if (!found) throw new NotFoundException('This exam question is not available in your Mastery Path.');
     signal.throwIfAborted();

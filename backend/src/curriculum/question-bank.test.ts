@@ -3,7 +3,7 @@ import test from 'node:test';
 import type { SupabaseService } from '../supabase.service';
 import type { LlmService } from '../llm/llm.service';
 import {
-  extractQuestionBank, listQuestionBanks, loadBankItems, mergeQuestionBank, questionBankWindows, readQuestionWindow, scopedQuestionBanks,
+  extractQuestionBank, listQuestionBanks, loadBankItems, mergeQuestionBank, questionBankTextPages, questionBankWindows, readQuestionWindow, scopedQuestionBanks,
 } from './question-bank';
 
 type Row = Record<string, unknown>;
@@ -15,6 +15,7 @@ function memoryDb(tables: Record<string, Row[]>, missing: string[] = []) {
       select: () => query,
       order: () => query,
       eq(key: string, value: unknown) { rows = rows.filter((row) => row[key] === value); return query; },
+      in(key: string, values: unknown[]) { rows = rows.filter((row) => values.includes(row[key])); return query; },
       range(from: number, to: number) { rows = rows.slice(from, to + 1); return query; },
       limit(size: number) { rows = rows.slice(0, size); return query; },
       then: (resolve: (result: object) => void) => resolve(missing.includes(table)
@@ -32,6 +33,13 @@ test('pages are grouped into readable windows and the last page repeats so split
   const windows = questionBankWindows(pages, 100);
   assert.deepEqual(windows.map((window) => window.map((entry) => entry.pageNumber)), [[1, 3], [3, 4], [4, 5]]);
   assert.deepEqual(questionBankWindows([page(1, ' ')], 100), []);
+});
+
+test('pasted question-bank text is split into numbered readable pages without losing content', () => {
+  const text = `${'a'.repeat(12)}\n${'b'.repeat(12)}\n${'c'.repeat(12)}`;
+  const pages = questionBankTextPages(text, 16);
+  assert.deepEqual(pages.map((entry) => entry.pageNumber), [1, 2, 3]);
+  assert.equal(pages.map((entry) => entry.text).join('\n'), text);
 });
 
 test('window reads keep real questions only, validate marks and pages, and reject an incomplete reply', () => {
@@ -118,6 +126,19 @@ test('a school sees its own completed banks and its syllabus library banks for t
   assert.deepEqual(await scopedQuestionBanks(db, { className: 'Class 10', subject: 'Physics' }), []);
 });
 
+test('a Unit-scoped bank is returned only for its linked Unit; subject-wide banks still apply everywhere', async () => {
+  const db = memoryDb({
+    schools: [{ id: 'school-a', syllabus: 'CBSE' }],
+    curriculum_question_banks: [
+      bank({ id: 'wide', curriculum_syllabus: 'cbse' }),
+      bank({ id: 'unit-a', curriculum_syllabus: 'cbse' }),
+    ],
+    curriculum_question_bank_units: [{ bank_id: 'unit-a', lesson_id: 'unit-1' }],
+  });
+  assert.deepEqual((await scopedQuestionBanks(db, { schoolId: 'school-a', className: 'Class 10', subject: 'Physics', lessonId: 'unit-1' })).map((entry) => entry.id), ['unit-a', 'wide']);
+  assert.deepEqual((await scopedQuestionBanks(db, { schoolId: 'school-a', className: 'Class 10', subject: 'Physics', lessonId: 'unit-2' })).map((entry) => entry.id), ['wide']);
+});
+
 test('a database without the question-bank tables simply means there is no bank', async () => {
   const warn = console.warn;
   console.warn = () => undefined;
@@ -125,6 +146,22 @@ test('a database without the question-bank tables simply means there is no bank'
     const db = memoryDb({ schools: [{ id: 'school-a', syllabus: 'CBSE' }] }, ['curriculum_question_banks']);
     assert.deepEqual(await scopedQuestionBanks(db, { schoolId: 'school-a', className: 'Class 10', subject: 'Physics' }), []);
     assert.deepEqual(await listQuestionBanks(db, { column: 'curriculum_syllabus', value: 'cbse' }), []);
+  } finally {
+    console.warn = warn;
+  }
+});
+
+test('a database without Unit scopes still serves legacy whole-subject banks', async () => {
+  const warn = console.warn;
+  console.warn = () => undefined;
+  try {
+    const db = memoryDb({
+      schools: [{ id: 'school-a', syllabus: 'CBSE' }],
+      curriculum_question_banks: [bank({ id: 'wide', curriculum_syllabus: 'cbse' })],
+    }, ['curriculum_question_bank_units']);
+    assert.deepEqual((await scopedQuestionBanks(db, {
+      schoolId: 'school-a', className: 'Class 10', subject: 'Physics', lessonId: 'unit-1',
+    })).map((entry) => entry.id), ['wide']);
   } finally {
     console.warn = warn;
   }
@@ -140,6 +177,15 @@ test('the owner list reports stale processing banks as failed and keeps upload o
   const listed = await listQuestionBanks(db, { column: 'curriculum_syllabus', value: 'cbse' }, now);
   assert.deepEqual(listed.map((entry) => [entry.id, entry.status]), [['stuck', 'failed'], ['late', 'completed'], ['busy', 'processing']]);
   assert.match(listed[0].errorMessage, /interrupted/);
+});
+
+test('the owner list identifies which Unit a bank is attached to', async () => {
+  const db = memoryDb({
+    curriculum_question_banks: [bank({ id: 'unit-a', curriculum_syllabus: 'cbse' })],
+    curriculum_question_bank_units: [{ bank_id: 'unit-a', lesson_id: 'unit-1' }],
+  });
+  const listed = await listQuestionBanks(db, { column: 'curriculum_syllabus', value: 'cbse' });
+  assert.equal(listed[0].unitId, 'unit-1');
 });
 
 test('bank items are read in pages until the last short page', async () => {

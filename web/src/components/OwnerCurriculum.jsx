@@ -38,6 +38,10 @@ function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
   const [mode, setMode] = useState('unit-pdf');
   const [file, setFile] = useState(null);
   const [text, setText] = useState('');
+  const [textInputMode, setTextInputMode] = useState('paste');
+  const [bankUnitId, setBankUnitId] = useState('');
+  const [bankInputMode, setBankInputMode] = useState('pdf');
+  const [bankText, setBankText] = useState('');
   const [preview, setPreview] = useState(null);
   const [previewUrl, setPreviewUrl] = useState('');
   const [reviewed, setReviewed] = useState(false);
@@ -100,12 +104,14 @@ function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
 
   function chooseClass(value) {
     setClassName(value);
+    setBankUnitId('');
     if (value) setBrowseClass(value);
     invalidatePreview();
   }
 
   function chooseSubject(value) {
     setSubject(value);
+    setBankUnitId('');
     invalidatePreview();
   }
 
@@ -114,12 +120,19 @@ function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
     const options = { ...target, className, subject: subject.trim(), title: title.trim() };
     run(async () => {
       if (mode === 'question-bank') {
-        try { await ownerCurriculumPdf(token, 'question-bank', { ...target, className, subject: subject.trim() }, file); }
+      const bankOptions = { ...target, className, subject: subject.trim(), ...(bankUnitId ? { unitId: bankUnitId } : {}) };
+      if (bankInputMode === 'text' && (!bankText.trim() || new Blob([bankText]).size > 100 * 1024)) {
+        throw new Error('Paste question-bank text no larger than 100 KB.');
+      }
+      try {
+        if (bankInputMode === 'text') await ownerCurriculumRequest(token, 'question-bank-text', {}, { ...bankOptions, text: bankText });
+        else await ownerCurriculumPdf(token, 'question-bank', bankOptions, file);
+      }
         catch (failure) {
           if (failure.curriculumStatusUnknown) refresh();
           throw failure;
         }
-        setFile(null); setFileVersion((value) => value + 1); setBankOffer(null);
+      setFile(null); setBankText(''); setFileVersion((value) => value + 1); setBankOffer(null);
         reload('Question bank added. Sam is now placing its questions under each concept in the background.');
         return;
       }
@@ -144,21 +157,27 @@ function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
           throw failure;
         }
       } else if (mode === 'unit-text') {
-        if (file && (file.size > 1024 * 1024 || !/\.txt$/i.test(file.name))) throw new Error('Choose a plain text (.txt) file no larger than 1 MB.');
-        await ownerCurriculumRequest(token, mode, {}, { ...options, text: file ? await file.text() : text });
+        if (textInputMode === 'file' && (!file || file.size > 1024 * 1024 || !/\.txt$/i.test(file.name))) {
+          throw new Error('Choose a plain text (.txt) file no larger than 1 MB.');
+        }
+        if (textInputMode === 'paste' && (!text.trim() || new Blob([text]).size > 1024 * 1024)) {
+          throw new Error('Paste readable Unit text no larger than 1 MB.');
+        }
+        await ownerCurriculumRequest(token, mode, {}, { ...options, text: textInputMode === 'file' ? await file.text() : text });
       } else {
         await ownerCurriculumPdf(token, mode, options, file);
       }
       invalidatePreview();
       setFile(null); setText(''); setTitle(''); setFileVersion((value) => value + 1);
+      setBankUnitId('');
       setBankOffer({ className, subject: subject.trim() });
       reload('Curriculum published. Games are prepared in the background.');
     });
   }
 
-  function startQuestionBank(forClass, forSubject) {
+  function startQuestionBank(forClass, forSubject, unitId = '') {
     setClassName(forClass); setBrowseClass(forClass); setSubject(forSubject);
-    setMode('question-bank'); setFile(null); setBankOffer(null); invalidatePreview();
+    setMode('question-bank'); setFile(null); setBankText(''); setBankInputMode('pdf'); setBankOffer(null); setBankUnitId(unitId); invalidatePreview();
     setFileVersion((value) => value + 1);
     formRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
   }
@@ -217,28 +236,37 @@ function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
               })}>Confirm removal {school ? '' : 'for all matching schools'}</button>
               <button className="eg-owner-school-edit" type="button" disabled={busy} onClick={() => setConfirmId('')}>Cancel</button>
             </div> : <button className="eg-owner-school-delete" type="button" disabled={busy} onClick={() => setConfirmId(unit.id)}>Remove unit</button>)}
+          <div className="eg-owner-unit-banks">
+            {banksFor(unit.class_name, unit.subject).filter((bank) => bank.unitId === unit.id).map(renderBank)}
+            <button className="eg-owner-school-edit" type="button" disabled={busy}
+              onClick={() => startQuestionBank(unit.class_name, unit.subject, unit.id)}>Add question bank for this Unit</button>
+          </div>
         </article>;
 
-  const renderBank = (bank) => <article key={bank.id} className={`eg-owner-bank-row is-${bank.status}`}>
-    <div><strong>{bank.fileName}</strong>
-      <small>{bank.status === 'completed' ? `${plural(bank.questionCount, 'question')} · placed under each concept as students learn`
-        : bank.status === 'processing' ? 'Sam is still reading this PDF'
-          : `Could not be used${bank.errorMessage ? `: ${bank.errorMessage}` : ''}`}</small></div>
-    {confirmId === bank.id ? <div>
-      <button className="eg-owner-school-delete" type="button" disabled={busy} onClick={() => run(async () => {
-        await ownerCurriculumRequest(token, 'delete-question-bank', {}, { ...target, bankId: bank.id });
-        setConfirmId(''); reload('Question bank removed.');
-      })}>Confirm question bank removal</button>
-      <button className="eg-owner-school-edit" type="button" disabled={busy} onClick={() => setConfirmId('')}>Cancel</button>
-    </div> : <button className="eg-owner-school-delete" type="button" disabled={busy} onClick={() => setConfirmId(bank.id)}>Remove question bank</button>}
-  </article>;
+  const renderBank = (bank) => {
+    const linkedUnit = bank.unitId ? units?.find((unit) => unit.id === bank.unitId) : null;
+    return <article key={bank.id} className={`eg-owner-bank-row is-${bank.status}`}>
+      <div><strong>{bank.fileName}</strong>
+        <small>{bank.unitId ? `Unit: ${linkedUnit?.title || 'specific Unit'} · ` : 'Whole subject · '}
+          {bank.status === 'completed' ? `${plural(bank.questionCount, 'question')} · placed under each concept as students learn`
+            : bank.status === 'processing' ? 'Sam is still reading this PDF'
+              : `Could not be used${bank.errorMessage ? `: ${bank.errorMessage}` : ''}`}</small></div>
+      {confirmId === bank.id ? <div>
+        <button className="eg-owner-school-delete" type="button" disabled={busy} onClick={() => run(async () => {
+          await ownerCurriculumRequest(token, 'delete-question-bank', {}, { ...target, bankId: bank.id });
+          setConfirmId(''); reload('Question bank removed.');
+        })}>Confirm question bank removal</button>
+        <button className="eg-owner-school-edit" type="button" disabled={busy} onClick={() => setConfirmId('')}>Cancel</button>
+      </div> : <button className="eg-owner-school-delete" type="button" disabled={busy} onClick={() => setConfirmId(bank.id)}>Remove question bank</button>}
+    </article>;
+  };
 
   const renderSubjectBanks = (forClass, forSubject) => {
-    const banks = banksFor(forClass, forSubject);
+    const banks = banksFor(forClass, forSubject).filter((bank) => !bank.unitId);
     return <div className="eg-owner-bank" aria-label={`${forSubject} question bank`}>
-      {banks.length ? banks.map(renderBank) : <p className="eg-owner-bank-empty">No question bank yet. Students learn from the textbook only.</p>}
+      {banks.length ? banks.map(renderBank) : <p className="eg-owner-bank-empty">No whole-subject question bank. Add one for this subject or choose a Unit below.</p>}
       <button className="eg-owner-school-edit" type="button" disabled={busy} onClick={() => startQuestionBank(forClass, forSubject)}>
-        {banks.length ? 'Add another question bank' : 'Add question bank'}</button>
+        {banks.length ? 'Add another whole-subject question bank' : 'Add question bank for whole subject'}</button>
     </div>;
   };
 
@@ -258,7 +286,7 @@ function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
     {notice && <p className="rg-otp-note" role="status">{notice}</p>}
     {bankOffer && <p className="eg-owner-bank-offer">Have a question bank for {bankOffer.subject}?{' '}
       <button className="eg-owner-school-edit" type="button" disabled={busy} onClick={() => startQuestionBank(bankOffer.className, bankOffer.subject)}>
-        Add a question bank PDF</button> Sam will place its questions under each concept in the Mastery Path. It is optional.</p>}
+        Add a whole-subject question bank PDF</button> Sam will place its questions under matching concepts in the subject's Units. You can also add a bank to an individual Unit below.</p>}
     <form ref={formRef} className="rg-form eg-owner-curriculum-form" onSubmit={submit}>
       <h3>{school ? 'Add a school-only unit' : 'Upload to this syllabus'}</h3>
       <fieldset disabled={busy}>
@@ -295,16 +323,37 @@ function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
           {subjectSuggestions((units || []).map((unit) => unit.subject)).map((name) => <option key={name} value={name} />)}
         </datalist>
         <label>Upload type<select value={mode} onChange={(event) => { setMode(event.target.value); setFile(null); invalidatePreview(); }}>
-          <option value="unit-pdf">Single unit PDF</option><option value="preview">Multi-unit PDF</option><option value="unit-text">Plain text file or pasted text</option>
-          <option value="question-bank">Question bank PDF (whole subject)</option>
+          <option value="unit-pdf">Single unit PDF</option><option value="preview">Multi-unit PDF</option><option value="unit-text">Create one Unit from pasted plain text or .txt file</option>
+          <option value="question-bank">Question bank PDF (whole subject or one Unit)</option>
         </select></label>
-        {mode === 'question-bank' && <p className="eg-owner-subject-hint">Optional. Upload this subject's exam question bank for the class above. Sam places each question under the right concept in the Mastery Path and teaches it in easy steps, with a story option. Without a question bank, students keep learning from the textbook only. Answers missing from the PDF are written by Sam from the textbook, so please review a few.</p>}
+        {mode === 'question-bank' && <p className="eg-owner-subject-hint">Choose whole subject to make this bank available to matching Units, or choose one Unit to keep it limited to that Unit. A multi-Unit textbook PDF is split into Units; question-bank PDFs are not automatically split by Unit. Questions without printed answers are answered by Sam using the Unit text, so please review a few.</p>}
+        {mode === 'question-bank' && <label>Question bank source<select value={bankInputMode} onChange={(event) => {
+          setBankInputMode(event.target.value); setFile(null); setBankText(''); setFileVersion((value) => value + 1);
+        }}>
+          <option value="pdf">Upload a PDF</option><option value="text">Paste plain-text questions</option>
+        </select></label>}
+        {mode === 'question-bank' && matchingSubject?.lessons.length > 0 && <label>Question bank scope
+          <select value={bankUnitId} onChange={(event) => setBankUnitId(event.target.value)}>
+            <option value="">Whole subject — all matching Units</option>
+            {matchingSubject.lessons.map((unit) => <option key={unit.id} value={unit.id}>This Unit only — {unit.title}</option>)}
+          </select>
+        </label>}
         {mode !== 'preview' && mode !== 'question-bank' && <label>Unit title<input required maxLength={160} value={title} onChange={(event) => setTitle(event.target.value)} /></label>}
-        <label>{mode === 'unit-text' ? 'Text file (up to 1 MB)' : mode === 'question-bank' ? 'Question bank PDF (up to 100 MiB)' : 'PDF file (up to 100 MiB)'}
-          <input key={`${mode}:${fileVersion}`} type="file" accept={mode === 'unit-text' ? '.txt,text/plain' : '.pdf,application/pdf'}
-            required={mode !== 'unit-text'} onChange={(event) => { setFile(event.target.files?.[0] || null); invalidatePreview(); }} />
-        </label>
-        {mode === 'unit-text' && !file && <label>Unit text<textarea required rows={7} value={text} onChange={(event) => setText(event.target.value)} /></label>}
+        {mode === 'question-bank' && bankInputMode === 'text' && <label>Paste question-bank text (up to 100 KB)
+          <textarea required rows={8} value={bankText} onChange={(event) => setBankText(event.target.value)} />
+        </label>}
+        {mode !== 'unit-text' && (mode !== 'question-bank' || bankInputMode === 'pdf') && <label>{mode === 'question-bank' ? 'Question bank PDF (up to 100 MiB)' : 'PDF file (up to 100 MiB)'}
+          <input key={`${mode}:${fileVersion}`} type="file" accept=".pdf,application/pdf" required onChange={(event) => { setFile(event.target.files?.[0] || null); invalidatePreview(); }} />
+        </label>}
+        {mode === 'unit-text' && <>
+          <label>Unit text input<select value={textInputMode} onChange={(event) => { setTextInputMode(event.target.value); setFile(null); setText(''); }}>
+            <option value="paste">Paste plain text</option><option value="file">Upload a .txt file</option>
+          </select></label>
+          {textInputMode === 'paste' ? <label>Paste Unit text (up to 1 MB)<textarea required rows={7} value={text} onChange={(event) => setText(event.target.value)} /></label>
+            : <label>Plain text .txt file (up to 1 MB)
+              <input key={`unit-text:${fileVersion}`} type="file" accept=".txt,text/plain" required onChange={(event) => setFile(event.target.files?.[0] || null)} />
+            </label>}
+        </>}
         {preview && <div className="eg-owner-curriculum-preview">
           <h4>Review detected units</h4>
           <p><a href={previewUrl} target="_blank" rel="noreferrer">Review the complete source PDF</a></p>
@@ -313,7 +362,7 @@ function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
           <label><input type="checkbox" checked={reviewed} onChange={(event) => setReviewed(event.target.checked)} /> I reviewed the units and page ranges.</label>
         </div>}
         <button className="rg-submit" type="submit" disabled={busy || (preview && !reviewed)}>
-          {busy ? 'Processing…' : mode === 'question-bank' ? 'Upload question bank' : mode === 'preview' && !preview ? 'Analyse PDF' : 'Publish curriculum'}
+          {busy ? 'Processing…' : mode === 'question-bank' ? bankInputMode === 'text' ? 'Add pasted questions' : 'Upload question bank' : mode === 'preview' && !preview ? 'Analyse PDF' : 'Publish curriculum'}
         </button>
       </fieldset>
     </form>

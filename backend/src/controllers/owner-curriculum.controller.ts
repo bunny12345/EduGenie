@@ -4,7 +4,7 @@ import { OwnerGuard } from '../auth/owner.guard';
 import { CurriculumService } from '../curriculum/curriculum.service';
 import { receivePdf, streamPdfOperation } from '../curriculum/pdf-transfer';
 
-type Selection = { schoolId?: string; syllabus?: string; subject?: string; className?: string; title?: string; fileName?: string };
+type Selection = { schoolId?: string; syllabus?: string; subject?: string; className?: string; title?: string; fileName?: string; unitId?: string };
 
 @Controller('auth/owner/curriculum')
 @UseGuards(OwnerGuard)
@@ -83,9 +83,23 @@ export class OwnerCurriculumController {
       success: true,
       questionBank: await this.curriculum.uploadQuestionBank(target, {
         subject: String(selection.subject || ''), className: String(selection.className || ''),
-        fileName: String(selection.fileName || 'question-bank.pdf'), filePath,
+        fileName: String(selection.fileName || 'question-bank.pdf'), filePath, unitId: String(selection.unitId || ''),
       }),
     }))));
+  }
+
+  @Post('question-bank-text')
+  async uploadQuestionBankText(@Body() body: Selection & { text?: string }) {
+    const target = this.target(body);
+    try {
+      return {
+        success: true,
+        questionBank: await this.curriculum.withPdfProcessing(() => this.curriculum.uploadQuestionBankText(target, {
+          subject: String(body.subject || ''), className: String(body.className || ''),
+          text: typeof body.text === 'string' ? body.text : '', unitId: String(body.unitId || ''),
+        })),
+      };
+    } catch (error) { throw new BadRequestException((error as Error).message); }
   }
 
   @Post('delete-question-bank')

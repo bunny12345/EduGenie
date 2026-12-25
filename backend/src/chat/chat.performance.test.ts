@@ -124,13 +124,13 @@ function fixture(options: { teacher?: boolean; holdEmbedding?: boolean; holdPers
               const masteryMatches = table === 'unit_mastery_paths' && changes ? (tables[table] || []).filter(matches) : null;
               if (changes) (tables[table] || []).filter(matches).forEach((row) => Object.assign(row, changes));
               if (deleting) tables[table] = (tables[table] || []).filter((row) => !matches(row));
-              if (additions && ['lessons', 'lesson_documents', 'lesson_chunks', 'lesson_class_visibility', 'unit_mastery_paths', 'unit_mastery_templates', 'unit_question_bank_plans', 'unit_question_bank_stories'].includes(table)) {
+              if (additions && ['lessons', 'lesson_documents', 'lesson_chunks', 'lesson_class_visibility', 'unit_mastery_paths', 'unit_mastery_templates', 'unit_question_bank_units', 'unit_question_bank_plans', 'unit_question_bank_stories'].includes(table)) {
                 tables[table] = [...(tables[table] || []), ...additions];
               }
               const rows = additions || tables[table] || [];
               resolve({ data: masteryMatches ?? ((options.teacher && table === 'lessons') ||
                   ['lesson_class_visibility', 'lesson_documents', 'lesson_chunks', 'teachers', 'schools', 'school_curriculum_hidden_units', 'unit_mastery_paths', 'unit_mastery_templates',
-                    'curriculum_question_banks', 'curriculum_question_bank_items', 'unit_question_bank_plans', 'unit_question_bank_stories'].includes(table) ||
+                    'curriculum_question_banks', 'curriculum_question_bank_items', 'curriculum_question_bank_units', 'unit_question_bank_plans', 'unit_question_bank_stories'].includes(table) ||
                   (table === 'lessons' && equals.some(([key]) => key.startsWith('curriculum_')))
                 ? rows.filter(matches) : rows), error: null });
             }

@@ -106,9 +106,12 @@ class, for a syllabus or a single school, from `/owner` → **Curriculum Upload*
 (offered right after a textbook is published, and listed per subject).
 Subjects without a bank behave exactly as before. Apply
 [`20261223_question_banks.sql`](db/migrations/20261223_question_banks.sql)
-before use; it only adds four service-role-only tables with RLS enabled and
-changes no existing table or policy. Until it is applied, students see no
-question bank and an owner upload reports that the database update is needed.
+and [`20261225_question_bank_unit_scope.sql`](db/migrations/20261225_question_bank_unit_scope.sql)
+before use; they add service-role-only tables with RLS enabled and change no
+existing table or policy. The first migration is required for all question
+banks. The second adds Unit-specific scope; whole-subject banks continue to
+work without it, while Unit-targeted uploads report that the database update is
+needed.
 `apply-rls.yml` applies every file in `db/migrations/`.
 
 Owner routes sit under the existing `/auth/owner/curriculum` prefix and owner
@@ -116,12 +119,17 @@ MFA, so no CloudFront change is needed:
 
 - `GET /auth/owner/curriculum` also returns `questionBanks` for the selected
   syllabus or school.
-- `POST /auth/owner/curriculum/question-bank?syllabus|schoolId&subject&className&fileName`
+- `POST /auth/owner/curriculum/question-bank?syllabus|schoolId&subject&className&fileName[&unitId]`
   takes a binary `application/pdf` body (up to 100 MB) and streams NDJSON
   progress, like the textbook upload. Questions, marks, pages and any printed
   answers are extracted from the PDF (up to 2,000 questions per bank). Each
   upload is a separate bank; a subject and class can hold several, and removing
-  a bank deletes only that file's questions.
+  a bank deletes only that file's questions. Omit `unitId` for a whole-subject
+  bank; provide a Unit id to limit it to that one Unit. Unit-targeted uploads
+  are validated against the selected owner library, class and subject.
+- `POST /auth/owner/curriculum/question-bank-text` accepts JSON with
+  `{ syllabus|schoolId, subject, className, unitId?, text }` for a pasted
+  question bank (up to 100 KB). `unitId` has the same scope as the PDF endpoint.
 - `POST /auth/owner/curriculum/delete-question-bank` with `{ bankId, ... }`
   removes a bank and everything generated from it.
 
@@ -160,7 +168,10 @@ message when homework protection applies. Stories are cached per question.
 Question-bank study is optional and ungraded. It never changes mastery
 progress, retention checks, the Unit badge or Orchard credit. Owners should
 spot-check model-written answers for questions the PDF did not answer. A
-question can appear under more than one Unit of the same subject and class.
+whole-subject bank can appear under more than one matching Unit. Unit-scoped
+banks are stored separately and only appear in their linked Unit. A multi-Unit
+textbook PDF is split into Units; question-bank PDFs are not automatically
+split into per-Unit banks.
 
 ## Owner curriculum library
 

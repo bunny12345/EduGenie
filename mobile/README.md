@@ -105,9 +105,10 @@ says so and re-reads quietly (4 to 10 second backoff for about two minutes, then
 **Check again**), merging only while the same lesson step is open; leaving the
 screen cancels polling and story requests. Locked homework withholds the panel.
 Question-bank study is optional and never changes mastery, the badge or Orchard
-credit. Apply the backend's `20261223_question_banks.sql` migration first; older
-backends simply send no question bank. Native builds still need separate
-authorization to distribute.
+credit. Apply the backend's `20261223_question_banks.sql` and
+`20261225_question_bank_unit_scope.sql` migrations first; older backends simply
+send no question bank and cannot accept Unit-specific banks. Native builds
+still need separate authorization to distribute.
 New adaptive paths show a short lesson per concept, with retrieval, application
 and reasoning checks and a guided practice question when needed. After the mixed
 challenge, three fresh review checks unlock 24 hours later. Only passing that

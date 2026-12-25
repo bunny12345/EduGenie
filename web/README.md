@@ -136,12 +136,23 @@ Verify both flows with
 ## Question banks in Mastery Path
 
 In the owner portal's **Curriculum Upload**, choose **Question bank PDF (whole
-subject)** to attach a PDF to a subject and class (for a syllabus or a registered
-school). After a
-textbook is published, the page offers to add a question bank for that subject.
-Each subject lists its banks with their status and question count, and a bank
-can be removed after confirmation. Subjects without a bank are unchanged.
-Uploads use the existing binary PDF stream (`/auth/owner/curriculum/question-bank`).
+subject or one Unit)** to attach a PDF to a subject and class (for a syllabus or
+a registered school). Choose **Whole subject** to make its questions available
+to matching Units, or choose **This Unit only** to keep a bank limited to one
+selected Unit; each Unit also has an **Add question bank for this Unit** button.
+After a textbook is published, the page offers a whole-subject bank. Each bank
+lists its scope, status and question count, and can be removed after
+confirmation. Subjects or Units without a bank are unchanged. Uploads use the
+existing binary PDF stream (`/auth/owner/curriculum/question-bank`).
+
+A multi-Unit **textbook** PDF is analyzed and split into separate Units. A
+question-bank PDF is not automatically split by Unit: a whole-subject bank is
+matched against concepts across matching Units, or select a specific Unit
+before upload to isolate it. You can also choose **Paste plain-text questions**
+as the question-bank source (up to 100 KB), for either scope. To create a Unit
+by pasting textbook content instead, choose
+**Create one Unit from pasted plain text or .txt file**, then choose **Paste
+plain text** (or upload a `.txt` file).
 
 In the student Mastery Path, a concept's lesson step shows **Questions you may
 get on this concept** (`MasteryQuestionBank.jsx`) below the lesson. Each
@@ -149,8 +160,9 @@ question reveals simple steps one at a time (or all at once), then a
 "Remember" hook, the exam-ready answer, and **Teach me as a story**. While Sam
 is preparing the questions the panel says so and re-reads quietly; locked
 homework withholds it. It is optional study and never changes mastery or
-Orchard credit. Apply the backend's `20261223_question_banks.sql` migration
-first (see the backend README). Verify with
+Orchard credit. Apply the backend's `20261223_question_banks.sql` and
+`20261225_question_bank_unit_scope.sql` migrations first (see the backend
+README). Verify with
 `CI=true npm test -- --watchAll=false --runInBand src/components/UnitMasteryPath.test.jsx src/components/OwnerPortal.test.jsx`.
 
 ## School, teacher and student forgot password

@@ -17,7 +17,7 @@ import { PDF_MAX_BYTES } from './pdf-transfer';
 import { assertManagedUnitAccess, curriculumKey, curriculumRows, isManagedUnit, managedSchoolUnits, syllabusKey, ManagedUnit } from './curriculum-scope';
 import { cachedMasteryTemplate, MasteryPlan, prepareMasteryTemplate } from '../chat/mastery-path';
 import { warmQuestionBanks } from '../chat/mastery-question-bank';
-import { extractQuestionBank, listQuestionBanks as readQuestionBanks, ownerQuestionBanks, QuestionBankRow } from './question-bank';
+import { extractQuestionBank, listQuestionBanks as readQuestionBanks, ownerQuestionBanks, QuestionBankRow, questionBankTextPages } from './question-bank';
 
 type VisibilityInput = {
   teacherId: string;
@@ -459,54 +459,140 @@ export class CurriculumService {
     return readQuestionBanks(this.db, target);
   }
 
-  async uploadQuestionBank(target: OwnerTarget, input: { subject: string; className: string; fileName: string; filePath: string }) {
-    await this.validateOwnerTarget(target);
-    this.ownerSubjectAndClass(input.subject, input.className);
-    const subject = input.subject.trim();
-    const buffer = fs.readFileSync(input.filePath);
-    const stored = this.savePdfUpload({ teacherId: '', lessonId: '', managed: true, fileName: input.fileName }, buffer);
+  private async validateQuestionBankUnit(target: OwnerTarget, subject: string, className: string, unitId?: string) {
+    if (!unitId) return;
+    const units = await this.listOwnerCurriculum(target);
+    if (!units.some((unit) => unit.id === unitId && curriculumKey(unit.subject) === curriculumKey(subject) &&
+        curriculumKey(unit.class_name) === curriculumKey(className))) {
+      throw new Error('Choose a Unit in this library with the selected class and subject.');
+    }
+  }
+
+  private async createQuestionBankRecord(target: OwnerTarget, input: {
+    className: string; subject: string; fileName: string; fileUrl: string | null; fileSizeBytes: number;
+  }) {
     const id = randomUUID();
     const now = new Date().toISOString();
     const created = await this.db.client.from('curriculum_question_banks').insert({
-      id, [target.column]: target.value, class_name: input.className, subject, file_name: path.basename(input.fileName).slice(0, 200) || 'question-bank.pdf',
-      file_url: stored.relativeUrl, file_size_bytes: buffer.length, status: 'processing', question_count: 0, created_at: now, updated_at: now,
+      id, [target.column]: target.value, class_name: input.className, subject: input.subject,
+      file_name: path.basename(input.fileName).slice(0, 200) || 'question-bank.pdf', file_url: input.fileUrl,
+      file_size_bytes: input.fileSizeBytes, status: 'processing', question_count: 0, created_at: now, updated_at: now,
     });
-    if (created.error) {
-      this.removeStoredFile(stored.relativeUrl);
-      throw new Error('Question banks need the latest database update before they can be saved. Ask the platform administrator to apply it.');
+    if (created.error) throw new Error('Question banks need the latest database update before they can be saved. Ask the platform administrator to apply it.');
+    return id;
+  }
+
+  private async linkQuestionBankToUnit(bankId: string, unitId?: string) {
+    if (!unitId) return;
+    const linked = await this.db.client.from('curriculum_question_bank_units').insert({ bank_id: bankId, lesson_id: unitId });
+    if (linked.error) throw new Error('Unit-specific question banks need the latest database update before they can be saved.');
+  }
+
+  private async insertQuestionBankItems(bankId: string, questions: Awaited<ReturnType<typeof extractQuestionBank>>) {
+    for (let offset = 0; offset < questions.length; offset += 200) {
+      const saved = await this.db.client.from('curriculum_question_bank_items').insert(questions.slice(offset, offset + 200).map((question, index) => ({
+        id: randomUUID(), bank_id: bankId, item_index: offset + index, page_number: question.page, question: question.question,
+        answer: question.answer ?? null, marks: question.marks ?? null,
+      })));
+      if (saved.error) throw new Error('Unable to save the extracted questions.');
     }
-    const finish = (changes: Record<string, unknown>) => this.db.client.from('curriculum_question_banks')
-      .update({ ...changes, updated_at: new Date().toISOString() }).eq('id', id);
+  }
+
+  private async completeQuestionBank(bankId: string, questionCount: number) {
+    const completed = await this.db.client.from('curriculum_question_banks')
+      .update({ status: 'completed', question_count: questionCount, error_message: null, updated_at: new Date().toISOString() })
+      .eq('id', bankId);
+    if (completed.error) throw new Error('Unable to finish saving the question bank.');
+  }
+
+  private async failQuestionBank(bankId: string, error: unknown) {
+    await this.db.client.from('curriculum_question_bank_units').delete().eq('bank_id', bankId);
+    await this.db.client.from('curriculum_question_bank_items').delete().eq('bank_id', bankId);
+    await this.db.client.from('curriculum_question_banks').update({
+      status: 'failed', question_count: 0,
+      error_message: (error instanceof Error ? error.message : 'Processing failed.').slice(0, 300),
+      file_url: null, updated_at: new Date().toISOString(),
+    }).eq('id', bankId);
+  }
+
+  private warmUploadedQuestionBank(target: OwnerTarget, bankId: string, className: string, subject: string, unitId?: string) {
+    void this.warmBankUnits({
+      id: bankId, curriculum_school_id: target.column === 'curriculum_school_id' ? target.value : null,
+      curriculum_syllabus: target.column === 'curriculum_syllabus' ? target.value : null,
+      class_name: className, subject, unitId,
+    });
+  }
+
+  async uploadQuestionBank(target: OwnerTarget, input: { subject: string; className: string; fileName: string; filePath: string; unitId?: string }) {
+    await this.validateOwnerTarget(target);
+    this.ownerSubjectAndClass(input.subject, input.className);
+    const subject = input.subject.trim();
+    const unitId = input.unitId?.trim();
+    await this.validateQuestionBankUnit(target, subject, input.className, unitId);
+    const buffer = fs.readFileSync(input.filePath);
+    const stored = this.savePdfUpload({ teacherId: '', lessonId: '', managed: true, fileName: input.fileName }, buffer);
+    let id: string;
     try {
+      id = await this.createQuestionBankRecord(target, {
+        className: input.className, subject, fileName: input.fileName,
+        fileUrl: stored.relativeUrl, fileSizeBytes: buffer.length,
+      });
+    } catch (error) {
+      this.removeStoredFile(stored.relativeUrl);
+      throw error;
+    }
+    try {
+      await this.linkQuestionBankToUnit(id, unitId);
       const { pages } = await this.extractPdfPages(buffer);
       const questions = await extractQuestionBank(this.llm, pages, subject);
-      for (let offset = 0; offset < questions.length; offset += 200) {
-        const saved = await this.db.client.from('curriculum_question_bank_items').insert(questions.slice(offset, offset + 200).map((question, index) => ({
-          id: randomUUID(), bank_id: id, item_index: offset + index, page_number: question.page, question: question.question,
-          answer: question.answer ?? null, marks: question.marks ?? null,
-        })));
-        if (saved.error) throw new Error('Unable to save the extracted questions.');
-      }
-      const completed = await finish({ status: 'completed', question_count: questions.length, error_message: null });
-      if (completed.error) throw new Error('Unable to finish saving the question bank.');
-      void this.warmBankUnits({ id, curriculum_school_id: target.column === 'curriculum_school_id' ? target.value : null,
-        curriculum_syllabus: target.column === 'curriculum_syllabus' ? target.value : null, class_name: input.className, subject });
+      await this.insertQuestionBankItems(id, questions);
+      await this.completeQuestionBank(id, questions.length);
+      this.warmUploadedQuestionBank(target, id, input.className, subject, unitId);
       return { id, questionCount: questions.length };
     } catch (error) {
-      await this.db.client.from('curriculum_question_bank_items').delete().eq('bank_id', id);
-      await finish({ status: 'failed', question_count: 0, error_message: (error instanceof Error ? error.message : 'Processing failed.').slice(0, 300), file_url: null });
+      await this.failQuestionBank(id, error);
       this.removeStoredFile(stored.relativeUrl);
       throw error;
     }
   }
 
-  // Prepare the new bank for Units that already have a Mastery Path template; the rest are prepared when their template is.
-  private async warmBankUnits(bank: Pick<QuestionBankRow, 'id' | 'curriculum_school_id' | 'curriculum_syllabus' | 'class_name' | 'subject'>) {
+  async uploadQuestionBankText(target: OwnerTarget, input: {
+    subject: string; className: string; text: string; unitId?: string;
+  }) {
+    await this.validateOwnerTarget(target);
+    this.ownerSubjectAndClass(input.subject, input.className);
+    const subject = input.subject.trim();
+    const text = input.text.trim();
+    if (!text || Buffer.byteLength(text, 'utf8') > 100 * 1024) throw new Error('Paste question-bank text no larger than 100 KB.');
+    const unitId = input.unitId?.trim();
+    await this.validateQuestionBankUnit(target, subject, input.className, unitId);
+    const id = await this.createQuestionBankRecord(target, {
+      className: input.className, subject, fileName: 'question-bank.txt', fileUrl: null,
+      fileSizeBytes: Buffer.byteLength(text, 'utf8'),
+    });
     try {
-      const units = bank.curriculum_school_id
+      await this.linkQuestionBankToUnit(id, unitId);
+      const questions = await extractQuestionBank(this.llm, questionBankTextPages(text), subject);
+      await this.insertQuestionBankItems(id, questions);
+      await this.completeQuestionBank(id, questions.length);
+      this.warmUploadedQuestionBank(target, id, input.className, subject, unitId);
+      return { id, questionCount: questions.length };
+    } catch (error) {
+      await this.failQuestionBank(id, error);
+      throw error;
+    }
+  }
+
+  // Prepare the new bank for Units that already have a Mastery Path template; the rest are prepared when their template is.
+  private async warmBankUnits(bank: Pick<QuestionBankRow, 'id' | 'curriculum_school_id' | 'curriculum_syllabus' | 'class_name' | 'subject'> & { unitId?: string }) {
+    try {
+      const units = bank.unitId
+        ? [await this.findLessonById(bank.unitId)].filter((unit): unit is ManagedUnit => Boolean(unit))
+        : bank.curriculum_school_id
         ? await managedSchoolUnits(this.db, bank.curriculum_school_id)
         : (await this.ownerUnits({ column: 'curriculum_syllabus', value: String(bank.curriculum_syllabus) })).filter((unit) => unit.is_active);
-      for (const unit of units.filter((candidate) => curriculumKey(candidate.subject) === curriculumKey(bank.subject) && curriculumKey(candidate.class_name) === curriculumKey(bank.class_name))) {
+      for (const unit of units.filter((candidate) => (!bank.unitId || candidate.id === bank.unitId) &&
+        curriculumKey(candidate.subject) === curriculumKey(bank.subject) && curriculumKey(candidate.class_name) === curriculumKey(bank.class_name))) {
         const plan = await cachedMasteryTemplate(this.db, unit, true).catch(() => undefined);
         if (plan) await warmQuestionBanks(this.db, this.llm, unit, plan.concepts, [bank]);
       }
@@ -519,6 +605,7 @@ export class CurriculumService {
     const bank = curriculumRows<QuestionBankRow>(await this.db.client.from('curriculum_question_banks').select('*').eq('id', String(bankId)).limit(1))[0];
     if (!bank || bank[target.column] !== target.value) throw new Error('Question bank not found in this library.');
     // Explicit deletes keep this correct where the cascade is absent (the file-backed mock client).
+    await this.db.client.from('curriculum_question_bank_units').delete().eq('bank_id', bank.id);
     await this.db.client.from('unit_question_bank_plans').delete().eq('bank_id', bank.id);
     await this.db.client.from('curriculum_question_bank_items').delete().eq('bank_id', bank.id);
     const deleted = await this.db.client.from('curriculum_question_banks').delete().eq('id', bank.id);
@@ -555,6 +642,7 @@ export class CurriculumService {
   private async deleteManagedUnit(lessonId: string) {
     const documents = curriculumRows<{ file_url: string }>(
       await this.db.client.from('lesson_documents').select('file_url').eq('lesson_id', lessonId));
+    await this.db.client.from('curriculum_question_bank_units').delete().eq('lesson_id', lessonId);
     const deleted = await this.db.client.from('lessons').delete().eq('id', lessonId);
     if (deleted.error) throw new Error('Unable to remove the unit.');
     this.materials.invalidate(lessonId);

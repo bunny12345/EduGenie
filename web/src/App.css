@@ -9924,6 +9924,7 @@ textarea {
 .eg-owner-bank { display: grid; gap: 8px; margin-top: 12px; padding-top: 10px; border-top: 1px dashed #cfd6ea; }
 .eg-owner-bank-empty, .eg-owner-bank-offer { margin: 0; font-size: 13px; color: #43516b; }
 .eg-owner-bank-offer { padding: 10px 12px; border-radius: 10px; background: #f3edff; color: #302059; }
+.eg-owner-unit-banks { flex: 1 1 100%; display: grid; gap: 8px; padding-top: 8px; }
 .eg-owner-curriculum-subjects .eg-owner-bank-row.is-failed small { color: #a3262f; }
 .eg-owner-library { display: grid; gap: 12px; padding: 16px; border: 1px solid #dae1f3; border-radius: 14px; background: #fff; }
 .eg-owner-library-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }

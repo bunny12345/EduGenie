@@ -105,7 +105,7 @@ test('verified owner opens the shared syllabus library and publishes a text unit
   fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'Computing' } });
   fireEvent.change(screen.getByLabelText('Upload type'), { target: { value: 'unit-text' } });
   fireEvent.change(screen.getByLabelText('Unit title'), { target: { value: 'Algorithms' } });
-  fireEvent.change(screen.getByLabelText('Unit text'), { target: { value: 'An algorithm is a set of instructions.' } });
+  fireEvent.change(screen.getByLabelText('Paste Unit text (up to 1 MB)'), { target: { value: 'An algorithm is a set of instructions.' } });
   fireEvent.click(screen.getByRole('button', { name: 'Publish curriculum' }));
   expect(await screen.findByRole('status')).toHaveTextContent('Curriculum published');
   expect(ownerCurriculumRequest).toHaveBeenCalledWith('mfa-token', 'unit-text', {}, {
@@ -636,9 +636,9 @@ test('owner uploads an optional question bank for a subject, sees it listed and 
   fireEvent.change(screen.getByLabelText('Syllabus'), { target: { value: 'CBSE' } });
   fireEvent.click(screen.getByRole('button', { name: 'Open syllabus library' }));
   await screen.findByText('Arithmetic');
-  expect(screen.getByText('No question bank yet. Students learn from the textbook only.')).toBeInTheDocument();
+  expect(screen.getByText('No whole-subject question bank. Add one for this subject or choose a Unit below.')).toBeInTheDocument();
 
-  fireEvent.click(screen.getByRole('button', { name: 'Add question bank' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Add question bank for whole subject' }));
   expect(screen.getByLabelText('Upload type')).toHaveValue('question-bank');
   expect(screen.getByLabelText('Class')).toHaveValue('Class 10');
   expect(screen.getByLabelText('Subject')).toHaveValue('Mathematics');
@@ -654,7 +654,35 @@ test('owner uploads an optional question bank for a subject, sees it listed and 
   expect(await screen.findByText('Question bank removed.')).toBeInTheDocument();
   expect(ownerCurriculumRequest).toHaveBeenCalledWith('mfa-token', 'delete-question-bank', {}, { syllabus: 'CBSE', bankId: 'b1' });
   await waitFor(() => expect(screen.queryByText('maths-bank.pdf')).not.toBeInTheDocument());
-  expect(screen.getByText('No question bank yet. Students learn from the textbook only.')).toBeInTheDocument();
+  expect(screen.getByText('No whole-subject question bank. Add one for this subject or choose a Unit below.')).toBeInTheDocument();
+});
+
+test('an owner can attach a question bank only to a chosen Unit', async () => {
+  const units = [
+    { id: 'm1', subject: 'Mathematics', class_name: 'Class 10', title: 'Algebra', order_index: 1, documents: [] },
+    { id: 'm2', subject: 'Mathematics', class_name: 'Class 10', title: 'Geometry', order_index: 2, documents: [] },
+  ];
+  ownerCurriculumRequest.mockResolvedValue({ success: true, units, questionBanks: [] });
+  ownerCurriculumPdf.mockResolvedValue({ success: true, questionBank: { id: 'b1', questionCount: 12 } });
+  render(<OwnerPortal />);
+  await login();
+  await verify({ openRegistration: false });
+  fireEvent.click(screen.getByRole('button', { name: 'Curriculum Upload' }));
+  fireEvent.change(screen.getByLabelText('Syllabus'), { target: { value: 'CBSE' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Open syllabus library' }));
+  await screen.findByText('Algebra');
+  fireEvent.click(screen.getAllByRole('button', { name: 'Add question bank for this Unit' })[1]);
+  expect(screen.getByLabelText('Question bank scope')).toHaveValue('m2');
+  fireEvent.change(screen.getByLabelText('Question bank source'), { target: { value: 'text' } });
+  fireEvent.change(screen.getByLabelText('Paste question-bank text (up to 100 KB)'), {
+    target: { value: '1. Solve 2x + 3 = 11. Answer: x = 4.' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Add pasted questions' }));
+  expect(ownerCurriculumRequest).toHaveBeenCalledWith('mfa-token', 'question-bank-text', {}, {
+    syllabus: 'CBSE', className: 'Class 10', subject: 'Mathematics', unitId: 'm2',
+    text: '1. Solve 2x + 3 = 11. Answer: x = 4.',
+  });
+  expect(await screen.findByText('Question bank added. Sam is now placing its questions under each concept in the background.')).toBeInTheDocument();
 });
 
 test('publishing a unit offers the optional question bank for that subject', async () => {
@@ -670,10 +698,10 @@ test('publishing a unit offers the optional question bank for that subject', asy
   fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'Computing' } });
   fireEvent.change(screen.getByLabelText('Upload type'), { target: { value: 'unit-text' } });
   fireEvent.change(screen.getByLabelText('Unit title'), { target: { value: 'Algorithms' } });
-  fireEvent.change(screen.getByLabelText('Unit text'), { target: { value: 'An algorithm is a set of instructions.' } });
+  fireEvent.change(screen.getByLabelText('Paste Unit text (up to 1 MB)'), { target: { value: 'An algorithm is a set of instructions.' } });
   fireEvent.click(screen.getByRole('button', { name: 'Publish curriculum' }));
   expect(await screen.findByText(/Have a question bank for Computing\?/)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Add a question bank PDF' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Add a whole-subject question bank PDF' }));
   expect(screen.getByLabelText('Upload type')).toHaveValue('question-bank');
   expect(screen.queryByText(/Have a question bank for Computing\?/)).not.toBeInTheDocument();
 });
