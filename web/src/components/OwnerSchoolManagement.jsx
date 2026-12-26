@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  listOwnerSchools,
   listOwnerSchoolTokenUsage,
   updateOwnerSchool,
   deleteOwnerSchool,
@@ -12,6 +11,7 @@ import {
 import { phoneFieldValue, registrationPhoneNumber, PHONE_COUNTRIES } from './RegistrationContactField';
 import SchoolSyllabusField from './SchoolSyllabusField';
 import OwnerCurriculum from './OwnerCurriculum';
+import { useOwnerSchoolDirectory } from '../ownerPageData';
 
 function isAuthError(error) {
   return error?.status === 401 || error?.status === 403;
@@ -23,7 +23,8 @@ function deleteConfirmationPhrase(schoolName) {
 }
 
 export default function OwnerSchoolManagement({ token, onSessionExpired }) {
-  const [schools, setSchools] = useState([]);
+  const [directory, refreshSchools] = useOwnerSchoolDirectory(token);
+  const schools = directory || [];
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
@@ -38,19 +39,18 @@ export default function OwnerSchoolManagement({ token, onSessionExpired }) {
   const [usageError, setUsageError] = useState('');
   const [usageRefresh, setUsageRefresh] = useState(0);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (options) => {
     setLoading(true);
     setError('');
     try {
-      const result = await listOwnerSchools(token);
-      setSchools(Array.isArray(result.schools) ? result.schools : []);
+      await refreshSchools(options);
     } catch (e) {
       if (isAuthError(e)) await onSessionExpired(e.message);
       else setError(e.message || 'Could not load registered schools.');
     } finally {
       setLoading(false);
     }
-  }, [token, onSessionExpired]);
+  }, [refreshSchools, onSessionExpired]);
 
   useEffect(() => {
     load();
@@ -74,7 +74,6 @@ export default function OwnerSchoolManagement({ token, onSessionExpired }) {
   }, [token, onSessionExpired, usageRefresh]);
 
   function refreshUsage() {
-    setUsage(null);
     setUsageError('');
     setUsageRefresh((value) => value + 1);
   }
@@ -251,7 +250,7 @@ export default function OwnerSchoolManagement({ token, onSessionExpired }) {
       const result = await updateOwnerSchool(editing.id, payload, token);
       setNote(`${result.school.schoolName} was updated successfully.`);
       setEditing(null);
-      await load();
+      await load({ force: true });
     } catch (e) {
       if (isAuthError(e)) await onSessionExpired(e.message);
       else setError(e.message || 'Could not update the school.');
@@ -275,7 +274,7 @@ export default function OwnerSchoolManagement({ token, onSessionExpired }) {
       setNote(`${deleting.schoolName} was permanently deleted. ${result.deletedStudentCount} student accounts and ${result.deletedTeacherCount} teacher accounts were removed.`);
       setDeleting(null);
       setConfirmation('');
-      await load();
+      await load({ force: true });
     } catch (e) {
       if (isAuthError(e)) await onSessionExpired(e.message);
       else setError(e.message || 'The school could not be deleted.');

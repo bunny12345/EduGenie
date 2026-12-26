@@ -158,3 +158,25 @@ test('the student view never exposes answers, hints or marking guidance', () => 
   assert.doesNotMatch(view, /correct|Think again|Because|rubric|hint|explain/);
   assert.equal(masteryView(row)!.step!.type, 'choice');
 });
+
+test('circle pilot is offered only for the same-arc theorem on a mathematics teaching step', () => {
+  const plan = readMasteryPlan(planJson([lesson({
+    title: 'Circle angles',
+    teach: 'The central angle is twice the angle at the circumference on the same arc.',
+  }), lesson({ question: 'Two?', kind: 'scenario' }), lesson({ question: 'Three?' })]), ['Book']);
+  const row: MasteryRow = { student_id: 's', lesson_id: 'l', version: 5, position: 0, plan, turns: [], completed_at: null, orchard_at: null };
+  const before = JSON.stringify(row);
+  assert.deepEqual(masteryView(row, 'Mathematics')?.step?.circleAngle, { centralAngle: 100 });
+  assert.equal(masteryView(row, 'Physics')?.step?.circleAngle, undefined);
+  assert.equal(JSON.stringify(row), before, 'offering the example does not mutate progress or the saved plan');
+  row.plan.concepts[0].teach = 'The central angle is twice the angle at the circumference.';
+  assert.equal(masteryView(row, 'Mathematics')?.step?.circleAngle, undefined, 'an unspecified arc is not enough');
+  row.plan.concepts[0].teach = 'The central angle is not twice the angle at the circumference on the same arc.';
+  assert.equal(masteryView(row, 'Mathematics')?.step?.circleAngle, undefined);
+  row.plan.concepts[0].teach = 'The central angle is half the angle at the circumference on the same arc.';
+  assert.equal(masteryView(row, 'Mathematics')?.step?.circleAngle, undefined, 'a reversed relationship must not trigger the example');
+  row.plan.concepts[0].teach = 'The angle at the circumference is half the central angle on the same arc.';
+  assert.deepEqual(masteryView(row, 'Mathematics')?.step?.circleAngle, { centralAngle: 100 });
+  row.position = row.plan.concepts.length;
+  assert.equal(masteryView(row, 'Mathematics')?.step?.circleAngle, undefined);
+});

@@ -54,6 +54,14 @@ While a student has Mastery Path open, both clients show an explicit preparation
 card with an indeterminate indicator until the first lesson is ready. A failed
 request replaces that status with a visible error and retry control.
 
+The circle-angle pilot adds an optional `step.circleAngle` example to Maths
+teaching steps whose existing text explicitly describes the centre and
+circumference angles on the same arc as a double/half relationship. This
+conservative English-text match can miss other valid wordings. The fixed 100°
+example is generated on read, without changing saved plans or progress; it is
+not a reconstruction of a PDF question. The backend omits it if any homework
+is locked or homework status cannot be verified. No migration is required.
+
 Numeric checks, including final challenges, require a finite JSON-number
 answer plus a hint and explanation; written checks require a marking rubric.
 Incomplete generated plans are not saved. One corrective retry includes the
@@ -142,6 +150,40 @@ writes one from the Unit text, or marks the question not answerable. Generation
 runs at most two jobs per process, never blocks a request, and a failed job
 waits 60 seconds before it is retried. Language subjects are checked for the
 Unit's language, and a wrong-language result is discarded.
+
+### Reviewed curriculum diagrams
+
+Apply [`20261226_curriculum_diagrams.sql`](db/migrations/20261226_curriculum_diagrams.sql)
+and then [`20261226_curriculum_diagram_review_links.sql`](db/migrations/20261226_curriculum_diagram_review_links.sql)
+before deploying the diagram workflow. The migrations add two service-role-only tables
+with RLS enabled; it does not alter existing tables or policies. PDF uploads
+to managed syllabus/school Units and question banks are scanned in the
+background. Detected crops remain private in `local-data/curriculum-diagrams`.
+Existing pending crops and new crops are matched in a single background worker:
+two separate visual reviews must agree that a complete, answer-free figure
+clearly belongs to a prepared Unit concept or to an exact question already placed
+in a single eligible Unit. The checks are conservative but not a guarantee of
+correctness. Uncertain figures stay pending for owner review; approved figures
+can be inspected, relinked or rejected. Completed reviews are recorded in
+`local-data/diagram-matching` so ordinary refreshes do not repeat model calls.
+Missing plans remain pending and are rechecked periodically without model calls.
+Failed extractions are explicitly retryable. Source deletions remove their crops.
+
+`GET /auth/owner/curriculum/diagrams` returns the review queue independently of
+the Units and question banks. Older PDFs are checked in a background queue,
+one source at a time. `diagram-preview` fetches the crop and its link options
+on demand.
+With `PERFORMANCE_LOGGING=true`, guarded owner responses expose `owner_auth`
+separately from handler timings in `Server-Timing`. Timing does not change
+session validation or MFA.
+`POST diagram-preview`, `POST diagram-review`, and `POST diagram-retry` are
+owner/MFA protected. Student clients receive small approved crops only through
+the existing authenticated Mastery Path response, after Unit access and
+question-bank homework safeguards are checked. All diagrams are withheld while
+any homework is locked or its status cannot be verified. Crops are capped per response;
+the original PDF and existing text indexing remain authoritative. The backend
+container must preserve `local-data` across deployments, as it does for
+uploaded curriculum PDFs.
 
 Adaptive clients (`pathVersion=3`) receive `path.questionBank` only on a concept
 teaching step that has questions:

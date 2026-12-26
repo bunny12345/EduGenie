@@ -133,6 +133,15 @@ described in the backend README. This code does not run production migrations.
 Verify both flows with
 `CI=true npm test -- --watchAll=false --runInBand src/components/OwnerPortal.test.jsx src/components/SchoolDashboard.test.jsx src/ownerApi.test.js`.
 
+## Circle-angle Mastery Path pilot
+
+When the backend identifies an explicitly worded same-arc circle-angle theorem
+in a Maths teaching step, the website offers a separate animated 100° example
+with play, pause, replay and manual steps. It does not reconstruct uploaded
+diagrams or solve the student's question. The conservative text match can miss
+other valid wordings, and locked homework hides the example. Existing progress
+and other visuals are unchanged. This needs the updated backend and website.
+
 ## Question banks in Mastery Path
 
 In the owner portal's **Curriculum Upload**, choose **Question bank PDF (whole
@@ -164,6 +173,21 @@ Orchard credit. Apply the backend's `20261223_question_banks.sql` and
 `20261225_question_bank_unit_scope.sql` migrations first (see the backend
 README). Verify with
 `CI=true npm test -- --watchAll=false --runInBand src/components/UnitMasteryPath.test.jsx src/components/OwnerPortal.test.jsx`.
+
+### Reviewed PDF diagrams
+
+Math diagrams in managed Unit and question-bank PDFs are detected in the
+background. The curriculum list and diagram queue load independently.
+In **PDF diagrams**, clear matches are published automatically after two
+visual checks; uncertain crops remain pending for owner review. Opening a crop
+fetches its preview and link choices. The owner can inspect, relink or reject
+approved crops, including by paging through the queue. Automatic checks can
+make mistakes, so the owner can correct them. Matching may wait for prepared
+concepts or questions; refresh the queue to see updates. Diagrams are withheld while
+homework is locked. Failed extraction can be retried, and unreviewed or
+rejected diagrams stay hidden.
+Apply the backend's `20261226_curriculum_diagrams.sql` migration before
+deploying this feature.
 
 ## School, teacher and student forgot password
 

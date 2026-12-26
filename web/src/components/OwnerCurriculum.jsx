@@ -25,6 +25,13 @@ export default function OwnerCurriculum({ token, onSessionExpired, school }) {
 function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
   const [units, setUnits] = useState(null);
   const [questionBanks, setQuestionBanks] = useState([]);
+  const [diagramLibrary, setDiagramLibrary] = useState(null);
+  const [diagramError, setDiagramError] = useState('');
+  const [diagramRevision, setDiagramRevision] = useState(0);
+  const [diagramPage, setDiagramPage] = useState(0);
+  const [diagramRefreshing, setDiagramRefreshing] = useState(false);
+  const [diagramPreviews, setDiagramPreviews] = useState({});
+  const [diagramLinks, setDiagramLinks] = useState({});
   const [bankOffer, setBankOffer] = useState(null);
   const formRef = useRef(null);
   const [revision, setRevision] = useState(0);
@@ -79,6 +86,31 @@ function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
     return () => { active = false; };
   }, [token, onSessionExpired, schoolId, syllabus, revision]);
 
+  useEffect(() => {
+    let active = true;
+    setDiagramError('');
+    ownerCurriculumRequest(token, 'diagrams', { ...(schoolId ? { schoolId } : { syllabus }), ...(diagramPage ? { diagramPage } : {}) }).then(({ diagramLibrary }) => {
+      if (!active) return;
+      if (!Array.isArray(diagramLibrary?.sources) || !Array.isArray(diagramLibrary?.diagrams)) {
+        throw new Error('Could not read the diagram review queue.');
+      }
+      setDiagramLibrary(diagramLibrary);
+    }).catch((failure) => {
+      if (!active) return;
+      if ([401, 403].includes(failure.status)) onSessionExpired(failure.message);
+      else setDiagramError(failure.message || 'Could not load diagrams.');
+    }).finally(() => {
+      if (active) setDiagramRefreshing(false);
+    });
+    return () => { active = false; };
+  }, [token, onSessionExpired, schoolId, syllabus, diagramRevision, diagramPage]);
+
+  useEffect(() => {
+    if (!diagramLibrary?.matchingInProgress) return undefined;
+    const timer = setTimeout(() => setDiagramRevision((value) => value + 1), 10000);
+    return () => clearTimeout(timer);
+  }, [diagramLibrary]);
+
   const target = schoolId ? { schoolId } : { syllabus };
   function invalidatePreview() { setPreview(null); setReviewed(false); }
 
@@ -94,6 +126,12 @@ function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
   function reload(message) {
     setNotice(message);
     setRevision((value) => value + 1);
+    setDiagramRevision((value) => value + 1);
+  }
+
+  function refreshDiagrams(message) {
+    if (message) setNotice(message);
+    setDiagramRevision((value) => value + 1);
   }
 
   function refresh() {
@@ -270,6 +308,115 @@ function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
     </div>;
   };
 
+  const renderDiagramReview = () => {
+    const sources = diagramLibrary?.sources || [];
+    const diagrams = diagramLibrary?.diagrams || [];
+    const pending = diagrams.filter((diagram) => diagram.status === 'pending');
+    const approved = diagrams.filter((diagram) => diagram.status === 'approved');
+    return <section className="eg-owner-diagram-review" aria-label="Diagram preparation and review">
+      <div className="eg-owner-library-head">
+        <div><h3>PDF diagrams</h3><small>Clear matches are published automatically; uncertain diagrams remain here for review.</small></div>
+        <button type="button" className="eg-owner-school-edit" disabled={busy || diagramRefreshing} onClick={() => {
+          setDiagramPreviews({});
+          setDiagramLinks({});
+          setDiagramPage(0);
+          setDiagramRefreshing(true);
+          refreshDiagrams();
+        }}>{diagramRefreshing ? 'Refreshing diagrams…' : 'Refresh diagrams'}</button>
+      </div>
+      {diagramError && <p className="rg-error" role="alert">{diagramError}</p>}
+      {diagramLibrary?.matchingError && <p className="rg-error" role="alert">{diagramLibrary.matchingError}</p>}
+      {diagramLibrary?.matchingInProgress && <p role="status" className="eg-owner-diagram-status">Matching diagrams to learning content…</p>}
+      {sources.filter((source) => source.status === 'processing').map((source) =>
+        <p key={source.id} role="status" className="eg-owner-diagram-status">Preparing diagrams from {source.sourceName}…</p>)}
+      {sources.filter((source) => source.status === 'failed').map((source) =>
+        <div key={source.id} className="eg-owner-bank-row is-failed">
+          <span>{source.sourceName}: {source.errorMessage || 'Diagram extraction failed.'}</span>
+          <button type="button" className="eg-owner-school-edit" disabled={busy} onClick={() => run(async () => {
+            await ownerCurriculumRequest(token, 'diagram-retry', {}, { ...target, sourceId: source.id });
+            refreshDiagrams('Diagram extraction restarted.');
+          })}>Retry extraction</button>
+        </div>)}
+      {diagramLibrary && !diagramError && !pending.length && !sources.some((source) => source.status === 'processing' || source.status === 'failed') &&
+        <p className="eg-owner-bank-empty">No diagrams are waiting for review. Existing textbook and question-bank PDFs are checked in the background.</p>}
+      {[...pending, ...approved].map((diagram) => {
+        const selection = diagramLinks[diagram.id] || {
+          lessonId: diagram.lessonId || undefined, conceptTitle: diagram.conceptTitle || undefined, bankItemId: diagram.bankItemId || undefined,
+        };
+        const preview = diagramPreviews[diagram.id];
+        const selectedUnit = diagram.sourceKind === 'unit_document' ? diagram.lessonId : selection.lessonId || '';
+        const concepts = preview?.concepts || [];
+        const questions = preview?.questions || [];
+        const linkedUnits = preview?.units || [];
+        return <article className="eg-owner-diagram-card" key={diagram.id}>
+          <div className="eg-owner-diagram-card-head">
+            <strong>{diagram.sourceName} · page {diagram.pageNumber}</strong>
+            <small>{diagram.description}</small>
+            {diagram.matchingMessage && <small>{diagram.matchingMessage}</small>}
+            {diagram.status === 'approved' && <small>Approved for students{diagram.conceptTitle ? ` · ${diagram.conceptTitle}` : ''}</small>}
+          </div>
+          {!preview ? <button type="button" className="eg-owner-school-edit" disabled={busy}
+            onClick={() => run(async () => {
+              const result = await ownerCurriculumRequest(token, 'diagram-preview', {}, { ...target, diagramId: diagram.id });
+              setDiagramPreviews((current) => ({ ...current, [diagram.id]: result }));
+            })}>Preview crop</button>
+            : <img className="eg-owner-diagram-preview" src={preview.imageDataUrl} alt={`Extracted diagram from page ${diagram.pageNumber}`} />}
+          {preview && (diagram.sourceKind === 'unit_document' ? <label>Mastery Path concept
+            <select value={selection.conceptTitle || ''} onChange={(event) => setDiagramLinks((current) => ({
+              ...current, [diagram.id]: { ...selection, conceptTitle: event.target.value },
+            }))}>
+              <option value="">Choose a concept</option>
+              {concepts.map((concept) => <option key={concept} value={concept}>{concept}</option>)}
+            </select>
+          </label> : <>
+            <label>Unit
+              <select value={selectedUnit} onChange={(event) => setDiagramLinks((current) => ({
+                ...current, [diagram.id]: { lessonId: event.target.value, bankItemId: '' },
+              }))}>
+                <option value="">Choose a Unit</option>
+                {linkedUnits.map((unit) => <option key={unit.id} value={unit.id}>{unit.title}</option>)}
+              </select>
+            </label>
+            <label>Question
+              <select value={selection.bankItemId || ''} disabled={!selectedUnit} onChange={(event) => setDiagramLinks((current) => ({
+                ...current, [diagram.id]: { ...selection, bankItemId: event.target.value },
+              }))}>
+                <option value="">Choose the question shown with this diagram</option>
+                {questions.map((question) => <option key={question.id} value={question.id}>{question.question.slice(0, 180)}</option>)}
+              </select>
+            </label>
+          </>)}
+          {preview && diagram.sourceKind === 'unit_document' && !concepts.length &&
+            <p className="eg-owner-diagram-status">No prepared Mastery Path concepts yet. Refresh diagrams to try again.</p>}
+          <div className="eg-owner-diagram-actions">
+            <button type="button" disabled={busy || (diagram.sourceKind === 'unit_document' ? !selection.conceptTitle : !selectedUnit || !selection.bankItemId)}
+              onClick={() => run(async () => {
+                await ownerCurriculumRequest(token, 'diagram-review', {}, {
+                  ...target, diagramId: diagram.id, status: 'approved', lessonId: selectedUnit,
+                  conceptTitle: selection.conceptTitle, bankItemId: selection.bankItemId,
+                });
+                refreshDiagrams('Diagram approved and linked to the selected lesson content.');
+              })}>{diagram.status === 'approved' ? 'Update link' : 'Approve and link'}</button>
+            <button type="button" disabled={busy} onClick={() => run(async () => {
+              await ownerCurriculumRequest(token, 'diagram-review', {}, { ...target, diagramId: diagram.id, status: 'rejected' });
+              refreshDiagrams('Diagram rejected.');
+            })}>Reject</button>
+          </div>
+        </article>;
+      })}
+      {approved.length > 0 &&
+        <p className="eg-owner-diagram-status">{plural(approved.length, 'diagram')} approved for students on this page.</p>}
+      {(diagramPage > 0 || diagramLibrary?.hasMore) && <div className="eg-owner-diagram-actions">
+        <button type="button" disabled={diagramPage === 0 || diagramRefreshing} onClick={() => {
+          setDiagramPreviews({}); setDiagramLinks({}); setDiagramPage((value) => value - 1);
+        }}>Previous diagrams</button>
+        <button type="button" disabled={!diagramLibrary?.hasMore || diagramRefreshing} onClick={() => {
+          setDiagramPreviews({}); setDiagramLinks({}); setDiagramPage((value) => value + 1);
+        }}>Next diagrams</button>
+      </div>}
+    </section>;
+  };
+
   const librarySubjects = subjectsOf(viewClass);
   const bankOnly = questionBanks.filter((bank) => bank.className === viewClass &&
     !librarySubjects.some((entry) => entry.name.toLowerCase() === String(bank.subject).toLowerCase()));
@@ -393,5 +540,6 @@ function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
         </details>}
       </div>
     </section>
+    {renderDiagramReview()}
   </>;
 }

@@ -118,6 +118,12 @@ Terraform only provisions infrastructure. To actually build and run the app:
 ./deploy.sh all        # both
 ```
 
+For frontend deployments, set `REACT_APP_SUPABASE_URL` and its matching public
+`REACT_APP_SUPABASE_ANON_KEY` (legacy anon JWT) in the build environment or an
+untracked CRA env file such as `web/.env.production.local`. Isolated worktrees
+do not inherit these files. The deploy script stops before publishing if the
+settings are missing or mismatched. Never use a service-role key in the web build.
+
 `deploy.sh` looks up the instance's *current* public IP each time (it changes
 on every stop/start since there's no Elastic IP), so it always works even
 right after a reboot.

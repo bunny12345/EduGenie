@@ -19,6 +19,7 @@ export type MasteryStep = {
   // Bite-size (schema 2) fields. Older plans lack them and keep the long-form layout and AI marking.
   points?: string[];
   visual?: MasteryVisual;
+  diagrams?: Array<{ id: string; pageNumber: number; description: string; imageDataUrl: string }>;
   type?: MasteryCheckType;
   options?: string[];
   correct?: number;
@@ -706,15 +707,26 @@ export function masteryAdvance(row: MasteryRow, outcome: MasteryOutcome, now = D
   return { position, plan: changed ? { ...row.plan, progress } : row.plan };
 }
 
-export function masteryView(row: MasteryRow | null) {
+export function masteryView(row: MasteryRow | null, subject = '') {
   if (!row) return null;
   const { position, plan } = row;
   const { step, total, final, session } = masteryPosition(row);
+  const teaching = step && !final && (!session || session.teach);
+  const explanation = teaching ? [step.title, step.teach, ...(step.points ?? [])].join(' ') : '';
+  const centre = '(?:central angle|angle at the cent(?:re|er))';
+  const circumference = '(?:angle at the circumference|circumference angle|inscribed angle)';
+  const between = '[^.!?\\n]{0,100}';
+  const circleAngle = /math/i.test(subject) &&
+    /\bsame arc\b/i.test(explanation) &&
+    (new RegExp(`\\b${centre}\\b${between}\\b(?:twice|double|two times)\\b${between}\\b${circumference}\\b`, 'i').test(explanation) ||
+      new RegExp(`\\b${circumference}\\b${between}\\bhalf\\b${between}\\b${centre}\\b`, 'i').test(explanation)) &&
+    !/\b(?:not|never|except)\b/i.test(explanation);
   return {
     version: row.version, completed: position, total, mastered: !!row.completed_at,
     orchardCredited: !!row.orchard_at, final, ...(session ? { session } : {}),
     concepts: plan.concepts.map(({ title }) => title), turns: row.turns,
-    step: step ? { title: step.title, teach: step.teach, points: step.points, example: step.example, visual: step.visual,
+    step: step ? { title: step.title, teach: step.teach, points: step.points, example: step.example, visual: step.visual, diagrams: step.diagrams,
+      ...(circleAngle ? { circleAngle: { centralAngle: 100 } } : {}),
       kind: step.kind, source: step.source, question: step.question, written: step.written, type: step.type ?? 'written',
       options: step.options, unit: step.unit } : null,
   };

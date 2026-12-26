@@ -70,7 +70,24 @@ deploy_backend() {
 
 deploy_frontend() {
   echo "==> Building frontend (same-origin API via CloudFront proxy)..."
-  ( cd "$REPO_ROOT/web" && REACT_APP_API_URL=https://academix.now npx react-scripts build )
+  (
+    cd "$REPO_ROOT/web"
+    export REACT_APP_API_URL=https://academix.now
+    NODE_ENV=production node -r react-scripts/config/env <<'JS'
+const { REACT_APP_SUPABASE_URL: url, REACT_APP_SUPABASE_ANON_KEY: key } = process.env;
+try {
+  const claims = JSON.parse(Buffer.from(key.split('.')[1], 'base64url').toString());
+  if (claims.role !== 'anon' || !/^[a-z0-9]+$/.test(claims.ref) ||
+      new URL(url).origin !== `https://${claims.ref}.supabase.co`) {
+    throw new Error('Mismatched Supabase configuration');
+  }
+} catch {
+  console.error('Frontend deploy requires REACT_APP_SUPABASE_URL and its matching public anon JWT (REACT_APP_SUPABASE_ANON_KEY).');
+  process.exit(1);
+}
+JS
+    npx react-scripts build
+  )
 
   echo "==> Syncing build/ to S3..."
   aws s3 sync "$REPO_ROOT/web/build/" "s3://${FRONTEND_BUCKET}/" --delete --profile "$AWS_PROFILE"

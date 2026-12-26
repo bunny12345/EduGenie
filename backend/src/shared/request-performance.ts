@@ -103,7 +103,7 @@ export class RequestPerformanceInterceptor implements NestInterceptor {
         next: (value) => {
           outcome = value && typeof value === 'object' && 'success' in value && value.success === false ? 'error' : 'success';
           if (!response.headersSent) {
-            response.setHeader('Server-Timing', trace.serverTiming());
+            response.append('Server-Timing', trace.serverTiming());
             response.setHeader('X-Performance-Id', trace.id);
           }
         },

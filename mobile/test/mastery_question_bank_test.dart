@@ -177,6 +177,17 @@ void main() {
       expect(bank.items.last.id, 'q11');
     });
 
+    test('keeps only bounded, valid reviewed diagram image data', () {
+      final item = _rawItem('diagram-question')
+        ..['diagrams'] = [
+          {'id': 'diagram-1', 'pageNumber': 3, 'description': 'A marked circle', 'imageDataUrl': 'data:image/png;base64,iVBORw0KGgo='},
+          {'id': 'invalid', 'pageNumber': 0, 'imageDataUrl': 'data:image/png;base64,not-valid'},
+        ];
+      final parsed = QuestionBank.tryParse(_rawBank(items: [item]))!.items.single;
+      expect(parsed.diagrams, hasLength(1));
+      expect(parsed.diagrams.single.description, 'A marked circle');
+    });
+
     test('preparing and withheld keep their message and ignore items', () {
       final preparing = QuestionBank.tryParse({'status': 'preparing', 'concept': 'Mirrors', 'message': 'Hold on', 'items': [_rawItem('a')]})!;
       expect(preparing.status, QuestionBankStatus.preparing);

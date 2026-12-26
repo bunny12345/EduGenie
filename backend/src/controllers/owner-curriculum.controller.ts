@@ -4,7 +4,7 @@ import { OwnerGuard } from '../auth/owner.guard';
 import { CurriculumService } from '../curriculum/curriculum.service';
 import { receivePdf, streamPdfOperation } from '../curriculum/pdf-transfer';
 
-type Selection = { schoolId?: string; syllabus?: string; subject?: string; className?: string; title?: string; fileName?: string; unitId?: string };
+type Selection = { schoolId?: string; syllabus?: string; subject?: string; className?: string; title?: string; fileName?: string; unitId?: string; diagramPage?: string };
 
 @Controller('auth/owner/curriculum')
 @UseGuards(OwnerGuard)
@@ -19,7 +19,39 @@ export class OwnerCurriculumController {
   @Get()
   async list(@Query() selection: Selection) {
     const target = this.target(selection);
-    return { success: true, units: await this.curriculum.listOwnerCurriculum(target), questionBanks: await this.curriculum.listQuestionBanks(target) };
+    const [units, questionBanks] = await Promise.all([
+      this.curriculum.listOwnerCurriculum(target), this.curriculum.listQuestionBanks(target),
+    ]);
+    return { success: true, units, questionBanks };
+  }
+
+  @Get('diagrams')
+  async diagrams(@Query() selection: Selection) {
+    return {
+      success: true, diagramLibrary: await this.curriculum.listOwnerDiagrams(this.target(selection), Number(selection.diagramPage || 0)),
+    };
+  }
+
+  @Post('diagram-preview')
+  async diagramPreview(@Body() body: Selection & { diagramId?: string }) {
+    return this.curriculum.ownerDiagramPreview(this.target(body), String(body.diagramId || ''));
+  }
+
+  @Post('diagram-review')
+  async diagramReview(@Body() body: Selection & { diagramId?: string; status?: string; lessonId?: string; conceptTitle?: string; bankItemId?: string }) {
+    try {
+      return await this.curriculum.reviewOwnerDiagram(this.target(body), {
+        diagramId: String(body.diagramId || ''),
+        status: String(body.status || '') as 'approved' | 'rejected',
+        lessonId: body.lessonId, conceptTitle: body.conceptTitle, bankItemId: body.bankItemId,
+      });
+    } catch (error) { throw new BadRequestException((error as Error).message); }
+  }
+
+  @Post('diagram-retry')
+  async diagramRetry(@Body() body: Selection & { sourceId?: string }) {
+    try { return await this.curriculum.retryOwnerDiagramSource(this.target(body), String(body.sourceId || '')); }
+    catch (error) { throw new BadRequestException((error as Error).message); }
   }
 
   @Get('lessons/:lessonId/documents/:documentId/download')

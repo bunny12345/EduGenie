@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { unitMasteryPath } from '../api';
 import MasteryVisual from './MasteryVisual';
 import MasteryQuestionBank from './MasteryQuestionBank';
+import CircleAnglePilot from './CircleAnglePilot';
 
 const LETTERS = ['A', 'B', 'C', 'D'];
 
@@ -195,6 +196,14 @@ export default function UnitMasteryPath({ unit, preparePhoto, onAskSam, onOrchar
           <p>{step.example}</p>
         </div>}
         {step.visual && <MasteryVisual key={`${path.version}:${path.completed}`} visual={step.visual} />}
+        {step.diagrams?.length > 0 && <section className="eg-mastery-diagrams" aria-label="Reviewed Unit diagrams">
+          <strong>From your Unit</strong>
+          {step.diagrams.map((diagram) => <figure key={diagram.id}>
+            <img src={diagram.imageDataUrl} alt={diagram.description || `Unit diagram from page ${diagram.pageNumber}`} />
+            <figcaption>{diagram.description || `Page ${diagram.pageNumber}`}</figcaption>
+          </figure>)}
+        </section>}
+        {step.circleAngle && <CircleAnglePilot key={`${path.version}:${path.completed}:circle`} centralAngle={step.circleAngle.centralAngle} />}
         {session && path.questionBank && <MasteryQuestionBank key={`${path.version}:${session.key}`} unitId={unit.id} bank={path.questionBank}
           stalled={bankStalled} onCheckAgain={() => setBankRetry((value) => value + 1)} />}
         {!showCheck && <button type="button" className="eg-mastery-primary"

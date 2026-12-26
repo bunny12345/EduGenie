@@ -20,6 +20,17 @@ test('teaches with a worked example before revealing the independent check', asy
   expect(screen.getByText('Unit reference: Light.pdf, page 8')).toBeInTheDocument();
 });
 
+test('shows only reviewed Unit diagrams supplied with the current teaching step', async () => {
+  unitMasteryPath.mockReset().mockResolvedValue({ path: {
+    version: 0, completed: 0, total: 5, final: false, concepts: ['Angles'], turns: [],
+    step: { title: 'Angles', teach: 'Look at the marked circle.', question: 'What is the angle?',
+      diagrams: [{ id: 'diagram-1', pageNumber: 4, description: 'Circle with a marked angle', imageDataUrl: 'data:image/png;base64,iVBORw0KGgo=' }] },
+  } });
+  render(<UnitMasteryPath unit={{ id: 'maths-unit', title: 'Arithmetic Sequences' }} />);
+  expect(await screen.findByAltText('Circle with a marked angle')).toHaveAttribute('src', 'data:image/png;base64,iVBORw0KGgo=');
+  expect(screen.getByText('Circle with a marked angle')).toBeInTheDocument();
+});
+
 test('opens a new path automatically and retries a failed start without a separate Start button', async () => {
   unitMasteryPath.mockReset()
     .mockResolvedValueOnce({ path: null })
@@ -122,6 +133,17 @@ const quickPath = (step, extra = {}) => ({
   step: { title: 'Ohm’s law', teach: 'Voltage pushes current.', points: ['V = I × R', 'More resistance, less current'],
     example: '2 A through 5 Ω is 10 V.', question: 'What happens to V if R doubles?', kind: 'scenario', visual: formulaVisual, ...step },
   ...extra,
+});
+
+test('shows the optional circle example without replacing the existing lesson or check', async () => {
+  unitMasteryPath.mockReset().mockResolvedValue({ path: quickPath({
+    circleAngle: { centralAngle: 100 }, visual: null, teach: 'Learn the circle theorem.',
+  }) });
+  render(<UnitMasteryPath unit={{ id: 'math-unit', title: 'Circles' }} />);
+  expect(await screen.findByText('Learn the circle theorem.')).toBeInTheDocument();
+  expect(screen.getByText('Circle angles: an interactive example')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Quick check →' })).toBeInTheDocument();
+  expect(unitMasteryPath).toHaveBeenCalledTimes(1);
 });
 
 test('a bite-size step shows short points and a live formula, then a one-tap check', async () => {

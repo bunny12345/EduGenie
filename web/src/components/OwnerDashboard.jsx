@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { listOwnerSchools } from '../api';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createOwnerPageData, OwnerPageData, useOwnerSchoolDirectory } from '../ownerPageData';
 
 const sections = [
   { id: 'dashboard', label: 'Dashboard', title: 'Welcome, Admin', description: 'Manage schools, support and enquiries across AcademiX.' },
@@ -29,7 +29,7 @@ function OwnerIcon({ name }) {
 }
 
 function OwnerOverview({ token, onSessionExpired, onNavigate }) {
-  const [schools, setSchools] = useState(null);
+  const [schools, refreshSchools] = useOwnerSchoolDirectory(token);
   const [error, setError] = useState('');
   const [request, setRequest] = useState(0);
 
@@ -37,9 +37,7 @@ function OwnerOverview({ token, onSessionExpired, onNavigate }) {
     let active = true;
     async function load() {
       try {
-        const result = await listOwnerSchools(token);
-        if (!Array.isArray(result?.schools)) throw new Error('The school directory returned an invalid response.');
-        if (active) setSchools(result.schools);
+        await refreshSchools();
       } catch (e) {
         if (!active) return;
         if (e.status === 401 || e.status === 403) await onSessionExpired(e.message);
@@ -48,7 +46,7 @@ function OwnerOverview({ token, onSessionExpired, onNavigate }) {
     }
     load();
     return () => { active = false; };
-  }, [token, onSessionExpired, request]);
+  }, [refreshSchools, onSessionExpired, request]);
 
   const stats = [
     { icon: 'registered-schools', label: 'Registered schools', value: schools?.length, detail: 'Schools on AcademiX' },
@@ -111,6 +109,7 @@ function OwnerOverview({ token, onSessionExpired, onNavigate }) {
 const sectionFromHash = () => sections.find(({ id }) => window.location.hash === `#${id}`)?.id || 'dashboard';
 
 export default function OwnerDashboard({ token, email, onSignOut, renderSection }) {
+  const pageData = useMemo(createOwnerPageData, [token]);
   const [activeSection, setActiveSection] = useState(sectionFromHash);
   // Sections stay mounted once opened so switching back keeps their state.
   const [visited, setVisited] = useState(() => [sectionFromHash()]);
@@ -141,7 +140,7 @@ export default function OwnerDashboard({ token, email, onSignOut, renderSection 
   }
 
   return (
-    <div className="eg-owner-dash">
+    <OwnerPageData.Provider value={pageData}><div className="eg-owner-dash">
       <aside className="eg-owner-dash-sidebar">
         <div className="eg-owner-dash-brand">
           <span className="eg-owner-dash-brand-mark"><svg viewBox="0 0 40 40" fill="none" aria-hidden="true"><path d="m3 15 17-8 17 8-17 8z" fill="#fff"/><path d="M10 20v8c6 5 14 5 20 0v-8l-10 5z" fill="#cdb7ff"/><path d="M35 17v12" stroke="#fff" strokeWidth="2" strokeLinecap="round"/></svg></span>
@@ -169,6 +168,6 @@ export default function OwnerDashboard({ token, email, onSignOut, renderSection 
           ? <div key={id} className="eg-owner-dash-view" hidden={id !== activeSection}><OwnerOverview token={token} onSessionExpired={onSignOut} onNavigate={navigate} /></div>
           : <div key={id} className={`eg-owner-dash-card eg-owner-dash-panel is-${id}`} hidden={id !== activeSection}>{renderSection(id)}</div>))}
       </main>
-    </div>
+    </div></OwnerPageData.Provider>
   );
 }

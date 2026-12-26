@@ -78,6 +78,15 @@ Rebuild the app to load this change; it does not update installed releases.
 
 Each selected Unit also offers **Ask Sam** and **Mastery Path**. Mastery Path
 uses the same server-side progress as the website, independent of Ask Sam.
+
+The circle-angle pilot adds an optional, animated original example to Maths
+teaching steps that explicitly describe the centre/circumference theorem for
+the same arc. The current example uses 100°; the renderer also supports reflex
+angles. It offers playback and manual steps;
+it does not recreate uploaded diagrams or solve a student's question. The
+backend withholds the example while homework is locked or cannot be checked.
+Existing progress is unchanged. The updated backend and a rebuilt mobile app
+are required.
 The sign-in page preload queue prioritizes discovering accessible Units and quietly prepares
 their shared lessons, without waiting for Unit selection or starting progress.
 Requests respect exam restrictions, account changes and portal disposal.
@@ -109,6 +118,11 @@ credit. Apply the backend's `20261223_question_banks.sql` and
 `20261225_question_bank_unit_scope.sql` migrations first; older backends simply
 send no question bank and cannot accept Unit-specific banks. Native builds
 still need separate authorization to distribute.
+Approved crops from managed Unit and question-bank PDFs are also shown with
+their linked concept or exam question. They are visible only after owner review
+and are returned by the backend only to students authorized for that Unit.
+The backend's `20261226_curriculum_diagrams.sql` migration and this rebuilt
+mobile app are required.
 New adaptive paths show a short lesson per concept, with retrieval, application
 and reasoning checks and a guided practice question when needed. After the mixed
 challenge, three fresh review checks unlock 24 hours later. Only passing that

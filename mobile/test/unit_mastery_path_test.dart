@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -9,6 +10,7 @@ import 'package:mobile/screens/student/unit_mastery_path.dart';
 import 'package:mobile/services/api_client.dart';
 import 'package:mobile/services/chat_api_service.dart';
 import 'package:mobile/state/tutor_providers.dart';
+import 'package:mobile/widgets/circle_angle_pilot.dart';
 
 typedef _Path = Map<String, dynamic>;
 
@@ -103,6 +105,45 @@ Future<_MasteryApi> _open(WidgetTester tester, _Path? path, [_Path Function(_Pat
 }
 
 void main() {
+  test('circle geometry places the circumference angle on the opposite arc', () {
+    for (var angle = 40; angle <= 320; angle += 10) {
+      final geometry = circleAngleGeometry(angle);
+      final a = geometry.a - geometry.p;
+      final b = geometry.b - geometry.p;
+      final actual = math.acos((a.dx * b.dx + a.dy * b.dy) / (a.distance * b.distance)) * 180 / math.pi;
+      expect(actual, closeTo(angle / 2, 1e-8), reason: 'central angle $angle');
+    }
+  });
+
+  testWidgets('circle pilot plays, pauses, and demonstrates a reflex angle without changing the check', (tester) async {
+    final api = await _open(tester, _concept({'circleAngle': {'centralAngle': 240}}));
+    expect(find.text('Circle angles: an interactive example'), findsOneWidget);
+    await tester.tap(find.text('Play'));
+    await tester.pump(const Duration(milliseconds: 2500));
+    expect(find.textContaining('Step 2 of 4:'), findsOneWidget);
+    await tester.tap(find.text('Pause'));
+    await tester.pump(const Duration(seconds: 5));
+    expect(find.textContaining('Step 2 of 4:'), findsOneWidget);
+    for (var i = 0; i < 2; i++) {
+      await tester.tap(find.text('Next step'));
+      await tester.pump();
+    }
+    expect(find.text('240° ÷ 2 = 120°'), findsOneWidget);
+    expect(find.text('Quick check'), findsOneWidget);
+    expect(api.submitted, isEmpty);
+    await tester.tap(find.text('Replay'));
+    await tester.pump();
+    expect(find.textContaining('Step 1 of 4:'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('invalid circle pilot data does not block the lesson', (tester) async {
+    await _open(tester, _concept({'circleAngle': {'centralAngle': 360}}));
+    expect(find.text('Circle angles: an interactive example'), findsNothing);
+    expect(find.text('Mirrors bounce light back.'), findsOneWidget);
+  });
+
   for (final close in [false, true]) {
     testWidgets('Mastery preparation backs off without a false timeout and ${close ? 'cancels' : 'finishes'}', (tester) async {
       final dio = Dio();
