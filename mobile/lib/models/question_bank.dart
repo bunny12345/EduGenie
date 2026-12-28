@@ -5,51 +5,12 @@
 const questionBankMaxItems = 12;
 const _maxSteps = 8;
 const _maxKeywords = 8;
-const _maxDiagrams = 3;
 
-String? _text(Object? value) =>
-    value is String && value.trim().isNotEmpty ? value.trim() : null;
+String? _text(Object? value) => value is String && value.trim().isNotEmpty ? value.trim() : null;
 
 List<String> _texts(Object? value, int limit) => value is List
     ? value.map(_text).whereType<String>().take(limit).toList(growable: false)
     : const [];
-
-class QuestionBankDiagram {
-  const QuestionBankDiagram({
-    required this.id,
-    required this.pageNumber,
-    required this.description,
-    required this.imageDataUrl,
-  });
-
-  final String id;
-  final int pageNumber;
-  final String description;
-  final String imageDataUrl;
-
-  static QuestionBankDiagram? tryParse(Object? raw) {
-    if (raw is! Map) return null;
-    final id = _text(raw['id']);
-    final data = raw['imageDataUrl'];
-    final page = raw['pageNumber'];
-    if (id == null ||
-        data is! String ||
-        data.length > 3_000_000 ||
-        !RegExp(
-          r'^data:image/png;base64,[A-Za-z0-9+/]+={0,2}$',
-        ).hasMatch(data) ||
-        page is! num ||
-        !page.isFinite ||
-        page < 1)
-      return null;
-    return QuestionBankDiagram(
-      id: id,
-      pageNumber: page.round(),
-      description: _text(raw['description']) ?? '',
-      imageDataUrl: data,
-    );
-  }
-}
 
 enum QuestionBankStatus { ready, preparing, withheld }
 
@@ -62,7 +23,6 @@ class QuestionBankItem {
     this.steps = const [],
     this.remember = '',
     this.keywords = const [],
-    this.diagrams = const [],
   });
 
   final String id;
@@ -72,7 +32,6 @@ class QuestionBankItem {
   final String answer;
   final String remember;
   final List<String> keywords;
-  final List<QuestionBankDiagram> diagrams;
 
   /// Returns null when the item has no usable id, question or answer.
   static QuestionBankItem? tryParse(Object? raw) {
@@ -80,11 +39,7 @@ class QuestionBankItem {
     final id = _text(raw['id']);
     final answer = _text(raw['answer']);
     final question = raw['question'];
-    if (id == null ||
-        answer == null ||
-        question is! String ||
-        question.trim().isEmpty)
-      return null;
+    if (id == null || answer == null || question is! String || question.trim().isEmpty) return null;
     final marks = raw['marks'];
     return QuestionBankItem(
       id: id,
@@ -95,13 +50,6 @@ class QuestionBankItem {
       steps: _texts(raw['steps'], _maxSteps),
       remember: _text(raw['remember']) ?? '',
       keywords: _texts(raw['keywords'], _maxKeywords),
-      diagrams: raw['diagrams'] is List
-          ? (raw['diagrams'] as List)
-                .map(QuestionBankDiagram.tryParse)
-                .whereType<QuestionBankDiagram>()
-                .take(_maxDiagrams)
-                .toList(growable: false)
-          : const [],
     );
   }
 }
@@ -147,12 +95,7 @@ class QuestionBank {
       }
     }
     if (items.isEmpty) return null;
-    return QuestionBank(
-      status: status,
-      concept: concept,
-      message: message,
-      items: List.unmodifiable(items),
-    );
+    return QuestionBank(status: status, concept: concept, message: message, items: List.unmodifiable(items));
   }
 }
 

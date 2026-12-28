@@ -157,6 +157,34 @@ export async function downloadCurriculumDocument(lessonId, documentId, fileName,
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+// Opens an owner question-bank PDF in a new tab; the tab is opened before the request so pop-up blockers allow it.
+export async function viewOwnerQuestionBankPdf(ownerToken, bankId, target, fileName) {
+  const tab = window.open('', '_blank');
+  try {
+    const query = new URLSearchParams(target).toString();
+    const response = await fetch(`${API_BASE}/auth/owner/curriculum/question-banks/${encodeURIComponent(bankId)}/file?${query}`, {
+      headers: { Authorization: `Bearer ${ownerToken}` },
+    });
+    if (!response.ok || !response.headers.get('content-type')?.includes('application/pdf')) {
+      const error = new Error('Unable to open this question bank PDF.');
+      error.status = response.status;
+      throw error;
+    }
+    const url = URL.createObjectURL(new Blob([await response.blob()], { type: 'application/pdf' }));
+    if (tab) tab.location.href = url;
+    else {
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = fileName || 'question-bank.pdf';
+      link.click();
+    }
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  } catch (error) {
+    tab?.close();
+    throw error;
+  }
+}
+
 async function enquiryRequest(path, { token, owner = false, body, signal } = {}) {
   const res = await fetch(`${API_BASE}${path}`, {
     method: body === undefined ? 'GET' : 'POST',

@@ -3,6 +3,7 @@ import { strict as assert } from 'node:assert';
 import { PDFDocument, PDFName, StandardFonts, rgb } from 'pdf-lib';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import * as fs from 'fs/promises';
+import * as os from 'os';
 import * as path from 'path';
 import express from 'express';
 import { createServer, request } from 'http';
@@ -12,6 +13,8 @@ import { pipeline } from 'stream/promises';
 import { CurriculumService } from './curriculum.service';
 import { findPdfUnitStarts, readMultiLessonPdf, scanPdfPageVisuals, splitPdfUnits, validatePdfUnits, PdfSourcePage } from './multi-lesson-pdf';
 import { describePdfVisuals } from './pdf-visuals';
+import { isScannedQuestionBankPage, readScannedQuestionBankPages } from './question-bank';
+import { matchQuestionBankSections } from './question-bank-split';
 import { nativePdfLayout } from './native-pdf';
 import { renderMaskHeavyPage } from './pdf-render-worker';
 import { PDF_MAX_BYTES, receivePdf, streamPdfOperation } from './pdf-transfer';
@@ -95,6 +98,196 @@ test('PDF text/visual extraction preserves blank pages and indexes raster/vector
   await describePdfVisuals(split[1].data, secondPages, llm);
   assert.equal(calls, 2, 'the second unit must not receive the first unit diagram');
   assert.doesNotMatch(secondPages[0].text, /Roots/);
+});
+
+test('question-bank upload reads image-only and mixed pages without changing textbook PDF handling', async () => {
+  const pdf = await PDFDocument.create();
+  const canvas = createCanvas(200, 200);
+  canvas.getContext('2d').fillRect(20, 20, 100, 100);
+  const image = await pdf.embedPng(canvas.toBuffer('image/png'));
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  pdf.addPage().drawImage(image, { x: 40, y: 40, width: 200, height: 200 });
+  const searchable = pdf.addPage();
+  searchable.drawText('Readable questions on this page remain in their original text layer. '.repeat(3), { font, y: 700 });
+  const sparse = pdf.addPage();
+  sparse.drawText('3', { font, y: 20 });
+  sparse.drawImage(image, { x: 40, y: 40, width: 200, height: 200 });
+  pdf.addPage();
+  const data = Buffer.from(await pdf.save());
+  const calls: number[] = [];
+  const llm: Pick<LlmService, 'query'> = {
+    async query(messages, options) {
+      const page = Number(/page (\d+)/.exec(JSON.stringify(messages))![1]);
+      calls.push(page);
+      assert(options?.imageBase64List?.[0]);
+      return JSON.stringify(page === 1
+        ? { status: 'readable', text: '1. कोण किती आहे? 2 + 3 = 5', description: 'A labelled triangle.' }
+        : { status: 'readable', text: '2. Find the value of x.', description: '' });
+    },
+  };
+  const source = await readMultiLessonPdf(data);
+  assert.deepEqual(source.filter(isScannedQuestionBankPage).map((page) => page.pageNumber), [1, 3]);
+  const service: CurriculumService = Object.create(CurriculumService.prototype);
+  Object.assign(service, { llm });
+  const pages = await service['extractQuestionBankPdfPages'](data);
+  assert.deepEqual(calls.sort(), [1, 3]);
+  assert.deepEqual(pages.map((page) => page.pageNumber), [1, 2, 3, 4]);
+  assert.match(pages[0].text, /कोण.*2 \+ 3 = 5/);
+  assert.match(pages[0].text, /AI-interpreted PDF visual evidence, page 1/);
+  assert.match(pages[1].text, /Readable questions on this page/);
+  assert.match(pages[2].text, /Find the value/);
+
+  const scannedOnly = await PDFDocument.create();
+  scannedOnly.addPage().drawImage(await scannedOnly.embedPng(canvas.toBuffer('image/png')), { x: 40, y: 40, width: 200, height: 200 });
+  const imagePdf = Buffer.from(await scannedOnly.save());
+  await assert.rejects(readMultiLessonPdf(imagePdf), /No readable text/);
+  assert.match((await service['extractQuestionBankPdfPages'](imagePdf))[0].text, /कोण/);
+});
+
+test('scanned question-bank pages fail explicitly on unreadable or invalid output and retain long pages', async () => {
+  const pdf = await PDFDocument.create();
+  const canvas = createCanvas(20, 20);
+  canvas.getContext('2d').fillRect(1, 1, 18, 18);
+  pdf.addPage().drawImage(await pdf.embedPng(canvas.toBuffer('image/png')), { x: 40, y: 40, width: 100, height: 100 });
+  const data = Buffer.from(await pdf.save());
+  const source = await readMultiLessonPdf(data, { allowImageOnly: true });
+  const reader = (reply: string): Pick<LlmService, 'query'> => ({ query: async () => reply });
+  await assert.rejects(readScannedQuestionBankPages(data, source, reader('invalid')), /scanned question-bank PDF page 1/);
+  await assert.rejects(readScannedQuestionBankPages(data, source, reader(JSON.stringify({ status: 'unreadable', text: '', description: '' }))), /page 1.*reliably/);
+  const blank = await readScannedQuestionBankPages(data, source, reader(JSON.stringify({ status: 'blank', text: '', description: '' })));
+  assert.deepEqual(blank, []);
+  const longText = `${'a'.repeat(8800)} ${'b'.repeat(1200)}`;
+  const long = await readScannedQuestionBankPages(data, source, reader(JSON.stringify({ status: 'readable', text: longText, description: '' })));
+  assert.equal(long.map((page) => page.text).join(' '), longText);
+  assert(long.every((page) => page.pageNumber === 1 && page.text.length <= 9000));
+});
+
+const bankUnits = [{ id: 'existing-sequences', title: 'Sequences' }, { id: 'existing-circles', title: 'Circles' }];
+const bankSections = [
+  { unit: 1, startPage: 2, endPage: 3, heading: 'Sequences' },
+  { unit: 2, startPage: 4, endPage: 4, heading: 'Circles' },
+];
+
+test('multi-Unit bank matching rejects overlapping, out-of-range, duplicate, unknown and unverified chapters', async () => {
+  const pages = ['Cover', 'Sequences', 'More sequences', 'Circles'].map((text, i) => ({ pageNumber: i + 1, text }));
+  for (const second of [
+    { startPage: 2 }, { startPage: 5 }, { unit: 1 }, { unit: 3 }, { heading: 'Imaginary heading' },
+  ]) {
+    const llm = { query: async () => JSON.stringify({ sections: [bankSections[0], { ...bankSections[1], ...second }] }) };
+    await assert.rejects(matchQuestionBankSections(llm, bankUnits, pages, pages.length), /Could not safely match/);
+  }
+  const single = { query: async () => JSON.stringify({ sections: [bankSections[0], { ...bankSections[1], unit: null }] }) };
+  await assert.rejects(matchQuestionBankSections(single, bankUnits, pages, pages.length), /fewer than two/);
+});
+
+test('multi-Unit bank matching follows edition-renamed, garbled scanned chapters and skips chapters without a Unit', async () => {
+  const pages = [
+    'CONTENTS\n1. Arithmetic Sequences 2\n2. Circles 4\n3. Polynomials 6\n4. Mensuration 7',
+    'wr RR METIC SEQUENCES Points to Remember', 'Answers 1. 15', 'CIRCLES Points to Remember', 'Answers',
+    'Points to Remember p(x) = (x - 2)(x - 3)', 'MENSURATION', 'Answers', 'Index',
+  ].map((text, i) => ({ pageNumber: i + 1, text }));
+  const units = [
+    { id: 'u-seq', title: 'Arithmetic Sequences' }, { id: 'u-circle', title: 'Circles and Angles' },
+    { id: 'u-poly', title: 'Polynomials And Equations' },
+  ];
+  const llm = { query: async () => JSON.stringify({ lastQuestionPage: 8, sections: [
+    { startPage: 2, heading: '1. Arithmetic Sequences', unit: 1 }, { startPage: 4, heading: 'Circles', unit: 2 },
+    { startPage: 6, heading: 'Polynomials', unit: 3 }, { startPage: 7, heading: 'Mensuration', unit: null },
+  ] }) };
+  assert.deepEqual(await matchQuestionBankSections(llm, units, pages, pages.length), {
+    sections: [
+      { unitId: 'u-seq', title: 'Arithmetic Sequences', startPage: 2, endPage: 3 },
+      { unitId: 'u-circle', title: 'Circles and Angles', startPage: 4, endPage: 5 },
+      { unitId: 'u-poly', title: 'Polynomials And Equations', startPage: 6, endPage: 6 },
+    ],
+    unmatched: [{ heading: 'Mensuration', startPage: 7, endPage: 8 }],
+  });
+});
+
+test('multi-Unit bank import publishes separate searchable and scanned PDFs against existing Units after review', async () => {
+  const pdf = await PDFDocument.create();
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  for (const words of ['Cover', 'Sequences', 'Find the next term.']) pdf.addPage().drawText(words, { font, y: 700 });
+  const canvas = createCanvas(200, 200);
+  canvas.getContext('2d').fillRect(20, 20, 100, 100);
+  pdf.addPage().drawImage(await pdf.embedPng(canvas.toBuffer('image/png')), { x: 40, y: 40, width: 200, height: 200 });
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'academix-bank-test-'));
+  const filePath = path.join(directory, 'mixed.pdf');
+  await fs.writeFile(filePath, await pdf.save());
+  const service: CurriculumService = Object.create(CurriculumService.prototype);
+  const llm: Pick<LlmService, 'query'> = {
+    async query(messages, options) {
+      if (options?.imageBase64List?.length) return JSON.stringify({ status: 'readable', text: 'Circles\nFind the circumference.', description: '' });
+      if (!Array.isArray(messages)) throw new Error('Expected prompt messages');
+      if (messages[0].content.includes('top-level chapters')) return JSON.stringify({ sections: bankSections });
+      const body = messages[1].content;
+      assert(!body.includes('Cover'));
+      assert(!body.includes('[Page 4]'));
+      const circles = body.includes('Find the circumference.');
+      return JSON.stringify({ questions: [{ number: '1', question: circles ? 'Find the circumference.' : 'Find the next term.', answer: '', marks: 0, page: circles ? 1 : 2 }], answerKey: [] });
+    },
+  };
+  const saved: Buffer[] = [];
+  const linked: [string, string][] = [];
+  const relativePages: number[] = [];
+  const completed: string[][] = [];
+  const warm: string[] = [];
+  const previews = new Map<string, { staged?: { sourcePath: string } | null }>();
+  const removed: string[] = [];
+  let failSecondLink = true;
+  const ownerUnits = bankUnits.map((unit) => ({ ...unit, is_active: true, subject: 'Mathematics', class_name: 'Class 10' }));
+  Object.assign(service, {
+    llm, bankImportPreviews: previews, validateOwnerTarget: async () => undefined, ownerUnits: async () => ownerUnits,
+    savePdfUpload: (_input: unknown, data: Buffer) => { saved.push(data); return { relativeUrl: `/bank-${saved.length}` }; },
+    removeStoredFile: (url: string) => removed.push(url),
+    createQuestionBankRecord: async () => `bank-${saved.length}`,
+    linkQuestionBankToUnit: async (bankId: string, unitId: string) => {
+      if (failSecondLink && unitId === 'existing-circles') throw new Error('Link could not be saved');
+      linked.push([bankId, unitId]);
+    },
+    insertQuestionBankItems: async (_id: string, items: Array<{ page: number }>) => relativePages.push(items[0].page),
+    warmUploadedQuestionBank: (_target: unknown, id: string) => warm.push(id),
+    db: { client: { from: (table: string) => ({
+      update: (values: { status?: string }) => ({
+        eq: async () => ({}), in: async (_column: string, ids: string[]) => { if (values.status === 'completed') completed.push(ids); return {}; },
+      }),
+      delete: () => ({ in: async (_column: string, ids: string[]) => { if (table === 'curriculum_question_banks') removed.push(...ids); return {}; } }),
+    }) } },
+  });
+  try {
+    const preview = await service.previewQuestionBankPdf({
+      filePath, ownerId: 'owner-a', target: { column: 'curriculum_syllabus', value: 'kerala' }, subject: 'Mathematics', className: 'Class 10',
+    });
+    assert.deepEqual(preview.excludedPages, [1]);
+    assert.deepEqual(preview.unmatched, []);
+    assert.deepEqual(preview.sections.map((s) => [s.unitId, s.startPage, s.endPage]), [
+      ['existing-sequences', 2, 3], ['existing-circles', 4, 4],
+    ]);
+    assert.equal(saved.length, 0);
+    await assert.rejects(service.publishQuestionBankPdf('owner-b', preview.previewId, true), /no longer available/);
+    await assert.rejects(service.publishQuestionBankPdf('owner-a', preview.previewId, false), /Review/);
+    await assert.rejects(service.publishQuestionBankPdf('owner-a', preview.previewId, true), /Link could not be saved/);
+    assert.deepEqual(completed, []);
+    assert.deepEqual(warm, []);
+    assert.deepEqual(removed, ['bank-1', 'bank-2', '/bank-1', '/bank-2']);
+
+    failSecondLink = false;
+    const result = await service.publishQuestionBankPdf('owner-a', preview.previewId, true);
+    assert.deepEqual(linked.slice(-2), [['bank-3', 'existing-sequences'], ['bank-4', 'existing-circles']]);
+    assert.deepEqual(relativePages.slice(-2), [2, 1]);
+    assert.deepEqual(completed, [['bank-3', 'bank-4']]);
+    assert.deepEqual(warm, ['bank-3', 'bank-4']);
+    assert.deepEqual(result.banks.map((bank) => bank.questionCount), [1, 1]);
+    assert.deepEqual((await readMultiLessonPdf(saved[2])).map((page) => page.text), ['Sequences', 'Find the next term.']);
+    assert.equal((await readMultiLessonPdf(saved[3], { allowImageOnly: true }))[0].imageOnly, true);
+    assert.deepEqual(await service.publishQuestionBankPdf('owner-a', preview.previewId, true), result);
+    assert.equal(saved.length, 4);
+  } finally {
+    for (const preview of previews.values()) {
+      if (preview.staged) await fs.rm(path.dirname(preview.staged.sourcePath), { recursive: true, force: true });
+    }
+    await fs.rm(directory, { recursive: true, force: true });
+  }
 });
 
 test('image interpretation failures reject indexing rather than silently claiming success', async () => {

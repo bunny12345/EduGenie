@@ -118,11 +118,6 @@ credit. Apply the backend's `20261223_question_banks.sql` and
 `20261225_question_bank_unit_scope.sql` migrations first; older backends simply
 send no question bank and cannot accept Unit-specific banks. Native builds
 still need separate authorization to distribute.
-Approved crops from managed Unit and question-bank PDFs are also shown with
-their linked concept or exam question. They are visible only after owner review
-and are returned by the backend only to students authorized for that Unit.
-The backend's `20261226_curriculum_diagrams.sql` migration and this rebuilt
-mobile app are required.
 New adaptive paths show a short lesson per concept, with retrieval, application
 and reasoning checks and a guided practice question when needed. After the mixed
 challenge, three fresh review checks unlock 24 hours later. Only passing that

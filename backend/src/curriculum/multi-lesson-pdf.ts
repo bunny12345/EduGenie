@@ -121,7 +121,7 @@ export async function scanPdfPageVisuals(buffer: Buffer): Promise<Array<boolean 
   });
 }
 
-export async function readMultiLessonPdf(buffer: Buffer): Promise<PdfSourcePage[]> {
+export async function readMultiLessonPdf(buffer: Buffer, options?: { allowImageOnly?: boolean }): Promise<PdfSourcePage[]> {
   const pdfjs: typeof import('pdfjs-dist') = require('pdfjs-dist/legacy/build/pdf.mjs');
   const root = path.resolve(path.dirname(require.resolve('pdfjs-dist/legacy/build/pdf.mjs')), '../..');
   const loading = pdfjs.getDocument({
@@ -171,7 +171,9 @@ export async function readMultiLessonPdf(buffer: Buffer): Promise<PdfSourcePage[
       pages.push({ pageNumber, text, lines, height: page.view[3] - page.view[1], imageOnly: !text.trim() && hasVisuals, hasVisuals });
       page.cleanup();
     }
-    if (!pages.some((page) => page.text.trim())) throw new Error('No readable text was found. Run OCR on scanned PDFs before importing them.');
+    if (!pages.some((page) => page.text.trim()) && !(options?.allowImageOnly && pages.some((page) => page.imageOnly))) {
+      throw new Error('No readable text was found. Run OCR on scanned PDFs before importing them.');
+    }
     return pages;
   } finally {
     await loading.destroy();
@@ -561,7 +563,9 @@ export async function validatePdfUnits(pages: PdfSourcePage[], llm: Pick<LlmServ
   return starts.map((start, i) => ({ ...start, endPage: starts[i + 1] ? starts[i + 1].page - 1 : endPage }));
 }
 
-export async function* splitPdfUnits(buffer: Buffer, pages: PdfSourcePage[], units: PdfUnit[]) {
+export async function* splitPdfUnits<T extends Pick<PdfUnit, 'page' | 'endPage' | 'title'>>(
+  buffer: Buffer, pages: PdfSourcePage[], units: T[], options?: { allowImageOnly?: boolean },
+) {
   const source = await PDFDocument.load(buffer);
   if (source.getPageCount() !== pages.length) throw new Error('The PDF page count could not be verified.');
   for (const unit of units) {
@@ -569,9 +573,10 @@ export async function* splitPdfUnits(buffer: Buffer, pages: PdfSourcePage[], uni
     const copied = await pdf.copyPages(source, Array.from({ length: unit.endPage - unit.page + 1 }, (_, i) => unit.page - 1 + i));
     copied.forEach((page) => pdf.addPage(page));
     const data = Buffer.from(await pdf.save());
-    const extracted = await readMultiLessonPdf(data);
+    const extracted = await readMultiLessonPdf(data, options);
     const expected = pages.slice(unit.page - 1, unit.endPage);
-    if (extracted.length !== expected.length || extracted.some((page, i) => comparable(page.text) !== comparable(expected[i].text))) {
+    if (extracted.length !== expected.length || extracted.some((page, i) => comparable(page.text) !== comparable(expected[i].text) ||
+      (options?.allowImageOnly && page.imageOnly !== expected[i].imageOnly))) {
       throw new Error(`The split PDF for "${unit.title}" did not match its source pages. No lessons were created.`);
     }
     yield { unit, data };

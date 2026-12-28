@@ -19,7 +19,6 @@ export type MasteryStep = {
   // Bite-size (schema 2) fields. Older plans lack them and keep the long-form layout and AI marking.
   points?: string[];
   visual?: MasteryVisual;
-  diagrams?: Array<{ id: string; pageNumber: number; description: string; imageDataUrl: string }>;
   type?: MasteryCheckType;
   options?: string[];
   correct?: number;
@@ -725,7 +724,7 @@ export function masteryView(row: MasteryRow | null, subject = '') {
     version: row.version, completed: position, total, mastered: !!row.completed_at,
     orchardCredited: !!row.orchard_at, final, ...(session ? { session } : {}),
     concepts: plan.concepts.map(({ title }) => title), turns: row.turns,
-    step: step ? { title: step.title, teach: step.teach, points: step.points, example: step.example, visual: step.visual, diagrams: step.diagrams,
+    step: step ? { title: step.title, teach: step.teach, points: step.points, example: step.example, visual: step.visual,
       ...(circleAngle ? { circleAngle: { centralAngle: 100 } } : {}),
       kind: step.kind, source: step.source, question: step.question, written: step.written, type: step.type ?? 'written',
       options: step.options, unit: step.unit } : null,

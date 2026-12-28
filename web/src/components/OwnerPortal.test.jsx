@@ -15,6 +15,7 @@ import {
   deleteOwnerSchool,
   ownerCurriculumRequest,
   ownerCurriculumPdf,
+  viewOwnerQuestionBankPdf,
   listSupportTickets,
   listSchoolEnquiries
 } from '../api';
@@ -32,6 +33,7 @@ jest.mock('../api', () => ({
   deleteOwnerSchool: jest.fn(),
   ownerCurriculumRequest: jest.fn(),
   ownerCurriculumPdf: jest.fn(),
+  viewOwnerQuestionBankPdf: jest.fn(),
   listSupportTickets: jest.fn(),
   listSchoolEnquiries: jest.fn(),
 }));
@@ -569,8 +571,7 @@ test('switching owner sections keeps an opened section where it was left', async
   expect(screen.queryByText('No units have been published here yet.')).not.toBeVisible();
   fireEvent.click(nav.getByRole('button', { name: 'Curriculum Upload' }));
   expect(screen.getByText('No units have been published here yet.')).toBeVisible();
-  expect(ownerCurriculumRequest).toHaveBeenCalledTimes(2);
-  expect(ownerCurriculumRequest).toHaveBeenCalledWith('mfa-token', 'diagrams', { syllabus: 'CBSE' });
+  expect(ownerCurriculumRequest).toHaveBeenCalledTimes(1);
   expect(listOwnerSchools).toHaveBeenCalledTimes(1);
 });
 
@@ -672,6 +673,66 @@ test('owner uploads an optional question bank for a subject, sees it listed and 
   expect(screen.getByText('No whole-subject question bank. Add one for this subject or choose a Unit below.')).toBeInTheDocument();
 });
 
+test('a school shows its inherited syllabus question banks read-only and owners can view each PDF', async () => {
+  listOwnerSchools.mockResolvedValue({ schools: [{ id: 'school-1', schoolName: 'North School', branch: 'Main', syllabus: 'Kerala State' }] });
+  const units = [{ id: 'trig', subject: 'Mathematics', class_name: 'Class 10', title: 'Trigonometry', order_index: 1, source: 'shared', documents: [] }];
+  const questionBanks = [
+    { id: 'shared-bank', className: 'Class 10', subject: 'Mathematics', fileName: 'Trigonometry - question bank.pdf', status: 'completed', questionCount: 40, unitId: 'trig', source: 'shared', hasFile: true },
+    { id: 'own-bank', className: 'Class 10', subject: 'Mathematics', fileName: 'question-bank.txt', status: 'completed', questionCount: 5, unitId: null, source: 'school', hasFile: false },
+  ];
+  ownerCurriculumRequest.mockResolvedValue({ success: true, units, questionBanks });
+  viewOwnerQuestionBankPdf.mockResolvedValue(undefined);
+  render(<OwnerPortal />);
+  await login();
+  await verify({ openRegistration: false });
+  fireEvent.click(screen.getByRole('button', { name: 'Registered schools' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Subjects & curriculum' }));
+  const shared = (await screen.findByText('Trigonometry - question bank.pdf')).closest('article');
+  expect(within(shared).getByText('Shared syllabus')).toBeInTheDocument();
+  expect(within(shared).getByText('Manage in the Kerala State library')).toBeInTheDocument();
+  expect(within(shared).queryByRole('button', { name: 'Remove question bank' })).not.toBeInTheDocument();
+  fireEvent.click(within(shared).getByRole('button', { name: 'View PDF' }));
+  await waitFor(() => expect(viewOwnerQuestionBankPdf).toHaveBeenCalledWith('mfa-token', 'shared-bank', { schoolId: 'school-1' }, 'Trigonometry - question bank.pdf'));
+  const own = screen.getByText('question-bank.txt').closest('article');
+  expect(within(own).queryByRole('button', { name: 'View PDF' })).not.toBeInTheDocument();
+  expect(within(own).getByRole('button', { name: 'Remove question bank' })).toBeInTheDocument();
+});
+
+test('multi-Unit question banks show source pages and require confirmation before publishing', async () => {
+  URL.createObjectURL = jest.fn(() => 'blob:bank-source');
+  URL.revokeObjectURL = jest.fn();
+  ownerCurriculumRequest.mockResolvedValue({ success: true, units: [], questionBanks: [] });
+  ownerCurriculumPdf.mockResolvedValueOnce({ success: true, previewId: 'bank-preview', sections: [
+    { unitId: 'u1', title: 'Sequences', startPage: 2, endPage: 4 },
+    { unitId: 'u2', title: 'Circles', startPage: 5, endPage: 8 },
+  ], unmatched: [{ heading: 'Mensuration', startPage: 9, endPage: 10 }], excludedPages: [1, 9, 10] })
+    .mockResolvedValueOnce({ success: true, banks: [{ id: 'b1' }, { id: 'b2' }] });
+  render(<OwnerPortal />);
+  await login();
+  await verify({ openRegistration: false });
+  fireEvent.click(screen.getByRole('button', { name: 'Curriculum Upload' }));
+  fireEvent.change(screen.getByLabelText('Syllabus'), { target: { value: 'CBSE' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Open syllabus library' }));
+  fireEvent.change(screen.getByLabelText('Class'), { target: { value: 'Class 10' } });
+  fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'Mathematics' } });
+  fireEvent.change(screen.getByLabelText('Upload type'), { target: { value: 'question-bank-split' } });
+  expect(screen.queryByLabelText('Unit title')).not.toBeInTheDocument();
+  const file = new File(['%PDF-'], 'maths.pdf', { type: 'application/pdf' });
+  fireEvent.change(screen.getByLabelText('Question bank PDF (up to 100 MiB)'), { target: { files: [file] } });
+  fireEvent.click(screen.getByRole('button', { name: 'Analyse question-bank PDF' }));
+  expect(await screen.findByText('Review matched Unit question banks')).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'pages 5–8' })).toHaveAttribute('href', 'blob:bank-source#page=5');
+  expect(screen.getByText('Not imported (no matching Unit): Mensuration (pages 9–10)')).toBeInTheDocument();
+  expect(screen.getByText('Excluded pages: 1, 9, 10')).toBeInTheDocument();
+  const publish = screen.getByRole('button', { name: 'Publish Unit question banks' });
+  expect(publish).toBeDisabled();
+  expect(ownerCurriculumPdf).toHaveBeenCalledWith('mfa-token', 'question-bank-preview', { syllabus: 'CBSE', className: 'Class 10', subject: 'Mathematics' }, file);
+  fireEvent.click(screen.getByLabelText('I reviewed the units and page ranges.'));
+  fireEvent.click(publish);
+  expect(await screen.findByText('2 Unit question banks published.')).toBeInTheDocument();
+  expect(ownerCurriculumPdf).toHaveBeenLastCalledWith('mfa-token', 'question-bank-publish', { previewId: 'bank-preview', confirmed: true });
+});
+
 test('an owner can attach a question bank only to a chosen Unit', async () => {
   const units = [
     { id: 'm1', subject: 'Mathematics', class_name: 'Class 10', title: 'Algebra', order_index: 1, documents: [] },
@@ -698,101 +759,6 @@ test('an owner can attach a question bank only to a chosen Unit', async () => {
     text: '1. Solve 2x + 3 = 11. Answer: x = 4.',
   });
   expect(await screen.findByText('Question bank added. Sam is now placing its questions under each concept in the background.')).toBeInTheDocument();
-});
-
-test('an owner previews, concept-links and approves an extracted Unit diagram', async () => {
-  const units = [
-    { id: 'maths-unit', subject: 'Mathematics', class_name: 'Class 10', title: 'Arithmetic Sequences', order_index: 1, documents: [] },
-  ];
-  const diagramLibrary = {
-    sources: [],
-    diagrams: [{
-      id: 'diagram-1', sourceId: 'source-1', pageNumber: 3, description: 'Circle with a marked angle',
-      status: 'pending', lessonId: 'maths-unit', sourceKind: 'unit_document', sourceName: 'arithmetic.pdf',
-    }],
-  };
-  let finishQueue;
-  ownerCurriculumRequest.mockImplementation(async (_token, action) => {
-    if (action === 'diagrams') return new Promise((resolve) => { finishQueue = resolve; });
-    if (action === 'diagram-preview') return { success: true, imageDataUrl: 'data:image/png;base64,iVBORw0KGgo=', concepts: ['Arithmetic Sequences'] };
-    return { success: true, units, questionBanks: [] };
-  });
-  render(<OwnerPortal />);
-  await login();
-  await verify({ openRegistration: false });
-  fireEvent.click(screen.getByRole('button', { name: 'Curriculum Upload' }));
-  fireEvent.change(screen.getByLabelText('Syllabus'), { target: { value: 'CBSE' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Open syllabus library' }));
-
-  expect(await screen.findByText('Arithmetic Sequences')).toBeInTheDocument();
-  expect(screen.queryByText('Circle with a marked angle')).not.toBeInTheDocument();
-  await act(async () => finishQueue({ success: true, diagramLibrary }));
-  expect(await screen.findByText('Circle with a marked angle')).toBeInTheDocument();
-  expect(screen.queryByLabelText('Mastery Path concept')).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Preview crop' }));
-  expect(await screen.findByAltText('Extracted diagram from page 3')).toHaveAttribute('src', 'data:image/png;base64,iVBORw0KGgo=');
-  fireEvent.change(screen.getByLabelText('Mastery Path concept'), { target: { value: 'Arithmetic Sequences' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Approve and link' }));
-  await waitFor(() => expect(ownerCurriculumRequest).toHaveBeenCalledWith('mfa-token', 'diagram-review', {}, {
-    syllabus: 'CBSE', diagramId: 'diagram-1', status: 'approved', lessonId: 'maths-unit',
-    conceptTitle: 'Arithmetic Sequences', bankItemId: undefined,
-  }));
-  await waitFor(() => expect(ownerCurriculumRequest.mock.calls.filter(([, action]) => action === 'diagrams')).toHaveLength(2));
-  expect(ownerCurriculumRequest.mock.calls.filter(([, action]) => action === '')).toHaveLength(1);
-  await act(async () => finishQueue({ success: true, diagramLibrary: { sources: [], diagrams: [] } }));
-});
-
-test('an owner can inspect and remove an approved diagram', async () => {
-  const diagramLibrary = {
-    sources: [],
-    diagrams: [{
-      id: 'diagram-approved', pageNumber: 4, description: 'Circle diagram', status: 'approved',
-      lessonId: 'maths-unit', conceptTitle: 'Angles', sourceKind: 'unit_document', sourceName: 'circles.pdf',
-    }],
-  };
-  ownerCurriculumRequest.mockImplementation(async (_token, action) => {
-    if (action === 'diagrams') return { success: true, diagramLibrary };
-    if (action === 'diagram-preview') return { success: true, imageDataUrl: 'data:image/png;base64,iVBORw0KGgo=', concepts: ['Angles'] };
-    return { success: true, units: [], questionBanks: [] };
-  });
-  render(<OwnerPortal />);
-  await login();
-  await verify({ openRegistration: false });
-  fireEvent.click(screen.getByRole('button', { name: 'Curriculum Upload' }));
-  fireEvent.change(screen.getByLabelText('Syllabus'), { target: { value: 'CBSE' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Open syllabus library' }));
-  expect(await screen.findByText('Approved for students · Angles')).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Preview crop' }));
-  expect(await screen.findByLabelText('Mastery Path concept')).toHaveValue('Angles');
-  fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
-  await waitFor(() => expect(ownerCurriculumRequest).toHaveBeenCalledWith('mfa-token', 'diagram-review', {}, {
-    syllabus: 'CBSE', diagramId: 'diagram-approved', status: 'rejected',
-  }));
-});
-
-test('diagram review can page through pending and approved results', async () => {
-  ownerCurriculumRequest.mockImplementation(async (_token, action, target) => {
-    if (action !== 'diagrams') return { success: true, units: [], questionBanks: [] };
-    const second = target.diagramPage === 1;
-    return { success: true, diagramLibrary: {
-      sources: [], hasMore: !second, matchingError: second ? '' : 'Matching could not start.',
-      diagrams: second
-        ? [{ id: 'approved', pageNumber: 2, description: 'Approved circle', status: 'approved', sourceKind: 'unit_document', sourceName: 'unit.pdf' }]
-        : [{ id: 'pending', pageNumber: 1, description: 'Pending circle', status: 'pending', sourceKind: 'unit_document', sourceName: 'unit.pdf' }],
-    } };
-  });
-  render(<OwnerPortal />);
-  await login();
-  await verify({ openRegistration: false });
-  fireEvent.click(screen.getByRole('button', { name: 'Curriculum Upload' }));
-  fireEvent.change(screen.getByLabelText('Syllabus'), { target: { value: 'CBSE' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Open syllabus library' }));
-  expect(await screen.findByText('Matching could not start.')).toHaveAttribute('role', 'alert');
-  fireEvent.click(screen.getByRole('button', { name: 'Next diagrams' }));
-  expect(await screen.findByText('Approved circle')).toBeInTheDocument();
-  expect(ownerCurriculumRequest).toHaveBeenCalledWith('mfa-token', 'diagrams', { syllabus: 'CBSE', diagramPage: 1 });
-  fireEvent.click(screen.getByRole('button', { name: 'Previous diagrams' }));
-  expect(await screen.findByText('Pending circle')).toBeInTheDocument();
 });
 
 test('publishing a unit offers the optional question bank for that subject', async () => {

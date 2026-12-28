@@ -23,8 +23,6 @@ import { masteryLanguage } from './mastery-language';
 import { scopedQuestionBanks } from '../curriculum/question-bank';
 import { questionBankEntry, questionBankStory, questionBankView, questionBankWithheld, QuestionBankView, warmQuestionBanks } from './mastery-question-bank';
 
-const MAX_MASTERY_DIAGRAM_BYTES = 1_500_000;
-
 type QuickClassContext = {
   expiresAt: number;
   revision: number;
@@ -566,83 +564,16 @@ export class ChatService {
     if (!row || !path || !adaptive || row.plan.schema !== ADAPTIVE_MASTERY_SCHEMA || !path.session?.teach) return path;
     try {
       const input = { id: unit.id, title: unit.title, subject: unit.subject, class_name: unit.class_name || className };
-      let remainingDiagramBytes = MAX_MASTERY_DIAGRAM_BYTES;
-      const diagramBytes = (diagrams: Array<{ imageDataUrl: string }>) =>
-        diagrams.reduce((total, diagram) => total + Buffer.byteLength(diagram.imageDataUrl.split(',')[1] || '', 'base64'), 0);
-      let diagramPermission: Promise<boolean> | undefined;
-      const mayShowDiagrams = () => diagramPermission ??= (async () => {
-        try {
-          const homework = await this.getHomeworkGuardrailEntries(row.student_id);
-          signal?.throwIfAborted();
-          return !homework.some((entry) => !entry.unlocked);
-        } catch (error) {
-          signal?.throwIfAborted();
-          console.warn('Mastery diagrams withheld: homework status could not be verified', {
-            lessonId: unit.id, reason: error instanceof Error ? error.message : 'Unknown error',
-          });
-          return false;
-        }
-      })();
-      if (path.step?.title) {
-        const diagrams = await this.curriculumDiagrams(unit.id, path.step.title, undefined, 2, remainingDiagramBytes);
-        signal?.throwIfAborted();
-        if (diagrams.length && await mayShowDiagrams()) {
-          remainingDiagramBytes -= diagramBytes(diagrams);
-          path = { ...path, step: { ...path.step, diagrams } };
-        }
-      }
       const banks = await scopedQuestionBanks(this.db, { schoolId, className: input.class_name, subject: input.subject, lessonId: input.id });
       if (!banks.length) return path;
       const view = await questionBankView(this.db, this.llm, input, row.plan.concepts, path.session.conceptIndex, banks);
       if (!view) return path;
-      const guarded = await this.guardQuestionBank(row.student_id, unit.title, view, signal);
-      if (guarded.status !== 'ready') return { ...path, questionBank: guarded };
-      let remainingDiagrams = Math.max(0, 4 - (path.step?.diagrams?.length || 0));
-      const items = [];
-      for (const item of guarded.items) {
-        const diagrams = remainingDiagrams && remainingDiagramBytes
-          ? await this.curriculumDiagrams(unit.id, '', item.id, remainingDiagrams, remainingDiagramBytes)
-          : [];
-        const visible = diagrams.length && await mayShowDiagrams() ? diagrams : [];
-        remainingDiagrams -= visible.length;
-        remainingDiagramBytes -= diagramBytes(visible);
-        items.push({ ...item, diagrams: visible });
-      }
-      return { ...path, questionBank: { ...guarded, items } };
+      return { ...path, questionBank: await this.guardQuestionBank(row.student_id, unit.title, view, signal) };
     } catch (error) {
       signal?.throwIfAborted();
       console.warn('Question bank study could not be added to the Mastery Path', { lessonId: unit.id, reason: error instanceof Error ? error.message : 'Unknown error' });
       return path;
     }
-  }
-
-  private async curriculumDiagrams(lessonId: string, conceptTitle: string, bankItemId?: string, maxCount = 2, maxBytes = MAX_MASTERY_DIAGRAM_BYTES) {
-      const result = await this.db.client.from('curriculum_diagrams').select('id,page_number,description,file_url,bank_item_id,concept_title')
-        .eq('lesson_id', lessonId).eq('status', 'approved').limit(200);
-      if (result.error) {
-        const code = (result.error as { code?: string }).code;
-        if (code === '42P01' || code === 'PGRST205') return [];
-        throw new ServiceUnavailableException('Approved lesson diagrams could not be loaded.');
-      }
-      let remainingBytes = Math.max(0, Math.min(MAX_MASTERY_DIAGRAM_BYTES, maxBytes));
-      const matches = (Array.isArray(result.data) ? result.data : []).filter((diagram: any) => bankItemId
-        ? String(diagram.bank_item_id || '') === bankItemId
-        : !diagram.bank_item_id && String(diagram.concept_title || '') === conceptTitle).slice(0, Math.min(4, maxCount));
-      const output = [];
-      for (const diagram of matches) {
-        const fileName = /^\/curriculum-diagrams\/([0-9a-f-]{36})\.png$/i.exec(String(diagram.file_url || ''))?.[1];
-        if (!fileName) continue;
-        try {
-          const image = await fs.promises.readFile(path.join(process.cwd(), 'local-data', 'curriculum-diagrams', `${fileName}.png`));
-          if (image.length > 1_000_000 || image.length > remainingBytes) continue;
-          output.push({
-            id: String(diagram.id), pageNumber: Number(diagram.page_number), description: String(diagram.description || ''),
-            imageDataUrl: `data:image/png;base64,${image.toString('base64')}`,
-          });
-          remainingBytes -= image.length;
-        } catch { console.warn('Approved curriculum diagram could not be read', { diagramId: diagram.id }); }
-      }
-      return output;
   }
 
   async masteryStory(studentId: string, lessonId: string, itemId: unknown, signal: AbortSignal) {

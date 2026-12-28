@@ -37,10 +37,6 @@ function BankQuestion({ unitId, item }) {
       <p className="eg-mastery-bank-question">{item.question}</p>
       {item.marks != null && <span className="eg-mastery-bank-marks">{marksLabel(item.marks)}</span>}
     </div>
-    {item.diagrams?.map((diagram) => <figure className="eg-mastery-diagram" key={diagram.id}>
-      <img src={diagram.imageDataUrl} alt={diagram.description || `Question diagram from page ${diagram.pageNumber}`} />
-      <figcaption>{diagram.description || `Question diagram · page ${diagram.pageNumber}`}</figcaption>
-    </figure>)}
     {!started && <div className="eg-mastery-bank-actions">
       <button type="button" onClick={() => setRevealed(1)}>Show me how</button>
       <button type="button" onClick={() => setEverything(true)}>Show everything</button>

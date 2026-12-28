@@ -153,12 +153,25 @@ After a textbook is published, the page offers a whole-subject bank. Each bank
 lists its scope, status and question count, and can be removed after
 confirmation. Subjects or Units without a bank are unchanged. Uploads use the
 existing binary PDF stream (`/auth/owner/curriculum/question-bank`).
+Scanned question-bank pages are read automatically, but can take longer to
+process. Review the resulting questions, formulas and diagram descriptions:
+automated transcription can make mistakes, and original diagrams are not shown.
+Questions that depend on an image or illegible details may be omitted.
 
-A multi-Unit **textbook** PDF is analyzed and split into separate Units. A
-question-bank PDF is not automatically split by Unit: a whole-subject bank is
-matched against concepts across matching Units, or select a specific Unit
-before upload to isolate it. You can also choose **Paste plain-text questions**
-as the question-bank source (up to 100 KB), for either scope. To create a Unit
+Choose **Multi-Unit question-bank PDF** to upload one file for the selected
+subject and class. Review the proposed matches, source page ranges and excluded
+pages, then publish a separate PDF-backed question bank for each matched Unit
+already in that library. Chapters are found from the contents page and chapter
+openers (including scanned pages), and matched to Units by topic even when an
+older edition uses a slightly different title. Each chapter runs until the next
+chapter starts, so its answers stay with it; chapters with no matching Unit are
+listed as not imported. If two Units share a page or the chapters cannot be
+matched reliably, use individual Unit uploads. This does not create Units or
+replace existing banks. Each PDF bank has **View PDF**. A registered school's
+**Subjects & curriculum** also lists the banks it inherits from its syllabus,
+marked **Shared syllabus**; they are removed only from that syllabus library.
+The standard question-bank option still accepts
+**Paste plain-text questions** (up to 100 KB) for either scope. To create a Unit
 by pasting textbook content instead, choose
 **Create one Unit from pasted plain text or .txt file**, then choose **Paste
 plain text** (or upload a `.txt` file).
@@ -173,21 +186,6 @@ Orchard credit. Apply the backend's `20261223_question_banks.sql` and
 `20261225_question_bank_unit_scope.sql` migrations first (see the backend
 README). Verify with
 `CI=true npm test -- --watchAll=false --runInBand src/components/UnitMasteryPath.test.jsx src/components/OwnerPortal.test.jsx`.
-
-### Reviewed PDF diagrams
-
-Math diagrams in managed Unit and question-bank PDFs are detected in the
-background. The curriculum list and diagram queue load independently.
-In **PDF diagrams**, clear matches are published automatically after two
-visual checks; uncertain crops remain pending for owner review. Opening a crop
-fetches its preview and link choices. The owner can inspect, relink or reject
-approved crops, including by paging through the queue. Automatic checks can
-make mistakes, so the owner can correct them. Matching may wait for prepared
-concepts or questions; refresh the queue to see updates. Diagrams are withheld while
-homework is locked. Failed extraction can be retried, and unreviewed or
-rejected diagrams stay hidden.
-Apply the backend's `20261226_curriculum_diagrams.sql` migration before
-deploying this feature.
 
 ## School, teacher and student forgot password
 

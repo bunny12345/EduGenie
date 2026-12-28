@@ -20,17 +20,6 @@ test('teaches with a worked example before revealing the independent check', asy
   expect(screen.getByText('Unit reference: Light.pdf, page 8')).toBeInTheDocument();
 });
 
-test('shows only reviewed Unit diagrams supplied with the current teaching step', async () => {
-  unitMasteryPath.mockReset().mockResolvedValue({ path: {
-    version: 0, completed: 0, total: 5, final: false, concepts: ['Angles'], turns: [],
-    step: { title: 'Angles', teach: 'Look at the marked circle.', question: 'What is the angle?',
-      diagrams: [{ id: 'diagram-1', pageNumber: 4, description: 'Circle with a marked angle', imageDataUrl: 'data:image/png;base64,iVBORw0KGgo=' }] },
-  } });
-  render(<UnitMasteryPath unit={{ id: 'maths-unit', title: 'Arithmetic Sequences' }} />);
-  expect(await screen.findByAltText('Circle with a marked angle')).toHaveAttribute('src', 'data:image/png;base64,iVBORw0KGgo=');
-  expect(screen.getByText('Circle with a marked angle')).toBeInTheDocument();
-});
-
 test('opens a new path automatically and retries a failed start without a separate Start button', async () => {
   unitMasteryPath.mockReset()
     .mockResolvedValueOnce({ path: null })

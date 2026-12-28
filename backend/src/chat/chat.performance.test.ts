@@ -79,7 +79,6 @@ function fixture(options: { teacher?: boolean; holdEmbedding?: boolean; holdPers
       { role: 'user', message: 'Teach me about roots' },
     ],
     conversation_snapshots: [],
-    curriculum_diagrams: [],
     homework: [{
       id: randomUUID(), subject: 'Science', title: 'Plant worksheet',
       note: 'Describe the function of a leaf',
@@ -125,13 +124,13 @@ function fixture(options: { teacher?: boolean; holdEmbedding?: boolean; holdPers
               const masteryMatches = table === 'unit_mastery_paths' && changes ? (tables[table] || []).filter(matches) : null;
               if (changes) (tables[table] || []).filter(matches).forEach((row) => Object.assign(row, changes));
               if (deleting) tables[table] = (tables[table] || []).filter((row) => !matches(row));
-              if (additions && ['lessons', 'lesson_documents', 'lesson_chunks', 'lesson_class_visibility', 'unit_mastery_paths', 'unit_mastery_templates', 'unit_question_bank_units', 'unit_question_bank_plans', 'unit_question_bank_stories', 'curriculum_diagrams'].includes(table)) {
+              if (additions && ['lessons', 'lesson_documents', 'lesson_chunks', 'lesson_class_visibility', 'unit_mastery_paths', 'unit_mastery_templates', 'unit_question_bank_units', 'unit_question_bank_plans', 'unit_question_bank_stories'].includes(table)) {
                 tables[table] = [...(tables[table] || []), ...additions];
               }
               const rows = additions || tables[table] || [];
               resolve({ data: masteryMatches ?? ((options.teacher && table === 'lessons') ||
                   ['lesson_class_visibility', 'lesson_documents', 'lesson_chunks', 'teachers', 'schools', 'school_curriculum_hidden_units', 'unit_mastery_paths', 'unit_mastery_templates',
-                    'curriculum_question_banks', 'curriculum_question_bank_items', 'curriculum_question_bank_units', 'unit_question_bank_plans', 'unit_question_bank_stories', 'curriculum_diagrams'].includes(table) ||
+                    'curriculum_question_banks', 'curriculum_question_bank_items', 'curriculum_question_bank_units', 'unit_question_bank_plans', 'unit_question_bank_stories'].includes(table) ||
                   (table === 'lessons' && equals.some(([key]) => key.startsWith('curriculum_')))
                 ? rows.filter(matches) : rows), error: null });
             }
@@ -771,10 +770,7 @@ function questionBankFixture(options: Parameters<typeof fixture>[0] = {}, locked
     }
     return base(input, opts);
   };
-  type BankPath = {
-    questionBank?: QuestionBankView; session?: { teach?: boolean };
-    step?: { question?: string; diagrams?: Array<{ description: string; imageDataUrl: string }> };
-  } | null;
+  type BankPath = { questionBank?: QuestionBankView; session?: { teach?: boolean }; step?: { question?: string } } | null;
   const read = async () => (await f.chat.getMasteryPath(f.studentId, 'lesson', true)).path as unknown as BankPath;
   return { f, read, bankId, story: (itemId: unknown) => f.chat.masteryStory(f.studentId, 'lesson', itemId, new AbortController().signal) };
 }
@@ -802,76 +798,6 @@ test('question-bank exam questions appear under the concept being learned and st
   await assert.rejects(story('not-a-real-id'), /not available/);
   await assert.rejects(story({ $ne: 'x' }), /Choose an exam question/);
   await assert.rejects(story('../etc'), /Choose an exam question/);
-});
-
-test('only owner-approved diagrams linked to the active concept or visible bank question reach its student', async (t) => {
-  const { f, read } = questionBankFixture();
-  const directory = path.join(process.cwd(), 'local-data', 'curriculum-diagrams');
-  fs.mkdirSync(directory, { recursive: true });
-  const urls = [randomUUID(), randomUUID(), randomUUID()].map((id) => `/curriculum-diagrams/${id}.png`);
-  const files = urls.map((url) => path.join(directory, `${url.split('/').at(-1)!.replace(/\.png$/, '')}.png`));
-  files.forEach((file) => fs.writeFileSync(file, Buffer.from('test-image')));
-  t.after(() => files.forEach((file) => { try { fs.unlinkSync(file); } catch { /* test cleanup */ } }));
-  f.tables.curriculum_diagrams.push(
-    { id: 'unit-approved', lesson_id: 'lesson', status: 'approved', concept_title: 'Sunlight', bank_item_id: null, page_number: 2, description: 'Leaf diagram', file_url: urls[0] },
-    { id: 'question-approved', lesson_id: 'lesson', status: 'approved', concept_title: null, bank_item_id: 'q1', page_number: 5, description: 'Question figure', file_url: urls[1] },
-    { id: 'other-question', lesson_id: 'lesson', status: 'approved', concept_title: null, bank_item_id: 'q2', page_number: 6, description: 'Different figure', file_url: urls[2] },
-    { id: 'pending-question', lesson_id: 'lesson', status: 'pending', concept_title: null, bank_item_id: 'q1', page_number: 7, description: 'Unreviewed figure', file_url: urls[2] },
-  );
-
-  const first = await read();
-  assert.equal(first?.step?.diagrams?.[0]?.description, 'Leaf diagram');
-  await questionBankIdle();
-  const ready = await read();
-  const visible = ready?.questionBank?.items.find((item) => item.id === 'q1');
-  assert.equal(visible?.diagrams?.length, 1);
-  assert.equal(visible?.diagrams?.[0]?.description, 'Question figure');
-  assert.doesNotMatch(JSON.stringify(ready), /Different figure|Unreviewed figure/);
-});
-
-test('mastery diagrams are withheld when homework is locked or its status is unavailable', async (t) => {
-  const id = randomUUID();
-  const file = path.join(process.cwd(), 'local-data', 'curriculum-diagrams', `${id}.png`);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, Buffer.from('test-image'));
-  t.after(() => fs.unlinkSync(file));
-  for (const status of ['clear', 'locked', 'error'] as const) {
-    const { f, read } = questionBankFixture(status === 'error' ? { failSourceResult: 'homework' } : {}, status === 'locked');
-    f.tables.curriculum_diagrams.push({
-      id: 'unit-approved', lesson_id: 'lesson', status: 'approved', concept_title: 'Sunlight', bank_item_id: null,
-      page_number: 2, description: 'Leaf diagram', file_url: `/curriculum-diagrams/${id}.png`,
-    });
-    const result = await read();
-    assert.equal(result?.step?.diagrams?.length || 0, status === 'clear' ? 1 : 0, status);
-  }
-});
-
-test('the combined Mastery Path diagram images stay within the response byte budget', async (t) => {
-  const { f, read } = questionBankFixture();
-  const directory = path.join(process.cwd(), 'local-data', 'curriculum-diagrams');
-  fs.mkdirSync(directory, { recursive: true });
-  const ids = [randomUUID(), randomUUID(), randomUUID()];
-  const files = ids.map((id) => path.join(directory, `${id}.png`));
-  files.forEach((file) => fs.writeFileSync(file, Buffer.alloc(600_000, 1)));
-  t.after(() => files.forEach((file) => { try { fs.unlinkSync(file); } catch { /* test cleanup */ } }));
-  f.tables.curriculum_diagrams.push(
-    { id: 'unit-one', lesson_id: 'lesson', status: 'approved', concept_title: 'Sunlight', bank_item_id: null, page_number: 2, description: 'First', file_url: `/curriculum-diagrams/${ids[0]}.png` },
-    { id: 'unit-two', lesson_id: 'lesson', status: 'approved', concept_title: 'Sunlight', bank_item_id: null, page_number: 3, description: 'Second', file_url: `/curriculum-diagrams/${ids[1]}.png` },
-    { id: 'bank-one', lesson_id: 'lesson', status: 'approved', concept_title: null, bank_item_id: 'q1', page_number: 4, description: 'Third', file_url: `/curriculum-diagrams/${ids[2]}.png` },
-  );
-
-  await read();
-  await questionBankIdle();
-  const pathView = await read();
-  const diagrams = [
-    ...(pathView?.step?.diagrams || []),
-    ...(pathView?.questionBank?.items.flatMap((item) => item.diagrams || []) || []),
-  ];
-  const imageBytes = diagrams.reduce((total, diagram) =>
-    total + Buffer.byteLength(diagram.imageDataUrl.split(',')[1] || '', 'base64'), 0);
-  assert.equal(pathView?.step?.diagrams?.length, 2);
-  assert.equal(imageBytes, 1_200_000);
-  assert.ok(imageBytes <= 1_500_000);
 });
 
 test('paths without a bank, with a bank for another subject, or for a client that cannot show it are unchanged', async () => {

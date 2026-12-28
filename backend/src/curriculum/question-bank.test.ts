@@ -96,6 +96,15 @@ test('extraction reads every window, retries a broken reply once with a correcti
   assert(prompts.some((prompt) => prompt.includes('FORMAT CORRECTION')));
 });
 
+test('scan-derived windows request omission of illegible and image-dependent questions', async () => {
+  const { llm, prompts } = llmReturning([JSON.stringify({ questions: [question()], answerKey: [] })]);
+  await extractQuestionBank(llm, [{ pageNumber: 1, text: 'Example scanned material', scanned: true }], 'Mathematics');
+  assert.match(prompts[0], /essential information is only in a diagram/);
+  const ordinary = llmReturning([JSON.stringify({ questions: [question()], answerKey: [] })]);
+  await extractQuestionBank(ordinary.llm, [page(1, 'Ordinary text')], 'Mathematics');
+  assert.doesNotMatch(ordinary.prompts[0], /Some pages are transcribed from scans/);
+});
+
 test('extraction fails with a clear message when a slice stays unreadable or nothing is a question', async () => {
   await assert.rejects(extractQuestionBank(llmReturning(['nope']).llm, [page(1, 'text')], 'Physics'), /could not read pages 1-1/);
   await assert.rejects(extractQuestionBank(llmReturning([JSON.stringify({ questions: [], answerKey: [] })]).llm, [page(1, 'text')], 'Physics'), /No questions could be found/);
@@ -192,4 +201,45 @@ test('bank items are read in pages until the last short page', async () => {
   const items = Array.from({ length: 1203 }, (_, index) => ({ id: `i${index}`, bank_id: 'b', item_index: index, question: `Question ${index}?` }));
   const db = memoryDb({ curriculum_question_bank_items: [...items, { id: 'x', bank_id: 'other', item_index: 0, question: 'Other?' }] });
   assert.equal((await loadBankItems(db, 'b')).length, 1203);
+});
+
+test('a school list includes its usable syllabus banks, and owners can open only PDFs that school or library can use', async () => {
+  const { CurriculumService } = await import('./curriculum.service');
+  const fs = await import('fs/promises');
+  const os = await import('os');
+  const path = await import('path');
+  const schoolId = '11111111-1111-4111-8111-111111111111';
+  const ids = { own: '22222222-2222-4222-8222-222222222222', shared: '33333333-3333-4333-8333-333333333333', other: '44444444-4444-4444-8444-444444444444' };
+  const db = memoryDb({
+    schools: [{ id: schoolId, syllabus: ' Kerala  State ' }],
+    curriculum_question_banks: [
+      bank({ id: ids.own, curriculum_school_id: schoolId, file_url: null, created_at: '2026-01-02' }),
+      bank({ id: ids.shared, curriculum_syllabus: 'kerala state', file_name: 'Trigonometry - question bank.pdf', file_url: '/owner-curriculum/trig.pdf', created_at: '2026-01-01' }),
+      bank({ id: 'failed', curriculum_syllabus: 'kerala state', status: 'failed', created_at: '2026-01-03' }),
+      bank({ id: ids.other, curriculum_syllabus: 'cbse', file_url: '/owner-curriculum/other.pdf' }),
+    ],
+    curriculum_question_bank_units: [],
+  });
+  const service = Object.assign(Object.create(CurriculumService.prototype), { db });
+  const school = { column: 'curriculum_school_id', value: schoolId } as const;
+  const listed = await service.listQuestionBanks(school);
+  assert.deepEqual(listed.map((row: Row) => [row.id, row.source, row.hasFile]), [[ids.shared, 'shared', true], [ids.own, 'school', false]]);
+
+  const cwd = process.cwd();
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'academix-bank-file-'));
+  try {
+    await fs.mkdir(path.join(directory, 'local-data', 'owner-curriculum'), { recursive: true });
+    for (const name of ['trig.pdf', 'other.pdf']) await fs.writeFile(path.join(directory, 'local-data', 'owner-curriculum', name), '%PDF');
+    process.chdir(directory);
+    const opened = await service.ownerQuestionBankFile(school, ids.shared);
+    assert.equal(opened.fileName, 'Trigonometry - question bank.pdf');
+    assert.equal(path.basename(opened.filePath), 'trig.pdf');
+    assert.equal((await service.ownerQuestionBankFile({ column: 'curriculum_syllabus', value: 'kerala state' }, ids.shared)).fileName, opened.fileName);
+    await assert.rejects(service.ownerQuestionBankFile(school, ids.other), /not found/);
+    await assert.rejects(service.ownerQuestionBankFile(school, ids.own), /not found/);
+    await assert.rejects(service.ownerQuestionBankFile({ column: 'curriculum_syllabus', value: 'kerala state' }, ids.other), /not found/);
+  } finally {
+    process.chdir(cwd);
+    await fs.rm(directory, { recursive: true, force: true });
+  }
 });

@@ -6,11 +6,7 @@ import { loadBankItems, QuestionBankItem, QuestionBankRow } from '../curriculum/
 import { batches, loadAdaptiveChunks, MasteryStep, MasteryUnit, masterySafety, readMasteryJson, requiredText } from './mastery-path';
 import { checkMasteryLanguage, masteryLanguage } from './mastery-language';
 
-export type QuestionBankDiagram = { id: string; pageNumber: number; description: string; imageDataUrl: string };
-export type QuestionBankEntry = {
-  id: string; question: string; marks: number | null; steps: string[]; answer: string; remember: string;
-  keywords: string[]; diagrams?: QuestionBankDiagram[];
-};
+export type QuestionBankEntry = { id: string; question: string; marks: number | null; steps: string[]; answer: string; remember: string; keywords: string[] };
 export type QuestionBankOverlay = { concepts: QuestionBankEntry[][] };
 export type QuestionBankStory = { itemId: string; title: string; paragraphs: string[]; takeaway: string };
 export type QuestionBankView = { status: 'ready' | 'preparing' | 'withheld'; concept: string; message?: string; items: QuestionBankEntry[] };

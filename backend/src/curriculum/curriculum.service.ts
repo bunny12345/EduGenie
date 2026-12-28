@@ -1,8 +1,8 @@
-import { Injectable, OnModuleDestroy, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
+import { Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { createHash, randomUUID } from 'crypto';
+import { randomUUID } from 'crypto';
 import { SupabaseService } from '../supabase.service';
 import { CurriculumMaterialCache } from '../shared/curriculum-material-cache';
 import { EmbeddingsService } from '../embeddings/embeddings.service';
@@ -11,15 +11,14 @@ import { QuizRushService } from '../games/quiz-rush.service';
 import { LlmService } from '../llm/llm.service';
 import { normalizeGrades } from '../auth/student-auth.service';
 import { decodeMultiLessonPdf, readMultiLessonPdf, validatePdfUnits, splitPdfUnits, PdfSourcePage, PdfUnit } from './multi-lesson-pdf';
-import { describePdfVisuals, renderPdfPages } from './pdf-visuals';
+import { describePdfVisuals } from './pdf-visuals';
 import { nativeTeachingPages } from './native-pdf';
 import { PDF_MAX_BYTES } from './pdf-transfer';
 import { assertManagedUnitAccess, curriculumKey, curriculumRows, isManagedUnit, managedSchoolUnits, syllabusKey, ManagedUnit } from './curriculum-scope';
 import { cachedMasteryTemplate, MasteryPlan, prepareMasteryTemplate } from '../chat/mastery-path';
-import { questionBankIdle, readQuestionBankOverlay, warmQuestionBanks } from '../chat/mastery-question-bank';
-import { extractQuestionBank, listQuestionBanks as readQuestionBanks, loadBankItems, ownerQuestionBanks, QuestionBankRow, questionBankTextPages } from './question-bank';
-import { cropPdfDiagram, diagramSourceRevision, extractPdfDiagramCandidates } from './pdf-diagrams';
-import { DiagramMatchOption, matchDiagram } from './diagram-matching';
+import { warmQuestionBanks } from '../chat/mastery-question-bank';
+import { extractQuestionBank, isScannedQuestionBankPage, listQuestionBanks as readQuestionBanks, ownerQuestionBanks, QuestionBankPage, QuestionBankRow, questionBankTextPages, readScannedQuestionBankPages } from './question-bank';
+import { BankSection, matchQuestionBankSections } from './question-bank-split';
 
 type VisibilityInput = {
   teacherId: string;
@@ -73,600 +72,21 @@ type PdfImportPreview = {
   publishing: boolean;
   result?: PdfImportResult;
 };
+type BankImportInput = { ownerId: string; target: OwnerTarget; subject: string; className: string };
+type BankImportResult = { banks: Array<BankSection & { id: string; questionCount: number }> };
+type BankImportPreview = {
+  ownerId: string; expiresAt: number; result?: BankImportResult;
+  staged: { input: BankImportInput; sourcePath: string; sections: BankSection[]; pages: QuestionBankPage[] } | null;
+};
+const BANK_PREVIEW_MS = 15 * 60_000;
 
 @Injectable()
-export class CurriculumService implements OnModuleInit, OnModuleDestroy {
+export class CurriculumService {
   private readonly pdfImportPreviews = new Map<string, PdfImportPreview>();
   private readonly pdfImportScopes = new Set<string>();
+  private readonly bankImportPreviews = new Map<string, BankImportPreview>();
   private pdfAnalysisCount = 0;
   private pdfProcessing = false;
-  private readonly diagramJobs = new Map<string, Promise<void>>();
-  private readonly diagramBackfills = new Map<string, Promise<void>>();
-  private diagramBackfillTail = Promise.resolve();
-  private readonly diagramMatching = new Map<string, Promise<void>>();
-  private readonly diagramMatchingRequested = new Set<string>();
-  private readonly diagramMatchingErrors = new Map<string, string>();
-  private readonly diagramMatchingCompleted = new Map<string, number>();
-  private readonly diagramMatchingRetries = new Map<string, NodeJS.Timeout>();
-  private diagramMatchingStartup?: NodeJS.Timeout;
-  private diagramMatchingStopped = false;
-  private diagramMatchingTail = Promise.resolve();
-
-  onModuleInit() {
-    this.diagramMatchingStartup = setTimeout(() => {
-      void this.startExistingDiagramMatching().catch((error) =>
-        console.warn('Automatic diagram matching startup failed', { reason: error instanceof Error ? error.message : 'Unknown error' }));
-    }, 5000);
-    this.diagramMatchingStartup.unref();
-  }
-
-  onModuleDestroy() {
-    this.diagramMatchingStopped = true;
-    if (this.diagramMatchingStartup) clearTimeout(this.diagramMatchingStartup);
-    for (const timer of this.diagramMatchingRetries.values()) clearTimeout(timer);
-    this.diagramMatchingRetries.clear();
-  }
-
-  private async startExistingDiagramMatching() {
-    for (let offset = 0; !this.diagramMatchingStopped; offset += 500) {
-      const sources = curriculumRows<{ curriculum_school_id: string | null; curriculum_syllabus: string | null }>(
-        await this.db.client.from('curriculum_diagram_sources').select('curriculum_school_id,curriculum_syllabus')
-          .eq('status', 'completed').order('id').range(offset, offset + 499));
-      for (const source of sources) {
-        if (source.curriculum_school_id) this.queueDiagramMatching({ column: 'curriculum_school_id', value: source.curriculum_school_id });
-        else if (source.curriculum_syllabus) this.queueDiagramMatching({ column: 'curriculum_syllabus', value: source.curriculum_syllabus });
-      }
-      if (sources.length < 500) return;
-    }
-  }
-
-  private localCurriculumFile(fileUrl: string) {
-    const match = /^\/(owner-curriculum|uploads\/curriculum)\/([A-Za-z0-9_.-]+)$/.exec(String(fileUrl || ''));
-    if (!match || path.basename(match[2]) !== match[2]) throw new Error('The source PDF is not available for diagram preparation.');
-    return path.join(process.cwd(), 'local-data', match[1], match[2]);
-  }
-
-  private diagramFile(fileUrl: string) {
-    const match = /^\/curriculum-diagrams\/([0-9a-f-]{36})\.png$/i.exec(String(fileUrl || ''));
-    if (!match) throw new Error('Diagram file is unavailable.');
-    return path.join(process.cwd(), 'local-data', 'curriculum-diagrams', `${match[1]}.png`);
-  }
-
-  private async removeDiagramSource(sourceRecordId: string) {
-    const diagrams = await this.db.client.from('curriculum_diagrams').select('id,file_url').eq('source_record_id', sourceRecordId);
-    for (const row of Array.isArray(diagrams.data) ? diagrams.data : []) {
-      try { fs.unlinkSync(this.diagramFile(String(row.file_url || ''))); } catch { /* source removal is best effort */ }
-      try { fs.unlinkSync(this.diagramMatchStateFile(String(row.id || ''))); } catch { /* source removal is best effort */ }
-    }
-    await this.db.client.from('curriculum_diagrams').delete().eq('source_record_id', sourceRecordId);
-    await this.db.client.from('curriculum_diagram_sources').delete().eq('id', sourceRecordId);
-  }
-
-  private prepareDiagramSource(input: {
-    sourceKind: 'unit_document' | 'question_bank';
-    sourceId: string;
-    fileUrl: string;
-    unit?: ManagedUnit;
-    bank?: Pick<QuestionBankRow, 'curriculum_syllabus' | 'curriculum_school_id' | 'class_name' | 'subject'>;
-  }, retry = false) {
-    const key = `${input.sourceKind}:${input.sourceId}`;
-    if (this.diagramJobs.has(key)) return this.diagramJobs.get(key)!;
-    const job = this.runDiagramPreparation(input, retry).finally(() => this.diagramJobs.delete(key));
-    this.diagramJobs.set(key, job);
-    return job;
-  }
-
-  private async runDiagramPreparation(input: {
-    sourceKind: 'unit_document' | 'question_bank';
-    sourceId: string;
-    fileUrl: string;
-    unit?: ManagedUnit;
-    bank?: Pick<QuestionBankRow, 'curriculum_syllabus' | 'curriculum_school_id' | 'class_name' | 'subject'>;
-  }, retry: boolean) {
-    const filePath = this.localCurriculumFile(input.fileUrl);
-    const buffer = await fs.promises.readFile(filePath);
-    const sourceRevision = diagramSourceRevision(buffer);
-    const scope = input.unit || input.bank;
-    if (!scope) throw new Error('Diagram source scope is unavailable.');
-    const record = {
-      source_kind: input.sourceKind, source_id: input.sourceId,
-      curriculum_syllabus: input.unit?.curriculum_syllabus ?? input.bank?.curriculum_syllabus ?? null,
-      curriculum_school_id: input.unit?.curriculum_school_id ?? input.bank?.curriculum_school_id ?? null,
-      class_name: scope.class_name, subject: scope.subject,
-      lesson_id: input.unit?.id ?? null, file_url: input.fileUrl, source_revision: sourceRevision,
-    };
-    const existingResult = await this.db.client.from('curriculum_diagram_sources').select('*')
-      .eq('source_kind', input.sourceKind).eq('source_id', input.sourceId).eq('source_revision', sourceRevision).limit(1);
-    const existing = Array.isArray(existingResult.data) ? existingResult.data[0] : null;
-    if (existing && (!retry || existing.status !== 'failed')) return;
-    let sourceRecordId = String(existing?.id || '');
-    if (sourceRecordId) {
-      await this.removeDiagramSource(sourceRecordId);
-      const inserted = await this.db.client.from('curriculum_diagram_sources').insert([{ ...record, id: sourceRecordId, status: 'processing', error_message: null }]).select();
-      if (inserted.error) throw new Error('Diagram preparation could not be restarted.');
-    } else {
-      const inserted = await this.db.client.from('curriculum_diagram_sources').insert([{ ...record, status: 'processing' }]).select();
-      if (inserted.error || !Array.isArray(inserted.data) || !inserted.data[0]?.id) throw new Error('Diagram preparation could not be recorded.');
-      sourceRecordId = String(inserted.data[0].id);
-    }
-    const savedFiles: string[] = [];
-    try {
-      const pages = await readMultiLessonPdf(buffer);
-      const directory = path.join(process.cwd(), 'local-data', 'curriculum-diagrams');
-      await fs.promises.mkdir(directory, { recursive: true });
-      for await (const candidate of extractPdfDiagramCandidates(buffer, pages, this.llm)) {
-        const id = randomUUID();
-        const fileUrl = `/curriculum-diagrams/${id}.png`;
-        const fullPath = this.diagramFile(fileUrl);
-        await fs.promises.writeFile(fullPath, candidate.image, { flag: 'wx' });
-        savedFiles.push(fullPath);
-        const inserted = await this.db.client.from('curriculum_diagrams').insert([{
-          id, source_record_id: sourceRecordId, lesson_id: input.unit?.id ?? null,
-          page_number: candidate.pageNumber, bounds: candidate.bounds, description: candidate.description,
-          file_url: fileUrl, status: 'pending',
-        }]);
-        if (inserted.error) throw new Error('An extracted diagram could not be saved.');
-      }
-      const completed = await this.db.client.from('curriculum_diagram_sources')
-        .update({ status: 'completed', error_message: null, updated_at: new Date().toISOString() }).eq('id', sourceRecordId);
-      if (completed.error) throw new Error('Diagram preparation could not be completed.');
-      const target: OwnerTarget = record.curriculum_school_id
-        ? { column: 'curriculum_school_id', value: record.curriculum_school_id }
-        : { column: 'curriculum_syllabus', value: String(record.curriculum_syllabus) };
-      this.queueDiagramMatching(target);
-    } catch (error) {
-      for (const file of savedFiles) {
-        try { await fs.promises.unlink(file); } catch { /* cleanup after failed extraction */ }
-      }
-      await this.db.client.from('curriculum_diagrams').delete().eq('source_record_id', sourceRecordId);
-      await this.db.client.from('curriculum_diagram_sources').update({
-        status: 'failed', error_message: (error instanceof Error ? error.message : 'Diagram extraction failed.').slice(0, 300),
-        updated_at: new Date().toISOString(),
-      }).eq('id', sourceRecordId);
-      throw error;
-    }
-  }
-
-  private async prepareUnitDiagrams(unit: ManagedUnit) {
-    if (!isManagedUnit(unit)) return;
-    const docs = await this.db.client.from('lesson_documents').select('id,file_url').eq('lesson_id', unit.id);
-    if (docs.error) throw new Error('Unit documents could not be checked for diagrams.');
-    for (const doc of Array.isArray(docs.data) ? docs.data : []) {
-      if (String(doc.file_url || '').startsWith('/owner-curriculum/')) {
-        await this.prepareDiagramSource({ sourceKind: 'unit_document', sourceId: String(doc.id), fileUrl: String(doc.file_url), unit });
-      }
-    }
-  }
-
-  private async prepareQuestionBankDiagrams(bank: QuestionBankRow) {
-    if (bank.status !== 'completed' || !bank.file_url?.startsWith('/owner-curriculum/')) return;
-    await this.prepareDiagramSource({ sourceKind: 'question_bank', sourceId: bank.id, fileUrl: bank.file_url, bank });
-  }
-
-  async retryOwnerDiagramSource(target: OwnerTarget, sourceRecordId: string) {
-    await this.validateOwnerTarget(target);
-    const source = curriculumRows<Record<string, any>>(await this.db.client.from('curriculum_diagram_sources').select('*')
-      .eq('id', sourceRecordId).eq(target.column, target.value).limit(1))[0];
-    if (!source || source.status !== 'failed') throw new Error('Only a failed diagram preparation can be retried.');
-    if (source.source_kind === 'unit_document') {
-      const unit = await this.findLessonById(String(source.lesson_id || ''));
-      const docs = await this.db.client.from('lesson_documents').select('id,file_url')
-        .eq('id', source.source_id).eq('lesson_id', source.lesson_id).limit(1);
-      const doc = Array.isArray(docs.data) ? docs.data[0] : null;
-      if (!unit || !doc) throw new Error('The source Unit document is no longer available.');
-      void this.prepareDiagramSource({
-        sourceKind: 'unit_document', sourceId: String(source.source_id), fileUrl: String(doc.file_url), unit,
-      }, true).catch((error) => console.warn('Unit diagram retry failed', { sourceId: sourceRecordId, reason: error instanceof Error ? error.message : 'Unknown error' }));
-    } else {
-      const banks = await this.db.client.from('curriculum_question_banks').select('*').eq('id', source.source_id).limit(1);
-      const bank = Array.isArray(banks.data) ? banks.data[0] as QuestionBankRow : undefined;
-      if (!bank || bank.status !== 'completed') throw new Error('The source question bank is no longer available.');
-      void this.prepareDiagramSource({
-        sourceKind: 'question_bank', sourceId: bank.id, fileUrl: String(bank.file_url || ''), bank,
-      }, true).catch((error) => console.warn('Question-bank diagram retry failed', { sourceId: sourceRecordId, reason: error instanceof Error ? error.message : 'Unknown error' }));
-    }
-    return { success: true };
-  }
-
-  private queueDiagramBackfill(target: OwnerTarget) {
-    const key = `${target.column}:${target.value}`;
-    if (this.diagramBackfills.has(key)) return;
-    const job = this.diagramBackfillTail.then(async () => {
-      const [units, bankResult, sourceResult] = await Promise.all([
-        this.ownerUnits(target),
-        this.db.client.from('curriculum_question_banks').select('*').eq(target.column, target.value).eq('status', 'completed'),
-        this.db.client.from('curriculum_diagram_sources').select('source_kind,source_id').eq(target.column, target.value),
-      ]);
-      const banks = curriculumRows<QuestionBankRow>(bankResult);
-      const known = new Set(curriculumRows<{ source_kind: string; source_id: string }>(sourceResult)
-        .map((source) => `${source.source_kind}:${source.source_id}`));
-      const activeUnits = new Map(units.filter((unit) => unit.is_active).map((unit) => [unit.id, unit]));
-      const docs = activeUnits.size ? curriculumRows<{ id: string; lesson_id: string; file_url: string }>(
-        await this.db.client.from('lesson_documents').select('id,lesson_id,file_url').in('lesson_id', [...activeUnits.keys()])) : [];
-      const prepare = async (input: Parameters<CurriculumService['prepareDiagramSource']>[0]) => {
-        if (known.has(`${input.sourceKind}:${input.sourceId}`)) return;
-        try { await this.prepareDiagramSource(input); }
-        catch (error) {
-          console.warn('Diagram backfill source failed', { sourceId: input.sourceId, reason: error instanceof Error ? error.message : 'Unknown error' });
-        }
-      };
-      for (const doc of docs) {
-        const unit = activeUnits.get(doc.lesson_id);
-        if (unit && doc.file_url?.startsWith('/owner-curriculum/')) {
-          await prepare({ sourceKind: 'unit_document', sourceId: doc.id, fileUrl: doc.file_url, unit });
-        }
-      }
-      for (const bank of banks) {
-        if (bank.file_url?.startsWith('/owner-curriculum/')) {
-          await prepare({ sourceKind: 'question_bank', sourceId: bank.id, fileUrl: bank.file_url, bank });
-        }
-      }
-    }).catch((error) => {
-      console.warn('Diagram backfill failed', { scope: target.column, reason: error instanceof Error ? error.message : 'Unknown error' });
-    }).finally(() => this.diagramBackfills.delete(key));
-    this.diagramBackfills.set(key, job);
-    this.diagramBackfillTail = job;
-  }
-
-  private diagramMatchStateFile(id: string) {
-    if (!/^[0-9a-f-]{36}$/i.test(id)) throw new Error('Invalid diagram identifier.');
-    return path.join(process.cwd(), 'local-data', 'diagram-matching', `${id}.json`);
-  }
-
-  private async diagramMatchState(id: string): Promise<{ fingerprint: string; status: string; message: string; at: number } | undefined> {
-    try {
-      const value: unknown = JSON.parse(await fs.promises.readFile(this.diagramMatchStateFile(id), 'utf8'));
-      if (!value || typeof value !== 'object') throw new Error('Invalid matching state.');
-      const state = value as Record<string, unknown>;
-      if (typeof state.fingerprint !== 'string' || typeof state.status !== 'string' ||
-          typeof state.message !== 'string' || typeof state.at !== 'number') throw new Error('Invalid matching state.');
-      return { fingerprint: state.fingerprint, status: state.status, message: state.message, at: state.at };
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-      throw new Error('Diagram matching status could not be read.');
-    }
-  }
-
-  private async saveDiagramMatchState(id: string, fingerprint: string, status: string, message: string) {
-    const file = this.diagramMatchStateFile(id);
-    await fs.promises.mkdir(path.dirname(file), { recursive: true });
-    const temporary = `${file}.${randomUUID()}.tmp`;
-    try {
-      await fs.promises.writeFile(temporary, JSON.stringify({ fingerprint, status, message, at: Date.now() }), { flag: 'wx' });
-      await fs.promises.rename(temporary, file);
-    } finally {
-      try { await fs.promises.unlink(temporary); } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      }
-    }
-  }
-
-  private queueDiagramMatching(target: OwnerTarget) {
-    if (this.diagramMatchingStopped) return;
-    const key = `${target.column}:${target.value}`;
-    if (this.diagramMatching.has(key)) {
-      this.diagramMatchingRequested.add(key);
-      return;
-    }
-    const job = this.diagramMatchingTail.then(async () => {
-      this.diagramMatchingErrors.delete(key);
-      let retry = false;
-      for (let offset = 0; ; offset += 500) {
-        const sources = curriculumRows<Record<string, any>>(await this.db.client.from('curriculum_diagram_sources')
-          .select('*').eq(target.column, target.value).eq('status', 'completed').order('id').range(offset, offset + 499));
-        for (const source of sources) {
-          if (this.diagramMatchingStopped) return;
-          try { retry = await this.matchDiagramSource(target, source) || retry; }
-          catch (error) {
-            retry = true;
-            this.diagramMatchingErrors.set(key, 'Some diagrams could not be matched automatically. Refresh diagrams to retry.');
-            console.warn('Automatic diagram matching failed', { sourceId: source.id, reason: error instanceof Error ? error.message : 'Unknown error' });
-          }
-        }
-        if (sources.length < 500) break;
-      }
-      const prior = this.diagramMatchingRetries.get(key);
-      if (prior) clearTimeout(prior);
-      this.diagramMatchingRetries.delete(key);
-      if (retry && !this.diagramMatchingStopped) {
-        const timer = setTimeout(() => {
-          this.diagramMatchingRetries.delete(key);
-          this.queueDiagramMatching(target);
-        }, 10 * 60_000);
-        timer.unref();
-        this.diagramMatchingRetries.set(key, timer);
-      }
-    }).catch((error) => {
-      this.diagramMatchingErrors.set(key, 'Automatic diagram matching could not start. Refresh diagrams to retry.');
-      console.warn('Automatic diagram matching queue failed', { scope: target.column, reason: error instanceof Error ? error.message : 'Unknown error' });
-    }).finally(() => {
-      this.diagramMatching.delete(key);
-      this.diagramMatchingCompleted.set(key, Date.now());
-      if (this.diagramMatchingRequested.delete(key)) this.queueDiagramMatching(target);
-    });
-    this.diagramMatching.set(key, job);
-    this.diagramMatchingTail = job;
-  }
-
-  private async diagramMatchOptions(target: OwnerTarget, source: Record<string, any>) {
-    const options = new Map<number, DiagramMatchOption[]>();
-    const eligible = (unit: ManagedUnit) => unit.is_active && isManagedUnit(unit) &&
-      curriculumKey(unit.class_name) === curriculumKey(String(source.class_name)) &&
-      curriculumKey(unit.subject) === curriculumKey(String(source.subject));
-    if (source.source_kind === 'unit_document') {
-      const [unit, docs] = await Promise.all([
-        this.findLessonById(String(source.lesson_id)),
-        this.db.client.from('lesson_documents').select('id,file_url').eq('id', source.source_id).eq('lesson_id', source.lesson_id).limit(1),
-      ]);
-      if (!unit || !eligible(unit) || String(unit[target.column] || '') !== target.value ||
-          !curriculumRows<{ file_url: string }>(docs).some((doc) => doc.file_url === source.file_url)) return undefined;
-      const plan = await cachedMasteryTemplate(this.db, unit, true);
-      if (!plan?.concepts.length) return undefined;
-      if (new Set(plan.concepts.map((concept) => concept.title)).size !== plan.concepts.length) return undefined;
-      options.set(0, plan.concepts.map((concept, index) => ({
-        id: `${unit.id}:${index}`, label: concept.title,
-        context: [concept.teach, ...(concept.points || [])].filter(Boolean).join(' ').slice(0, 1000),
-      })));
-      return { options, links: new Map(options.get(0)!.map((option) => [option.id, {
-        lesson_id: unit.id, concept_title: option.label, bank_item_id: null,
-      }])) };
-    }
-    if (source.source_kind !== 'question_bank') return undefined;
-    const bank = curriculumRows<QuestionBankRow>(await this.db.client.from('curriculum_question_banks').select('*')
-      .eq('id', source.source_id).eq(target.column, target.value).eq('status', 'completed').limit(1))[0];
-    if (!bank || bank.file_url !== source.file_url ||
-        curriculumKey(bank.class_name) !== curriculumKey(String(source.class_name)) ||
-        curriculumKey(bank.subject) !== curriculumKey(String(source.subject))) return undefined;
-    const [unitLinks, items, allUnits] = await Promise.all([
-      this.db.client.from('curriculum_question_bank_units').select('lesson_id').eq('bank_id', bank.id),
-      loadBankItems(this.db, bank.id),
-      target.column === 'curriculum_school_id' ? managedSchoolUnits(this.db, target.value, true) : this.ownerUnits(target),
-    ]);
-    const linked = curriculumRows<{ lesson_id: string }>(unitLinks);
-    if (linked.length > 1) return undefined;
-    const units = allUnits.filter((unit) => eligible(unit) && (!('hidden' in unit) || !unit.hidden) &&
-      (!linked.length || linked[0].lesson_id === unit.id));
-    if (!units.length) return undefined;
-    const placements = new Map<string, Array<{ lessonId: string; concept: string }>>();
-    for (const unit of units) {
-      const plan = await cachedMasteryTemplate(this.db, unit, true);
-      if (!plan?.concepts.length) return undefined;
-      const overlay = await readQuestionBankOverlay(this.db, unit.id, bank.id, plan.concepts);
-      if (!overlay) return undefined;
-      overlay.concepts.forEach((entries, index) => entries.forEach((entry) => {
-        const found = placements.get(entry.id) || [];
-        found.push({ lessonId: unit.id, concept: plan.concepts[index].title });
-        placements.set(entry.id, found);
-      }));
-    }
-    const links = new Map<string, { lesson_id: string; concept_title: null; bank_item_id: string }>();
-    for (const item of items) {
-      const placed = placements.get(item.id);
-      if (!item.page_number || placed?.length !== 1) continue;
-      const option = { id: item.id, label: item.question.slice(0, 1500), context: placed[0].concept };
-      const pageOptions = options.get(item.page_number) || [];
-      pageOptions.push(option);
-      options.set(item.page_number, pageOptions);
-      links.set(item.id, { lesson_id: placed[0].lessonId, concept_title: null, bank_item_id: item.id });
-    }
-    return { options, links };
-  }
-
-  private async matchDiagramSource(target: OwnerTarget, source: Record<string, any>) {
-    const rows: Array<Record<string, any>> = [];
-    for (let offset = 0; ; offset += 500) {
-      const page = curriculumRows<Record<string, any>>(await this.db.client.from('curriculum_diagrams').select('*')
-        .eq('source_record_id', source.id).eq('status', 'pending').is('reviewed_at', null).order('id').range(offset, offset + 499));
-      rows.push(...page);
-      if (page.length < 500) break;
-    }
-    if (!rows.length) return false;
-    const available = await this.diagramMatchOptions(target, source);
-    if (!available) return true;
-    const pending: Array<{ row: Record<string, any>; options: DiagramMatchOption[]; fingerprint: string }> = [];
-    let retry = false;
-    for (const row of rows) {
-      const options = available.options.get(source.source_kind === 'unit_document' ? 0 : row.page_number) || [];
-      if (!options.length || options.length > 40) continue;
-      const fingerprint = createHash('sha256').update(JSON.stringify([
-        'matching-v1', source.source_revision, row.page_number, row.bounds, row.description, options,
-        options.map((option) => available.links.get(option.id)),
-      ])).digest('hex');
-      const state = await this.diagramMatchState(String(row.id));
-      if (state?.fingerprint === fingerprint && (state.status !== 'error' || Date.now() - state.at < 10 * 60_000)) {
-        if (state.status === 'error') retry = true;
-        continue;
-      }
-      pending.push({ row, options, fingerprint });
-    }
-    if (!pending.length) return retry;
-    const buffer = await fs.promises.readFile(this.localCurriculumFile(String(source.file_url)));
-    if (diagramSourceRevision(buffer) !== source.source_revision) throw new Error('The source PDF changed; its diagrams need to be prepared again.');
-    const pages = await readMultiLessonPdf(buffer);
-    const pageNumbers = new Set(pending.map(({ row }) => Number(row.page_number)));
-    for await (const rendered of renderPdfPages(buffer, pages.filter((page) => pageNumbers.has(page.pageNumber)))) {
-      for (const candidate of pending.filter(({ row }) => row.page_number === rendered.source.pageNumber)) {
-        const { row, fingerprint, options } = candidate;
-        try {
-          const crop = await fs.promises.readFile(this.diagramFile(String(row.file_url)));
-          const match = await matchDiagram(this.llm, {
-            kind: source.source_kind, pageNumber: row.page_number, pageText: rendered.source.text,
-            pageImage: rendered.imageBase64, cropImage: crop.toString('base64'), description: String(row.description), options,
-          });
-          if (!match) {
-            await this.saveDiagramMatchState(String(row.id), fingerprint, 'review', 'Needs owner review: the diagram or its link was uncertain.');
-            continue;
-          }
-          const currentSource = curriculumRows<Record<string, any>>(await this.db.client.from('curriculum_diagram_sources').select('*')
-            .eq('id', source.id).eq(target.column, target.value).eq('status', 'completed').limit(1))[0];
-          if (!currentSource || ['source_revision', 'file_url', 'source_kind', 'source_id', 'lesson_id', 'class_name', 'subject']
-            .some((key) => currentSource[key] !== source[key]) ||
-              diagramSourceRevision(await fs.promises.readFile(this.localCurriculumFile(String(source.file_url)))) !== source.source_revision) continue;
-          const current = await this.diagramMatchOptions(target, currentSource);
-          const currentOptions = current?.options.get(source.source_kind === 'unit_document' ? 0 : row.page_number);
-          const link = current?.links.get(match.id);
-          if (!link || JSON.stringify(currentOptions) !== JSON.stringify(options) ||
-              JSON.stringify(link) !== JSON.stringify(available.links.get(match.id))) { retry = true; continue; }
-          const result = await this.db.client.from('curriculum_diagrams').update({
-            ...link, status: 'approved', reviewed_at: new Date().toISOString(), updated_at: new Date().toISOString(),
-          }).eq('id', row.id).eq('source_record_id', source.id).eq('status', 'pending').is('reviewed_at', null).select('id');
-          if (result.error) throw new Error('The matched diagram could not be published.');
-          if (Array.isArray(result.data) && result.data.length) {
-            await this.saveDiagramMatchState(String(row.id), fingerprint, 'approved', 'Automatically matched and published.');
-          }
-        } catch (error) {
-          retry = true;
-          console.warn('Automatic diagram review failed', { diagramId: row.id, reason: error instanceof Error ? error.message : 'Unknown error' });
-          await this.saveDiagramMatchState(String(row.id), fingerprint, 'error', 'Automatic matching failed. Refresh diagrams later to retry.');
-        }
-      }
-      return retry;
-    }
-  }
-
-  async listOwnerDiagrams(target: OwnerTarget, page = 0) {
-    await this.validateOwnerTarget(target);
-    if (!Number.isSafeInteger(page) || page < 0 || page > 10000) throw new Error('Invalid diagram page.');
-    const pageSize = 100;
-    const sources = curriculumRows<{
-      id: string; source_kind: 'unit_document' | 'question_bank'; status: string; error_message: string | null; file_url: string;
-    }>(await this.db.client.from('curriculum_diagram_sources')
-      .select('id,source_kind,status,error_message,file_url').eq(target.column, target.value));
-    const sourceIds = sources.map((source) => String(source.id));
-    const diagramRows = sourceIds.length
-      ? curriculumRows<{ id: string; source_record_id: string; page_number: number; description: string; status: string; lesson_id: string | null; concept_title: string | null; bank_item_id: string | null }>(
-        await this.db.client.from('curriculum_diagrams').select('id,source_record_id,page_number,description,status,lesson_id,concept_title,bank_item_id')
-          .in('source_record_id', sourceIds).neq('status', 'rejected').order('status', { ascending: false }).order('id')
-          .range(page * pageSize, (page + 1) * pageSize))
-      : [];
-    this.queueDiagramBackfill(target);
-    const matchingKey = `${target.column}:${target.value}`;
-    if (!this.diagramMatching.has(matchingKey) && Date.now() - (this.diagramMatchingCompleted.get(matchingKey) || 0) > 60_000) {
-      this.queueDiagramMatching(target);
-    }
-    const sourceById = new Map(sources.map((source) => [source.id, source]));
-    const visibleRows = diagramRows.slice(0, pageSize);
-    const states = await Promise.all(visibleRows.map(async (row) => {
-      try { return await this.diagramMatchState(String(row.id)); }
-      catch {
-        return { fingerprint: '', status: 'error', message: 'Automatic matching status could not be read.', at: 0 };
-      }
-    }));
-    return {
-      matchingInProgress: this.diagramMatching.has(matchingKey),
-      matchingError: this.diagramMatchingErrors.get(matchingKey) || '',
-      hasMore: diagramRows.length > pageSize,
-      sources: sources.map((source) => ({
-        id: String(source.id), kind: source.source_kind, status: source.status, errorMessage: source.error_message || '',
-        sourceName: source.file_url ? path.basename(String(source.file_url)) : '',
-      })),
-      diagrams: visibleRows.map((diagram, index) => {
-        const source = sourceById.get(String(diagram.source_record_id));
-        return {
-          id: String(diagram.id), sourceId: String(diagram.source_record_id), pageNumber: Number(diagram.page_number),
-          description: String(diagram.description || ''), status: String(diagram.status),
-          lessonId: diagram.lesson_id ? String(diagram.lesson_id) : '',
-          conceptTitle: diagram.concept_title || '', bankItemId: diagram.bank_item_id || '',
-          matchingMessage: diagram.status === 'pending' ? states[index]?.message || '' : '',
-          sourceKind: source?.source_kind || '', sourceName: source?.file_url ? path.basename(String(source.file_url)) : '',
-        };
-      }),
-    };
-  }
-
-  async ownerDiagramPreview(target: OwnerTarget, diagramId: string) {
-    await this.validateOwnerTarget(target);
-    const diagram = curriculumRows<Record<string, any>>(await this.db.client.from('curriculum_diagrams').select('*').eq('id', diagramId).limit(1))[0];
-    if (!diagram) throw new Error('Diagram not found.');
-    const source = curriculumRows<Record<string, any>>(await this.db.client.from('curriculum_diagram_sources').select('*')
-      .eq('id', diagram.source_record_id).eq(target.column, target.value).limit(1))[0];
-    if (!source) throw new Error('Diagram not found in this curriculum.');
-    const [image, options] = await Promise.all([
-      fs.promises.readFile(this.diagramFile(String(diagram.file_url))),
-      source.source_kind === 'unit_document' ? (async () => {
-        const unit = await this.findLessonById(String(source.lesson_id));
-        const plan = unit && isManagedUnit(unit) ? await cachedMasteryTemplate(this.db, unit, true) : undefined;
-        return { concepts: plan?.concepts.map((concept) => concept.title) || [] };
-      })() : (async () => {
-        const [items, units] = await Promise.all([
-          this.db.client.from('curriculum_question_bank_items').select('id,question').eq('bank_id', source.source_id).order('item_index'),
-          target.column === 'curriculum_school_id' ? managedSchoolUnits(this.db, target.value, true) : this.ownerUnits(target, source.subject, source.class_name),
-        ]);
-        return {
-          questions: curriculumRows<{ id: string; question: string }>(items),
-          units: units.filter((unit) => unit.is_active && curriculumKey(unit.class_name) === curriculumKey(source.class_name) &&
-            curriculumKey(unit.subject) === curriculumKey(source.subject)).map(({ id, title }) => ({ id, title })),
-        };
-      })(),
-    ]);
-    return { success: true, imageDataUrl: `data:image/png;base64,${image.toString('base64')}`, ...options };
-  }
-
-  async reviewOwnerDiagram(target: OwnerTarget, input: {
-    diagramId: string; status: 'approved' | 'rejected'; lessonId?: string; conceptTitle?: string; bankItemId?: string;
-  }) {
-    await this.validateOwnerTarget(target);
-    if (!['approved', 'rejected'].includes(input.status)) throw new Error('Choose approve or reject.');
-    const diagram = curriculumRows<Record<string, any>>(await this.db.client.from('curriculum_diagrams').select('*')
-      .eq('id', input.diagramId).limit(1))[0];
-    if (!diagram) throw new Error('Diagram not found.');
-    const source = curriculumRows<Record<string, any>>(await this.db.client.from('curriculum_diagram_sources').select('*')
-      .eq('id', diagram.source_record_id).eq(target.column, target.value).limit(1))[0];
-    if (!source) throw new Error('Diagram not found in this curriculum.');
-    let link: Record<string, unknown> = { lesson_id: null, bank_item_id: null, concept_title: null };
-    if (input.status === 'approved') {
-      const unit = await this.findLessonById(String(input.lessonId || ''));
-      if (!unit || !isManagedUnit(unit as ManagedUnit) ||
-          curriculumKey(String(unit.class_name || '')) !== curriculumKey(String(source.class_name || '')) ||
-          curriculumKey(String(unit.subject || '')) !== curriculumKey(String(source.subject || ''))) {
-        throw new Error('Choose a Unit in this curriculum with the same class and subject.');
-      }
-      if (target.column === 'curriculum_school_id') {
-        await assertManagedUnitAccess(this.db, unit as ManagedUnit, { schoolId: target.value, classNames: [String(source.class_name)] });
-      } else if (syllabusKey(String(unit.curriculum_syllabus || '')) !== target.value) {
-        throw new Error('Choose a Unit from this syllabus library.');
-      }
-      if (source.source_kind === 'unit_document') {
-        if (String(source.lesson_id) !== String(unit.id)) throw new Error('A textbook diagram must remain linked to its source Unit.');
-        const plan = await cachedMasteryTemplate(this.db, unit as ManagedUnit, true);
-        const concept = plan?.concepts.find((item) => item.title === String(input.conceptTitle || '').trim());
-        if (!concept) throw new Error('Choose a concept from this Unit’s prepared Mastery Path.');
-        link = { lesson_id: unit.id, bank_item_id: null, concept_title: concept.title };
-      } else {
-        const item = curriculumRows<Record<string, any>>(await this.db.client.from('curriculum_question_bank_items').select('id')
-          .eq('id', String(input.bankItemId || '')).eq('bank_id', source.source_id).limit(1))[0];
-        if (!item) throw new Error('Choose a question from this question-bank PDF.');
-        link = { lesson_id: unit.id, bank_item_id: item.id, concept_title: null };
-      }
-    }
-    const result = await this.db.client.from('curriculum_diagrams').update({
-      ...link, status: input.status, reviewed_at: new Date().toISOString(), updated_at: new Date().toISOString(),
-    }).eq('id', diagram.id);
-    if (result.error) throw new Error('Diagram review could not be saved.');
-    return { success: true };
-  }
-
-  private async approvedMasteryDiagrams(unitId: string, conceptTitle: string, bankItemId?: string) {
-    const query = this.db.client.from('curriculum_diagrams').select('id,page_number,description,file_url,bank_item_id,concept_title')
-      .eq('lesson_id', unitId).eq('status', 'approved');
-    const result = await query.limit(200);
-    if (result.error) return [];
-    const matches = (Array.isArray(result.data) ? result.data : []).filter((diagram: any) => bankItemId
-      ? String(diagram.bank_item_id || '') === bankItemId
-      : !diagram.bank_item_id && String(diagram.concept_title || '') === conceptTitle).slice(0, 4);
-    const diagrams = [];
-    for (const diagram of matches) {
-      try {
-        const image = await fs.promises.readFile(this.diagramFile(String(diagram.file_url)));
-        if (image.length > 2_000_000) continue;
-        diagrams.push({
-          id: String(diagram.id), pageNumber: Number(diagram.page_number), description: String(diagram.description || ''),
-          imageDataUrl: `data:image/png;base64,${image.toString('base64')}`,
-        });
-      } catch { console.warn('Approved curriculum diagram could not be read', { diagramId: diagram.id }); }
-    }
-    return diagrams;
-  }
 
   async withPdfProcessing<T>(operation: () => Promise<T>): Promise<T> {
     if (this.pdfProcessing) throw new ServiceUnavailableException('Another PDF is being processed. Please retry after it finishes.');
@@ -732,6 +152,18 @@ export class CurriculumService implements OnModuleInit, OnModuleDestroy {
   private async extractPdfPages(buffer: Buffer): Promise<{ pages: Array<{ pageNumber: number; text: string }>; pageCount: number }> {
     const source = await readMultiLessonPdf(buffer);
     return { pages: await describePdfVisuals(buffer, await nativeTeachingPages(buffer, source), this.llm), pageCount: source.length };
+  }
+
+  private async extractQuestionBankPdfPages(buffer: Buffer, source?: PdfSourcePage[]): Promise<QuestionBankPage[]> {
+    source ??= await readMultiLessonPdf(buffer, { allowImageOnly: true });
+    const scanned = source.filter(isScannedQuestionBankPage);
+    if (!scanned.length) {
+      return describePdfVisuals(buffer, await nativeTeachingPages(buffer, source), this.llm);
+    }
+    const other = source.filter((page) => !isScannedQuestionBankPage(page));
+    const existing = await describePdfVisuals(buffer, await nativeTeachingPages(buffer, other), this.llm);
+    const recovered = await readScannedQuestionBankPages(buffer, scanned, this.llm);
+    return [...existing, ...recovered].sort((a, b) => a.pageNumber - b.pageNumber);
   }
 
   private async embedPdfChunks(chunks: Array<{ text: string; pageNumber: number }>) {
@@ -1009,9 +441,6 @@ export class CurriculumService implements OnModuleInit, OnModuleDestroy {
       const published = await this.db.client.from('lessons').update({ is_active: true }).eq('id', id);
       if (published.error) throw new Error('Unable to publish the unit.');
       this.generateUnitGames(id);
-      const unit = await this.findLessonById(id);
-      if (unit) void this.prepareUnitDiagrams(unit).catch((error) =>
-        console.warn('New Unit diagram preparation failed', { lessonId: id, reason: error instanceof Error ? error.message : 'Unknown error' }));
       return { id };
     } catch (error) {
       await this.deleteManagedUnit(id);
@@ -1030,13 +459,7 @@ export class CurriculumService implements OnModuleInit, OnModuleDestroy {
       const unit = knownUnit ?? await this.findLessonById(lessonId);
       if (unit?.is_active) {
         const plan = await prepareMasteryTemplate(this.db, this.llm, unit, true);
-        const target: OwnerTarget | undefined = unit.curriculum_school_id
-          ? { column: 'curriculum_school_id', value: unit.curriculum_school_id }
-          : unit.curriculum_syllabus ? { column: 'curriculum_syllabus', value: unit.curriculum_syllabus } : undefined;
-        if (target) this.queueDiagramMatching(target);
-        void this.warmUnitQuestionBanks(unit, plan).then(() => questionBankIdle()).then(() => {
-          if (target) this.queueDiagramMatching(target);
-        }).catch((error) => console.warn('Diagram matching could not be scheduled', { lessonId, reason: error instanceof Error ? error.message : 'Unknown error' }));
+        void this.warmUnitQuestionBanks(unit, plan);
       }
     } catch (error) {
       console.warn('Unit Mastery Path preparation failed', { lessonId, reason: error instanceof Error ? error.name : 'Unknown error' });
@@ -1053,8 +476,36 @@ export class CurriculumService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  listQuestionBanks(target: OwnerTarget) {
-    return readQuestionBanks(this.db, target);
+  private async schoolSyllabus(schoolId: string) {
+    const syllabus = curriculumRows<{ syllabus?: string | null }>(await this.db.client.from('schools').select('syllabus').eq('id', schoolId).limit(1))[0]?.syllabus;
+    return syllabus?.trim() ? syllabusKey(syllabus) : '';
+  }
+
+  // A school's list also shows the usable banks it inherits from its syllabus library (read-only there).
+  async listQuestionBanks(target: OwnerTarget) {
+    if (target.column !== 'curriculum_school_id') return readQuestionBanks(this.db, target);
+    const syllabus = await this.schoolSyllabus(target.value).catch(() => '');
+    const [own, shared] = await Promise.all([
+      readQuestionBanks(this.db, target),
+      syllabus ? readQuestionBanks(this.db, { column: 'curriculum_syllabus', value: syllabus }) : Promise.resolve([]),
+    ]);
+    return [...own, ...shared.filter((bank) => bank.status !== 'failed')]
+      .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+  }
+
+  async ownerQuestionBankFile(target: OwnerTarget, bankId: string) {
+    const missing = () => new NotFoundException('Question bank PDF not found.');
+    if (!/^[0-9a-f-]{36}$/i.test(bankId)) throw missing();
+    const bank = curriculumRows<QuestionBankRow>(await this.db.client.from('curriculum_question_banks')
+      .select('id,curriculum_syllabus,curriculum_school_id,file_name,file_url').eq('id', bankId).limit(1))[0];
+    if (!bank) throw missing();
+    const inherited = target.column === 'curriculum_school_id' && Boolean(bank.curriculum_syllabus) &&
+      bank.curriculum_syllabus === await this.schoolSyllabus(target.value);
+    if (bank[target.column] !== target.value && !inherited) throw missing();
+    if (!bank.file_url?.startsWith('/owner-curriculum/')) throw missing();
+    const filePath = path.join(process.cwd(), 'local-data', 'owner-curriculum', path.basename(bank.file_url));
+    if (!fs.existsSync(filePath)) throw missing();
+    return { filePath, fileName: path.basename(bank.file_name || 'question-bank.pdf') };
   }
 
   private async validateQuestionBankUnit(target: OwnerTarget, subject: string, className: string, unitId?: string) {
@@ -1118,8 +569,7 @@ export class CurriculumService implements OnModuleInit, OnModuleDestroy {
       id: bankId, curriculum_school_id: target.column === 'curriculum_school_id' ? target.value : null,
       curriculum_syllabus: target.column === 'curriculum_syllabus' ? target.value : null,
       class_name: className, subject, unitId,
-    }).then(() => questionBankIdle()).then(() => this.queueDiagramMatching(target))
-      .catch((error) => console.warn('Diagram matching could not be scheduled', { bankId, reason: error instanceof Error ? error.message : 'Unknown error' }));
+    });
   }
 
   async uploadQuestionBank(target: OwnerTarget, input: { subject: string; className: string; fileName: string; filePath: string; unitId?: string }) {
@@ -1142,17 +592,11 @@ export class CurriculumService implements OnModuleInit, OnModuleDestroy {
     }
     try {
       await this.linkQuestionBankToUnit(id, unitId);
-      const { pages } = await this.extractPdfPages(buffer);
+      const pages = await this.extractQuestionBankPdfPages(buffer);
       const questions = await extractQuestionBank(this.llm, pages, subject);
       await this.insertQuestionBankItems(id, questions);
       await this.completeQuestionBank(id, questions.length);
       this.warmUploadedQuestionBank(target, id, input.className, subject, unitId);
-      void this.prepareQuestionBankDiagrams({
-        id, curriculum_school_id: target.column === 'curriculum_school_id' ? target.value : null,
-        curriculum_syllabus: target.column === 'curriculum_syllabus' ? target.value : null,
-        class_name: input.className, subject, file_name: input.fileName, file_url: stored.relativeUrl,
-        status: 'completed', question_count: questions.length,
-      }).catch((error) => console.warn('Question-bank diagram preparation failed', { bankId: id, reason: error instanceof Error ? error.message : 'Unknown error' }));
       return { id, questionCount: questions.length };
     } catch (error) {
       await this.failQuestionBank(id, error);
@@ -1188,6 +632,147 @@ export class CurriculumService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  private async bankImportUnits(input: BankImportInput) {
+    await this.validateOwnerTarget(input.target);
+    this.ownerSubjectAndClass(input.subject, input.className);
+    const units = input.target.column === 'curriculum_school_id'
+      ? await managedSchoolUnits(this.db, input.target.value, true)
+      : await this.ownerUnits(input.target, input.subject, input.className);
+    return units.filter((unit) => unit.is_active && curriculumKey(unit.subject) === curriculumKey(input.subject) &&
+      curriculumKey(unit.class_name) === curriculumKey(input.className));
+  }
+
+  async previewQuestionBankPdf(input: BankImportInput & { filePath: string }) {
+    if ([...this.bankImportPreviews.values()].filter((preview) => preview.staged).length >= 4) {
+      throw new Error('Too many question-bank previews are active. Please retry after they expire.');
+    }
+    const { filePath, ...selection } = input;
+    const units = await this.bankImportUnits(selection);
+    if (units.length < 2) throw new Error('Publish at least two Units in this library for the selected class and subject first.');
+    if ((await fs.promises.stat(filePath)).size > PDF_MAX_BYTES) throw new Error('Choose a PDF no larger than 100 MB.');
+    const buffer = await fs.promises.readFile(filePath);
+    const source = await readMultiLessonPdf(buffer, { allowImageOnly: true });
+    const pages = await this.extractQuestionBankPdfPages(buffer, source);
+    const { sections, unmatched } = await matchQuestionBankSections(this.llm, units, pages, source.length);
+    const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'academix-bank-preview-'));
+    const sourcePath = path.join(directory, 'source.pdf');
+    try { await fs.promises.writeFile(sourcePath, buffer, { mode: 0o600 }); }
+    catch (error) {
+      await fs.promises.rm(directory, { recursive: true, force: true });
+      throw error;
+    }
+    const previewId = randomUUID();
+    const expiresAt = Date.now() + BANK_PREVIEW_MS;
+    this.bankImportPreviews.set(previewId, { ownerId: input.ownerId, expiresAt, staged: { input: selection, sourcePath, sections, pages } });
+    this.scheduleBankPreviewExpiry(previewId, expiresAt);
+    return {
+      previewId, sections, unmatched, pageCount: source.length,
+      excludedPages: source.filter((page) => !sections.some((section) => page.pageNumber >= section.startPage &&
+        page.pageNumber <= section.endPage)).map((page) => page.pageNumber),
+    };
+  }
+
+  private scheduleBankPreviewExpiry(id: string, expiresAt: number) {
+    setTimeout(() => {
+      const preview = this.bankImportPreviews.get(id);
+      if (!preview || preview.expiresAt !== expiresAt) return;
+      this.bankImportPreviews.delete(id);
+      if (preview.staged) this.removeBankPreviewFile(preview.staged.sourcePath);
+    }, Math.max(0, expiresAt - Date.now())).unref();
+  }
+
+  private removeBankPreviewFile(sourcePath: string) {
+    try { fs.rmSync(path.dirname(sourcePath), { recursive: true, force: true }); }
+    catch (error) { console.error('Could not remove temporary question-bank preview', error instanceof Error ? error.name : 'Unknown error'); }
+  }
+
+  async publishQuestionBankPdf(ownerId: string, previewId: string, confirmed: boolean): Promise<BankImportResult> {
+    const preview = this.bankImportPreviews.get(previewId);
+    if (!preview || preview.ownerId !== ownerId || preview.expiresAt <= Date.now()) {
+      throw new Error('This question-bank preview is no longer available. Analyse the PDF again.');
+    }
+    if (!confirmed) throw new Error('Review the matched Units and page ranges before publishing.');
+    if (preview.result) return preview.result;
+    if (!preview.staged) throw new Error('This question-bank preview is already being published.');
+    const staged = preview.staged;
+    const { input, sourcePath, sections, pages } = staged;
+    preview.staged = null;
+    const ids: string[] = [];
+    const files: string[] = [];
+    const banks: BankImportResult['banks'] = [];
+    const { target, subject, className } = input;
+    const assertMatches = async () => {
+      const current = new Map((await this.bankImportUnits(input)).map((unit) => [unit.id, unit.title]));
+      if (sections.some((section) => current.get(section.unitId) !== section.title)) {
+        throw new Error('The curriculum changed after this preview. Analyse the PDF again.');
+      }
+    };
+    try {
+      await assertMatches();
+      const buffer = await fs.promises.readFile(sourcePath);
+      const options = { allowImageOnly: true };
+      const source = await readMultiLessonPdf(buffer, options);
+      const ranges = sections.map((section) => ({ ...section, page: section.startPage }));
+      for await (const { unit, data } of splitPdfUnits(buffer, source, ranges, options)) {
+        const unitPages = pages.filter((page) => page.pageNumber >= unit.startPage && page.pageNumber <= unit.endPage)
+          .map((page) => ({ ...page, pageNumber: page.pageNumber - unit.startPage + 1 }));
+        let questions: Awaited<ReturnType<typeof extractQuestionBank>>;
+        try { questions = await extractQuestionBank(this.llm, unitPages, subject); }
+        catch (error) {
+          throw new Error(`Could not import the question bank for "${unit.title}" (source pages ${unit.startPage}–${unit.endPage}): ${error instanceof Error ? error.message : 'Question extraction failed.'}`);
+        }
+        const fileName = `${unit.title.replace(/[/\\]/g, '-').slice(0, 150)} - question bank.pdf`;
+        const stored = this.savePdfUpload({ teacherId: '', lessonId: '', managed: true, fileName }, data);
+        files.push(stored.relativeUrl);
+        const id = await this.createQuestionBankRecord(target, { className, subject, fileName, fileUrl: stored.relativeUrl, fileSizeBytes: data.length });
+        ids.push(id);
+        await this.linkQuestionBankToUnit(id, unit.unitId);
+        await this.insertQuestionBankItems(id, questions);
+        const counted = await this.db.client.from('curriculum_question_banks')
+          .update({ question_count: questions.length }).eq('id', id);
+        if (counted.error) throw new Error('Unable to save the extracted question count.');
+        const { page: _page, ...section } = unit;
+        banks.push({ ...section, id, questionCount: questions.length });
+      }
+      await assertMatches();
+      const completed = await this.db.client.from('curriculum_question_banks')
+        .update({ status: 'completed', updated_at: new Date().toISOString() }).in('id', ids);
+      if (completed.error) throw new Error('Unable to finish saving the Unit question banks.');
+    } catch (error) {
+      let cleanupVerified = false;
+      try {
+        if (ids.length) {
+          const deleted = await this.db.client.from('curriculum_question_banks').delete().in('id', ids);
+          if (deleted.error) throw deleted.error;
+          for (const table of ['curriculum_question_bank_units', 'curriculum_question_bank_items']) {
+            const removed = await this.db.client.from(table).delete().in('bank_id', ids);
+            if (removed.error) throw removed.error;
+          }
+        }
+        cleanupVerified = true;
+      } catch (cleanupError) {
+        console.error('Question-bank import cleanup failed', cleanupError instanceof Error ? cleanupError.name : 'Unknown error');
+        throw new Error('Question-bank publishing failed and cleanup could not be verified. Refresh the library and contact support before retrying.');
+      } finally {
+        if (cleanupVerified) files.forEach((file) => this.removeStoredFile(file));
+        if (cleanupVerified && this.bankImportPreviews.get(previewId) === preview && preview.expiresAt > Date.now()) {
+          preview.staged = staged;
+        } else {
+          this.bankImportPreviews.delete(previewId);
+          this.removeBankPreviewFile(sourcePath);
+        }
+      }
+      throw error;
+    }
+    this.removeBankPreviewFile(sourcePath);
+    const expiresAt = Date.now() + BANK_PREVIEW_MS;
+    const result = { banks };
+    this.bankImportPreviews.set(previewId, { ownerId, staged: null, expiresAt, result });
+    this.scheduleBankPreviewExpiry(previewId, expiresAt);
+    for (const bank of banks) this.warmUploadedQuestionBank(target, bank.id, className, subject, bank.unitId);
+    return result;
+  }
+
   // Prepare the new bank for Units that already have a Mastery Path template; the rest are prepared when their template is.
   private async warmBankUnits(bank: Pick<QuestionBankRow, 'id' | 'curriculum_school_id' | 'curriculum_syllabus' | 'class_name' | 'subject'> & { unitId?: string }) {
     try {
@@ -1209,8 +794,6 @@ export class CurriculumService implements OnModuleInit, OnModuleDestroy {
   async deleteQuestionBank(target: OwnerTarget, bankId: string) {
     const bank = curriculumRows<QuestionBankRow>(await this.db.client.from('curriculum_question_banks').select('*').eq('id', String(bankId)).limit(1))[0];
     if (!bank || bank[target.column] !== target.value) throw new Error('Question bank not found in this library.');
-    const diagramSources = await this.db.client.from('curriculum_diagram_sources').select('id').eq('source_kind', 'question_bank').eq('source_id', bank.id);
-    for (const source of Array.isArray(diagramSources.data) ? diagramSources.data : []) await this.removeDiagramSource(String(source.id));
     // Explicit deletes keep this correct where the cascade is absent (the file-backed mock client).
     await this.db.client.from('curriculum_question_bank_units').delete().eq('bank_id', bank.id);
     await this.db.client.from('unit_question_bank_plans').delete().eq('bank_id', bank.id);
@@ -1249,8 +832,6 @@ export class CurriculumService implements OnModuleInit, OnModuleDestroy {
   private async deleteManagedUnit(lessonId: string) {
     const documents = curriculumRows<{ file_url: string }>(
       await this.db.client.from('lesson_documents').select('file_url').eq('lesson_id', lessonId));
-    const diagramSources = await this.db.client.from('curriculum_diagram_sources').select('id').eq('lesson_id', lessonId);
-    for (const source of Array.isArray(diagramSources.data) ? diagramSources.data : []) await this.removeDiagramSource(String(source.id));
     await this.db.client.from('curriculum_question_bank_units').delete().eq('lesson_id', lessonId);
     const deleted = await this.db.client.from('lessons').delete().eq('id', lessonId);
     if (deleted.error) throw new Error('Unable to remove the unit.');
@@ -1448,9 +1029,6 @@ export class CurriculumService implements OnModuleInit, OnModuleDestroy {
         this.flashcards.generateForLesson(lessonId, { force: true }).catch((error) => console.warn('Imported lesson flashcards could not be prepared', error));
         this.quizRush.generateForLesson(lessonId, { force: true }).catch((error) => console.warn('Imported lesson quiz could not be prepared', error));
         void this.prepareUnitMastery(lessonId);
-        const unit = await this.findLessonById(lessonId);
-        if (unit) void this.prepareUnitDiagrams(unit).catch((error) =>
-          console.warn('Imported Unit diagram preparation failed', { lessonId, reason: error instanceof Error ? error.message : 'Unknown error' }));
       }
       return result;
     } catch (error) {
@@ -1616,9 +1194,6 @@ export class CurriculumService implements OnModuleInit, OnModuleDestroy {
     if (!doc) throw new Error('Document not found');
     if (String(doc.lesson_id || '') !== lessonId) throw new Error('Document does not belong to this lesson');
 
-    const diagramSources = await this.db.client.from('curriculum_diagram_sources').select('id')
-      .eq('source_kind', 'unit_document').eq('source_id', documentId);
-    for (const source of Array.isArray(diagramSources.data) ? diagramSources.data : []) await this.removeDiagramSource(String(source.id));
     this.materials.invalidate(lessonId);
     try {
       const chunks = await this.db.client.from('lesson_chunks').delete().eq('document_id', documentId);

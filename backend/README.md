@@ -134,12 +134,35 @@ MFA, so no CloudFront change is needed:
   upload is a separate bank; a subject and class can hold several, and removing
   a bank deletes only that file's questions. Omit `unitId` for a whole-subject
   bank; provide a Unit id to limit it to that one Unit. Unit-targeted uploads
-  are validated against the selected owner library, class and subject.
+  are validated against the selected owner library, class and subject. Scanned
+  pages in question-bank PDFs are transcribed with the configured vision model
+  in the original language; mixed scanned and text pages retain their source
+  page numbers. Processing may take longer and make a model request per scanned
+  page. Unreadable pages fail the upload. Transcriptions, mathematical notation
+  and diagram descriptions can contain mistakes and should be reviewed; original
+  diagrams are not displayed to students. The extraction prompt asks the model
+  to omit scan-derived questions whose essential information is illegible or
+  appears only in an image, but this is not guaranteed.
+- `POST /auth/owner/curriculum/question-bank-preview` takes the same binary PDF
+  upload and library/class/subject query parameters. For one selected subject,
+  it proposes whole-page sections matched to existing Units in that library.
+  `POST /auth/owner/curriculum/question-bank-publish` takes `{ previewId,
+  confirmed: true }` and saves a separate PDF and Unit-scoped bank per match.
+  The owner reviews the source ranges and excluded pages before publishing.
+  Scanned PDFs are supported. If sections share a page or cannot be matched
+  safely, upload the individual Unit banks instead. This does not create Units
+  or replace existing banks.
 - `POST /auth/owner/curriculum/question-bank-text` accepts JSON with
   `{ syllabus|schoolId, subject, className, unitId?, text }` for a pasted
   question bank (up to 100 KB). `unitId` has the same scope as the PDF endpoint.
 - `POST /auth/owner/curriculum/delete-question-bank` with `{ bankId, ... }`
   removes a bank and everything generated from it.
+- `GET /auth/owner/curriculum` with `schoolId` also lists the non-failed banks
+  the school inherits from its syllabus library (`source: "shared"`, read-only
+  there); every bank reports `hasFile`.
+- `GET /auth/owner/curriculum/question-banks/:bankId/file?syllabus|schoolId`
+  returns the stored bank PDF inline. A school may open its own banks and its
+  syllabus library's banks only.
 
 Question-bank material is generated per Unit and bank, after the Unit's shared
 Mastery Path template exists, then cached insert-only; in-progress student
@@ -151,39 +174,11 @@ runs at most two jobs per process, never blocks a request, and a failed job
 waits 60 seconds before it is retried. Language subjects are checked for the
 Unit's language, and a wrong-language result is discarded.
 
-### Reviewed curriculum diagrams
+### Owner response timing
 
-Apply [`20261226_curriculum_diagrams.sql`](db/migrations/20261226_curriculum_diagrams.sql)
-and then [`20261226_curriculum_diagram_review_links.sql`](db/migrations/20261226_curriculum_diagram_review_links.sql)
-before deploying the diagram workflow. The migrations add two service-role-only tables
-with RLS enabled; it does not alter existing tables or policies. PDF uploads
-to managed syllabus/school Units and question banks are scanned in the
-background. Detected crops remain private in `local-data/curriculum-diagrams`.
-Existing pending crops and new crops are matched in a single background worker:
-two separate visual reviews must agree that a complete, answer-free figure
-clearly belongs to a prepared Unit concept or to an exact question already placed
-in a single eligible Unit. The checks are conservative but not a guarantee of
-correctness. Uncertain figures stay pending for owner review; approved figures
-can be inspected, relinked or rejected. Completed reviews are recorded in
-`local-data/diagram-matching` so ordinary refreshes do not repeat model calls.
-Missing plans remain pending and are rechecked periodically without model calls.
-Failed extractions are explicitly retryable. Source deletions remove their crops.
-
-`GET /auth/owner/curriculum/diagrams` returns the review queue independently of
-the Units and question banks. Older PDFs are checked in a background queue,
-one source at a time. `diagram-preview` fetches the crop and its link options
-on demand.
 With `PERFORMANCE_LOGGING=true`, guarded owner responses expose `owner_auth`
 separately from handler timings in `Server-Timing`. Timing does not change
 session validation or MFA.
-`POST diagram-preview`, `POST diagram-review`, and `POST diagram-retry` are
-owner/MFA protected. Student clients receive small approved crops only through
-the existing authenticated Mastery Path response, after Unit access and
-question-bank homework safeguards are checked. All diagrams are withheld while
-any homework is locked or its status cannot be verified. Crops are capped per response;
-the original PDF and existing text indexing remain authoritative. The backend
-container must preserve `local-data` across deployments, as it does for
-uploaded curriculum PDFs.
 
 Adaptive clients (`pathVersion=3`) receive `path.questionBank` only on a concept
 teaching step that has questions:
@@ -211,9 +206,7 @@ Question-bank study is optional and ungraded. It never changes mastery
 progress, retention checks, the Unit badge or Orchard credit. Owners should
 spot-check model-written answers for questions the PDF did not answer. A
 whole-subject bank can appear under more than one matching Unit. Unit-scoped
-banks are stored separately and only appear in their linked Unit. A multi-Unit
-textbook PDF is split into Units; question-bank PDFs are not automatically
-split into per-Unit banks.
+banks are stored separately and only appear in their linked Unit.
 
 ## Owner curriculum library
 

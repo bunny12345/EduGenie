@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { ownerCurriculumPdf, ownerCurriculumRequest } from '../api';
+import { ownerCurriculumPdf, ownerCurriculumRequest, viewOwnerQuestionBankPdf } from '../api';
 import SchoolSyllabusField from './SchoolSyllabusField';
 import CurriculumDocumentLink from './CurriculumDocumentLink';
 import { classSubjectSuggestions, subjectSuggestions } from '../subjectSuggestions';
@@ -25,13 +25,6 @@ export default function OwnerCurriculum({ token, onSessionExpired, school }) {
 function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
   const [units, setUnits] = useState(null);
   const [questionBanks, setQuestionBanks] = useState([]);
-  const [diagramLibrary, setDiagramLibrary] = useState(null);
-  const [diagramError, setDiagramError] = useState('');
-  const [diagramRevision, setDiagramRevision] = useState(0);
-  const [diagramPage, setDiagramPage] = useState(0);
-  const [diagramRefreshing, setDiagramRefreshing] = useState(false);
-  const [diagramPreviews, setDiagramPreviews] = useState({});
-  const [diagramLinks, setDiagramLinks] = useState({});
   const [bankOffer, setBankOffer] = useState(null);
   const formRef = useRef(null);
   const [revision, setRevision] = useState(0);
@@ -58,9 +51,10 @@ function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
   const [browseClass, setBrowseClass] = useState('');
   const manualRefresh = useRef(false);
   const schoolId = school?.id;
+  const isBankSplit = mode === 'question-bank-split';
 
   useEffect(() => {
-    if (mode !== 'preview' || !file) return;
+    if ((mode !== 'preview' && mode !== 'question-bank-split') || !file) return;
     const url = URL.createObjectURL(file);
     setPreviewUrl(url);
     return () => URL.revokeObjectURL(url);
@@ -86,31 +80,6 @@ function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
     return () => { active = false; };
   }, [token, onSessionExpired, schoolId, syllabus, revision]);
 
-  useEffect(() => {
-    let active = true;
-    setDiagramError('');
-    ownerCurriculumRequest(token, 'diagrams', { ...(schoolId ? { schoolId } : { syllabus }), ...(diagramPage ? { diagramPage } : {}) }).then(({ diagramLibrary }) => {
-      if (!active) return;
-      if (!Array.isArray(diagramLibrary?.sources) || !Array.isArray(diagramLibrary?.diagrams)) {
-        throw new Error('Could not read the diagram review queue.');
-      }
-      setDiagramLibrary(diagramLibrary);
-    }).catch((failure) => {
-      if (!active) return;
-      if ([401, 403].includes(failure.status)) onSessionExpired(failure.message);
-      else setDiagramError(failure.message || 'Could not load diagrams.');
-    }).finally(() => {
-      if (active) setDiagramRefreshing(false);
-    });
-    return () => { active = false; };
-  }, [token, onSessionExpired, schoolId, syllabus, diagramRevision, diagramPage]);
-
-  useEffect(() => {
-    if (!diagramLibrary?.matchingInProgress) return undefined;
-    const timer = setTimeout(() => setDiagramRevision((value) => value + 1), 10000);
-    return () => clearTimeout(timer);
-  }, [diagramLibrary]);
-
   const target = schoolId ? { schoolId } : { syllabus };
   function invalidatePreview() { setPreview(null); setReviewed(false); }
 
@@ -126,12 +95,6 @@ function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
   function reload(message) {
     setNotice(message);
     setRevision((value) => value + 1);
-    setDiagramRevision((value) => value + 1);
-  }
-
-  function refreshDiagrams(message) {
-    if (message) setNotice(message);
-    setDiagramRevision((value) => value + 1);
   }
 
   function refresh() {
@@ -157,6 +120,27 @@ function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
     event.preventDefault();
     const options = { ...target, className, subject: subject.trim(), title: title.trim() };
     run(async () => {
+      if (isBankSplit) {
+        if (!preview) {
+          setPreview(await ownerCurriculumPdf(token, 'question-bank-preview', { ...target, className, subject: subject.trim() }, file));
+          return;
+        }
+        if (!reviewed) throw new Error('Review the matched Units and page ranges before publishing.');
+        try {
+          const result = await ownerCurriculumPdf(token, 'question-bank-publish', { previewId: preview.previewId, confirmed: true });
+          invalidatePreview();
+          setFile(null); setFileVersion((value) => value + 1); setBankOffer(null);
+          reload(`${plural(result.banks.length, 'Unit question bank')} published.`);
+        } catch (failure) {
+          if (failure.curriculumStatusUnknown) {
+            setRevision((value) => value + 1);
+            throw new Error('The connection was interrupted. Check the Unit question banks below before retrying.');
+          }
+          if (/Analyse the PDF again/i.test(failure.message)) invalidatePreview();
+          throw failure;
+        }
+        return;
+      }
       if (mode === 'question-bank') {
       const bankOptions = { ...target, className, subject: subject.trim(), ...(bankUnitId ? { unitId: bankUnitId } : {}) };
       if (bankInputMode === 'text' && (!bankText.trim() || new Blob([bankText]).size > 100 * 1024)) {
@@ -281,15 +265,22 @@ function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
           </div>
         </article>;
 
+  const viewBankPdf = (bank) => run(() => viewOwnerQuestionBankPdf(token, bank.id, target, bank.fileName));
+
   const renderBank = (bank) => {
     const linkedUnit = bank.unitId ? units?.find((unit) => unit.id === bank.unitId) : null;
+    const inherited = Boolean(school) && bank.source === 'shared';
     return <article key={bank.id} className={`eg-owner-bank-row is-${bank.status}`}>
       <div><strong>{bank.fileName}</strong>
+        {inherited && <span className="eg-owner-curriculum-badge">Shared syllabus</span>}
         <small>{bank.unitId ? `Unit: ${linkedUnit?.title || 'specific Unit'} · ` : 'Whole subject · '}
           {bank.status === 'completed' ? `${plural(bank.questionCount, 'question')} · placed under each concept as students learn`
             : bank.status === 'processing' ? 'Sam is still reading this PDF'
               : `Could not be used${bank.errorMessage ? `: ${bank.errorMessage}` : ''}`}</small></div>
-      {confirmId === bank.id ? <div>
+      {bank.hasFile && bank.status === 'completed' && <button className="eg-owner-school-edit" type="button" disabled={busy}
+        onClick={() => viewBankPdf(bank)}>View PDF</button>}
+      {inherited ? <small className="eg-owner-bank-inherited">Manage in the {school.syllabus || 'syllabus'} library</small>
+        : confirmId === bank.id ? <div>
         <button className="eg-owner-school-delete" type="button" disabled={busy} onClick={() => run(async () => {
           await ownerCurriculumRequest(token, 'delete-question-bank', {}, { ...target, bankId: bank.id });
           setConfirmId(''); reload('Question bank removed.');
@@ -306,115 +297,6 @@ function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
       <button className="eg-owner-school-edit" type="button" disabled={busy} onClick={() => startQuestionBank(forClass, forSubject)}>
         {banks.length ? 'Add another whole-subject question bank' : 'Add question bank for whole subject'}</button>
     </div>;
-  };
-
-  const renderDiagramReview = () => {
-    const sources = diagramLibrary?.sources || [];
-    const diagrams = diagramLibrary?.diagrams || [];
-    const pending = diagrams.filter((diagram) => diagram.status === 'pending');
-    const approved = diagrams.filter((diagram) => diagram.status === 'approved');
-    return <section className="eg-owner-diagram-review" aria-label="Diagram preparation and review">
-      <div className="eg-owner-library-head">
-        <div><h3>PDF diagrams</h3><small>Clear matches are published automatically; uncertain diagrams remain here for review.</small></div>
-        <button type="button" className="eg-owner-school-edit" disabled={busy || diagramRefreshing} onClick={() => {
-          setDiagramPreviews({});
-          setDiagramLinks({});
-          setDiagramPage(0);
-          setDiagramRefreshing(true);
-          refreshDiagrams();
-        }}>{diagramRefreshing ? 'Refreshing diagrams…' : 'Refresh diagrams'}</button>
-      </div>
-      {diagramError && <p className="rg-error" role="alert">{diagramError}</p>}
-      {diagramLibrary?.matchingError && <p className="rg-error" role="alert">{diagramLibrary.matchingError}</p>}
-      {diagramLibrary?.matchingInProgress && <p role="status" className="eg-owner-diagram-status">Matching diagrams to learning content…</p>}
-      {sources.filter((source) => source.status === 'processing').map((source) =>
-        <p key={source.id} role="status" className="eg-owner-diagram-status">Preparing diagrams from {source.sourceName}…</p>)}
-      {sources.filter((source) => source.status === 'failed').map((source) =>
-        <div key={source.id} className="eg-owner-bank-row is-failed">
-          <span>{source.sourceName}: {source.errorMessage || 'Diagram extraction failed.'}</span>
-          <button type="button" className="eg-owner-school-edit" disabled={busy} onClick={() => run(async () => {
-            await ownerCurriculumRequest(token, 'diagram-retry', {}, { ...target, sourceId: source.id });
-            refreshDiagrams('Diagram extraction restarted.');
-          })}>Retry extraction</button>
-        </div>)}
-      {diagramLibrary && !diagramError && !pending.length && !sources.some((source) => source.status === 'processing' || source.status === 'failed') &&
-        <p className="eg-owner-bank-empty">No diagrams are waiting for review. Existing textbook and question-bank PDFs are checked in the background.</p>}
-      {[...pending, ...approved].map((diagram) => {
-        const selection = diagramLinks[diagram.id] || {
-          lessonId: diagram.lessonId || undefined, conceptTitle: diagram.conceptTitle || undefined, bankItemId: diagram.bankItemId || undefined,
-        };
-        const preview = diagramPreviews[diagram.id];
-        const selectedUnit = diagram.sourceKind === 'unit_document' ? diagram.lessonId : selection.lessonId || '';
-        const concepts = preview?.concepts || [];
-        const questions = preview?.questions || [];
-        const linkedUnits = preview?.units || [];
-        return <article className="eg-owner-diagram-card" key={diagram.id}>
-          <div className="eg-owner-diagram-card-head">
-            <strong>{diagram.sourceName} · page {diagram.pageNumber}</strong>
-            <small>{diagram.description}</small>
-            {diagram.matchingMessage && <small>{diagram.matchingMessage}</small>}
-            {diagram.status === 'approved' && <small>Approved for students{diagram.conceptTitle ? ` · ${diagram.conceptTitle}` : ''}</small>}
-          </div>
-          {!preview ? <button type="button" className="eg-owner-school-edit" disabled={busy}
-            onClick={() => run(async () => {
-              const result = await ownerCurriculumRequest(token, 'diagram-preview', {}, { ...target, diagramId: diagram.id });
-              setDiagramPreviews((current) => ({ ...current, [diagram.id]: result }));
-            })}>Preview crop</button>
-            : <img className="eg-owner-diagram-preview" src={preview.imageDataUrl} alt={`Extracted diagram from page ${diagram.pageNumber}`} />}
-          {preview && (diagram.sourceKind === 'unit_document' ? <label>Mastery Path concept
-            <select value={selection.conceptTitle || ''} onChange={(event) => setDiagramLinks((current) => ({
-              ...current, [diagram.id]: { ...selection, conceptTitle: event.target.value },
-            }))}>
-              <option value="">Choose a concept</option>
-              {concepts.map((concept) => <option key={concept} value={concept}>{concept}</option>)}
-            </select>
-          </label> : <>
-            <label>Unit
-              <select value={selectedUnit} onChange={(event) => setDiagramLinks((current) => ({
-                ...current, [diagram.id]: { lessonId: event.target.value, bankItemId: '' },
-              }))}>
-                <option value="">Choose a Unit</option>
-                {linkedUnits.map((unit) => <option key={unit.id} value={unit.id}>{unit.title}</option>)}
-              </select>
-            </label>
-            <label>Question
-              <select value={selection.bankItemId || ''} disabled={!selectedUnit} onChange={(event) => setDiagramLinks((current) => ({
-                ...current, [diagram.id]: { ...selection, bankItemId: event.target.value },
-              }))}>
-                <option value="">Choose the question shown with this diagram</option>
-                {questions.map((question) => <option key={question.id} value={question.id}>{question.question.slice(0, 180)}</option>)}
-              </select>
-            </label>
-          </>)}
-          {preview && diagram.sourceKind === 'unit_document' && !concepts.length &&
-            <p className="eg-owner-diagram-status">No prepared Mastery Path concepts yet. Refresh diagrams to try again.</p>}
-          <div className="eg-owner-diagram-actions">
-            <button type="button" disabled={busy || (diagram.sourceKind === 'unit_document' ? !selection.conceptTitle : !selectedUnit || !selection.bankItemId)}
-              onClick={() => run(async () => {
-                await ownerCurriculumRequest(token, 'diagram-review', {}, {
-                  ...target, diagramId: diagram.id, status: 'approved', lessonId: selectedUnit,
-                  conceptTitle: selection.conceptTitle, bankItemId: selection.bankItemId,
-                });
-                refreshDiagrams('Diagram approved and linked to the selected lesson content.');
-              })}>{diagram.status === 'approved' ? 'Update link' : 'Approve and link'}</button>
-            <button type="button" disabled={busy} onClick={() => run(async () => {
-              await ownerCurriculumRequest(token, 'diagram-review', {}, { ...target, diagramId: diagram.id, status: 'rejected' });
-              refreshDiagrams('Diagram rejected.');
-            })}>Reject</button>
-          </div>
-        </article>;
-      })}
-      {approved.length > 0 &&
-        <p className="eg-owner-diagram-status">{plural(approved.length, 'diagram')} approved for students on this page.</p>}
-      {(diagramPage > 0 || diagramLibrary?.hasMore) && <div className="eg-owner-diagram-actions">
-        <button type="button" disabled={diagramPage === 0 || diagramRefreshing} onClick={() => {
-          setDiagramPreviews({}); setDiagramLinks({}); setDiagramPage((value) => value - 1);
-        }}>Previous diagrams</button>
-        <button type="button" disabled={!diagramLibrary?.hasMore || diagramRefreshing} onClick={() => {
-          setDiagramPreviews({}); setDiagramLinks({}); setDiagramPage((value) => value + 1);
-        }}>Next diagrams</button>
-      </div>}
-    </section>;
   };
 
   const librarySubjects = subjectsOf(viewClass);
@@ -472,24 +354,27 @@ function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
         <label>Upload type<select value={mode} onChange={(event) => { setMode(event.target.value); setFile(null); invalidatePreview(); }}>
           <option value="unit-pdf">Single unit PDF</option><option value="preview">Multi-unit PDF</option><option value="unit-text">Create one Unit from pasted plain text or .txt file</option>
           <option value="question-bank">Question bank PDF (whole subject or one Unit)</option>
+          <option value="question-bank-split">Multi-Unit question-bank PDF</option>
         </select></label>
-        {mode === 'question-bank' && <p className="eg-owner-subject-hint">Choose whole subject to make this bank available to matching Units, or choose one Unit to keep it limited to that Unit. A multi-Unit textbook PDF is split into Units; question-bank PDFs are not automatically split by Unit. Questions without printed answers are answered by Sam using the Unit text, so please review a few.</p>}
+        {isBankSplit && <p className="eg-owner-subject-hint">Upload one PDF for the selected subject. Chapters are matched to existing Units by topic, even when titles differ slightly between editions. Review the matched page ranges, then publish a separate question bank for each matched Unit; chapters without a matching Unit are skipped. Chapters must start on separate pages; scanned PDFs can take longer.</p>}
+        {mode === 'question-bank' && <p className="eg-owner-subject-hint">Choose whole subject to make this bank available to matching Units, or choose one Unit to keep it limited to that Unit. To split one PDF across multiple Units, choose Multi-Unit question-bank PDF above. Questions without printed answers are answered by Sam using the Unit text, so please review a few.</p>}
         {mode === 'question-bank' && <label>Question bank source<select value={bankInputMode} onChange={(event) => {
           setBankInputMode(event.target.value); setFile(null); setBankText(''); setFileVersion((value) => value + 1);
         }}>
           <option value="pdf">Upload a PDF</option><option value="text">Paste plain-text questions</option>
         </select></label>}
+        {mode === 'question-bank' && bankInputMode === 'pdf' && <p className="eg-owner-subject-hint">Scanned pages are read automatically and may take longer. Review questions and formulas for accuracy. Original diagrams are not displayed; questions that depend on them may be omitted.</p>}
         {mode === 'question-bank' && matchingSubject?.lessons.length > 0 && <label>Question bank scope
           <select value={bankUnitId} onChange={(event) => setBankUnitId(event.target.value)}>
             <option value="">Whole subject — all matching Units</option>
             {matchingSubject.lessons.map((unit) => <option key={unit.id} value={unit.id}>This Unit only — {unit.title}</option>)}
           </select>
         </label>}
-        {mode !== 'preview' && mode !== 'question-bank' && <label>Unit title<input required maxLength={160} value={title} onChange={(event) => setTitle(event.target.value)} /></label>}
+        {mode !== 'preview' && mode !== 'question-bank' && !isBankSplit && <label>Unit title<input required maxLength={160} value={title} onChange={(event) => setTitle(event.target.value)} /></label>}
         {mode === 'question-bank' && bankInputMode === 'text' && <label>Paste question-bank text (up to 100 KB)
           <textarea required rows={8} value={bankText} onChange={(event) => setBankText(event.target.value)} />
         </label>}
-        {mode !== 'unit-text' && (mode !== 'question-bank' || bankInputMode === 'pdf') && <label>{mode === 'question-bank' ? 'Question bank PDF (up to 100 MiB)' : 'PDF file (up to 100 MiB)'}
+        {mode !== 'unit-text' && (mode !== 'question-bank' || bankInputMode === 'pdf') && <label>{mode === 'question-bank' || isBankSplit ? 'Question bank PDF (up to 100 MiB)' : 'PDF file (up to 100 MiB)'}
           <input key={`${mode}:${fileVersion}`} type="file" accept=".pdf,application/pdf" required onChange={(event) => { setFile(event.target.files?.[0] || null); invalidatePreview(); }} />
         </label>}
         {mode === 'unit-text' && <>
@@ -502,14 +387,15 @@ function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
             </label>}
         </>}
         {preview && <div className="eg-owner-curriculum-preview">
-          <h4>Review detected units</h4>
+          <h4>{isBankSplit ? 'Review matched Unit question banks' : 'Review detected units'}</h4>
           <p><a href={previewUrl} target="_blank" rel="noreferrer">Review the complete source PDF</a></p>
-          <ol>{preview.lessons.map((unit) => <li key={unit.startPage} value={unit.lessonNumber || undefined}>{unit.title} · <a href={`${previewUrl}#page=${unit.startPage}`} target="_blank" rel="noreferrer">pages {unit.startPage}–{unit.endPage}</a></li>)}</ol>
+          <ol>{(isBankSplit ? preview.sections : preview.lessons).map((unit) => <li key={unit.startPage} value={unit.lessonNumber || undefined}>{unit.title} · <a href={`${previewUrl}#page=${unit.startPage}`} target="_blank" rel="noreferrer">pages {unit.startPage}–{unit.endPage}</a></li>)}</ol>
+          {isBankSplit && preview.unmatched?.length > 0 && <p>Not imported (no matching Unit): {preview.unmatched.map((section) => `${section.heading} (pages ${section.startPage}–${section.endPage})`).join('; ')}</p>}
           {preview.excludedPages?.length > 0 && <p>Excluded pages: {preview.excludedPages.join(', ')}</p>}
           <label><input type="checkbox" checked={reviewed} onChange={(event) => setReviewed(event.target.checked)} /> I reviewed the units and page ranges.</label>
         </div>}
         <button className="rg-submit" type="submit" disabled={busy || (preview && !reviewed)}>
-          {busy ? 'Processing…' : mode === 'question-bank' ? bankInputMode === 'text' ? 'Add pasted questions' : 'Upload question bank' : mode === 'preview' && !preview ? 'Analyse PDF' : 'Publish curriculum'}
+          {busy ? 'Processing…' : isBankSplit ? (preview ? 'Publish Unit question banks' : 'Analyse question-bank PDF') : mode === 'question-bank' ? bankInputMode === 'text' ? 'Add pasted questions' : 'Upload question bank' : mode === 'preview' && !preview ? 'Analyse PDF' : 'Publish curriculum'}
         </button>
       </fieldset>
     </form>
@@ -540,6 +426,5 @@ function CurriculumLibrary({ token, onSessionExpired, school, syllabus }) {
         </details>}
       </div>
     </section>
-    {renderDiagramReview()}
   </>;
 }
