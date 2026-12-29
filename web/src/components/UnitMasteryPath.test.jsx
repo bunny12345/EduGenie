@@ -228,6 +228,86 @@ test('the mixed challenge is not mastery; the next-day review appears only after
   expect(screen.queryByText('Mixed challenge passed!')).not.toBeInTheDocument();
 });
 
+test('houses use the saved concept titles and revisiting a lesson preserves current work', async () => {
+  const path = quickPath({ type: 'written', question: 'Describe the reaction.' }, {
+    concepts: ['खाद्य शृंखला', 'रासायनिक अभिक्रिया', 'अगला विचार'], completed: 4,
+    session: { phase: 'concept', conceptIndex: 1, conceptsDone: 1, check: 2, checks: 3, teach: false, key: '4:main' },
+    completedLessons: [{ title: 'खाद्य शृंखला', teach: 'Revisit the food chain.', example: 'Grass feeds the rabbit.',
+      completedChecks: [{ position: 0, question: 'What does the rabbit eat?' }] }],
+  });
+  unitMasteryPath.mockReset().mockResolvedValue({ path });
+  render(<UnitMasteryPath unit={{ id: 'science-unit', title: 'विज्ञान', subject: 'Science' }} />);
+  const roadmap = within(await screen.findByRole('navigation', { name: 'Unit roadmap' }));
+  const current = roadmap.getByRole('button', { name: /House 2 रासायनिक अभिक्रिया/ });
+  const previous = roadmap.getByRole('button', { name: /House 1 खाद्य शृंखला/ });
+  expect(current).toHaveAttribute('aria-current', 'step');
+  expect(roadmap.getByRole('button', { name: /House 3 अगला विचार Locked/ })).toBeDisabled();
+  expect(roadmap.getByRole('button', { name: /Orchard finish Locked/ })).toBeDisabled();
+  fireEvent.change(screen.getByRole('textbox', { name: 'Your answer' }), { target: { value: 'My draft' } });
+  fireEvent.click(previous);
+  expect(previous).toHaveAttribute('aria-expanded', 'true');
+  expect(screen.getByText('Grass feeds the rabbit.')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Check 1' }));
+  expect(screen.getByText('What does the rabbit eat?')).toBeVisible();
+  expect(screen.getByText('COMPLETED CHECK · REVIEW ONLY')).toBeVisible();
+  expect(screen.queryByRole('textbox', { name: 'Your answer' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Return to current stop' }));
+  expect(current).toHaveAttribute('aria-expanded', 'true');
+  expect(screen.getByRole('textbox', { name: 'Your answer' })).toHaveValue('My draft');
+  expect(unitMasteryPath).toHaveBeenCalledTimes(1);
+});
+
+test('within the current house, a student can review the lesson and a passed check without losing work', async () => {
+  const path = quickPath({ type: 'written', written: true, question: 'Explain this circuit.' }, {
+    completed: 1,
+    session: { phase: 'concept', conceptIndex: 0, conceptsDone: 0, check: 2, checks: 3, teach: false, key: '1:main' },
+    currentConceptReview: { title: 'One', teach: 'Study how voltage changes.', completedChecks: [
+      { position: 0, question: 'Which unit measures voltage?' },
+    ] },
+    turns: [{ step: 0, answered: 'Volt', outcome: 'pass', feedback: 'Voltage is measured in volts.' }],
+  });
+  const url = 'data:image/png;base64,YQ==';
+  unitMasteryPath.mockReset().mockResolvedValue({ path });
+  render(<UnitMasteryPath unit={{ id: 'physics-unit', title: 'Circuits' }} preparePhoto={jest.fn().mockResolvedValue(url)} />);
+  const pages = within(await screen.findByRole('navigation', { name: 'Pages in this concept' }));
+  expect(pages.queryByRole('button', { name: 'Check 3' })).not.toBeInTheDocument();
+  fireEvent.change(screen.getByRole('textbox', { name: 'Your answer' }), { target: { value: 'My draft' } });
+  fireEvent.change(screen.getByLabelText('Add a photo of your written work'), {
+    target: { files: [new File(['work'], 'work.png', { type: 'image/png' })] },
+  });
+  expect(await screen.findByAltText('Your written work')).toBeVisible();
+  fireEvent.click(pages.getByRole('button', { name: 'Lesson' }));
+  expect(screen.getByText('Study how voltage changes.')).toBeVisible();
+  expect(screen.queryByRole('textbox', { name: 'Your answer' })).not.toBeInTheDocument();
+  fireEvent.click(pages.getByRole('button', { name: 'Check 1' }));
+  expect(screen.getByText('Which unit measures voltage?')).toBeVisible();
+  expect(screen.getByText(/Voltage is measured in volts/, { selector: 'article p' })).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Check my answer' })).not.toBeInTheDocument();
+  fireEvent.click(pages.getByRole('button', { name: 'Check 2 · Current' }));
+  expect(screen.getByRole('textbox', { name: 'Your answer' })).toHaveValue('My draft');
+  expect(screen.getByAltText('Your written work')).toBeVisible();
+  expect(unitMasteryPath).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Check my answer' }));
+  await waitFor(() => expect(unitMasteryPath).toHaveBeenLastCalledWith('physics-unit', expect.anything(),
+    { action: 'answer', version: 3, answer: 'My draft', imageDataUrl: url }));
+});
+
+test('the Orchard finish waits for confirmed credit and keeps the existing sync action', async () => {
+  const refresh = jest.fn();
+  const path = quickPath({}, { completed: 6, final: true, mastered: true, orchardCredited: false, step: null });
+  unitMasteryPath.mockReset().mockResolvedValueOnce({ path })
+    .mockResolvedValueOnce({ path: { ...path, orchardCredited: true } });
+  render(<UnitMasteryPath unit={{ id: 'history-unit', title: 'Trade' }} onOrchardCredit={refresh} />);
+  expect(await screen.findByRole('button', { name: /Orchard finish Credit pending/ })).toHaveAttribute('aria-current', 'step');
+  const room = within(screen.getByRole('region', { name: 'Roadmap stop' }));
+  expect(room.getByRole('status').querySelectorAll('svg circle')).toHaveLength(0);
+  expect(refresh).not.toHaveBeenCalled();
+  fireEvent.click(room.getByRole('button', { name: 'Sync Orchard growth' }));
+  expect(await screen.findByRole('button', { name: /Orchard finish Credit earned/ })).toHaveAttribute('aria-current', 'step');
+  expect(room.getByRole('status').querySelectorAll('svg circle').length).toBeGreaterThan(0);
+  expect(refresh).toHaveBeenCalledTimes(1);
+});
+
 describe('question bank study on a concept', () => {
   const session = { phase: 'concept', conceptIndex: 0, conceptsDone: 0, check: 1, checks: 3, teach: true, key: '0:main' };
   const items = [{
@@ -257,6 +337,11 @@ describe('question bank study on a concept', () => {
     const second = screen.getByText('Define resistance.').closest('article');
     fireEvent.click(within(second).getByRole('button', { name: 'Show everything' }));
     expect(within(second).getByText('Opposition to current.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Quick check →' }));
+    expect(within(second).getByText('Opposition to current.')).not.toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Lesson' }));
+    expect(within(second).getByText('Opposition to current.')).toBeVisible();
+    expect(unitMasteryPath).toHaveBeenCalledTimes(1);
   });
 
   test('Teach me as a story requests the story for that question once and can hide it', async () => {

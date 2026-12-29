@@ -105,6 +105,49 @@ Future<_MasteryApi> _open(WidgetTester tester, _Path? path, [_Path Function(_Pat
 }
 
 void main() {
+  testWidgets('roadmap reviews a lesson and passed check without losing the draft', (tester) async {
+    final api = await _open(tester, {
+      ..._concept({'type': 'written', 'question': 'Explain reflection.'}),
+      'session': {'phase': 'concept', 'key': '1:main', 'conceptIndex': 0, 'conceptsDone': 0,
+        'check': 2, 'checks': 3, 'teach': false},
+      'currentConceptReview': {'title': 'Light', 'teach': 'Light travels in straight lines.',
+        'completedChecks': [{'position': 0, 'question': 'How does light travel?'}]},
+      'turns': [{'step': 0, 'outcome': 'pass', 'answered': 'In a line.', 'feedback': 'Correct.'}],
+    });
+    expect(find.text('Your Unit roadmap'), findsOneWidget);
+    expect(find.text('Check 3'), findsNothing);
+    await tester.enterText(find.byType(TextField), 'My draft');
+    await tester.tap(find.text('Lesson'));
+    await tester.pumpAndSettle();
+    expect(find.text('Light travels in straight lines.'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    await tester.tap(find.text('Check 1'));
+    await tester.pumpAndSettle();
+    expect(find.text('How does light travel?'), findsOneWidget);
+    expect(find.text('Sam: Correct.'), findsOneWidget);
+    await tester.tap(find.text('Check 2 · Current'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, 'My draft');
+    expect(api.submitted, isEmpty);
+  });
+
+  testWidgets('roadmap reopens a completed house read-only and returns to the current stop', (tester) async {
+    await _open(tester, {
+      ..._concept({}),
+      'completedLessons': [{'title': 'Light', 'teach': 'Light travels in straight lines.'}],
+    });
+    expect(find.text('Mirrors bounce light back.'), findsOneWidget);
+    await tester.tap(find.text('Light').first);
+    await tester.pumpAndSettle();
+    expect(find.text('REVISIT A LESSON'), findsOneWidget);
+    expect(find.text('Light travels in straight lines.'), findsOneWidget);
+    expect(find.text('Mirrors bounce light back.'), findsNothing);
+    expect(find.text('Quick check'), findsNothing);
+    await tester.tap(find.text('Return to current stop'));
+    await tester.pumpAndSettle();
+    expect(find.text('Mirrors bounce light back.'), findsOneWidget);
+  });
+
   test('circle geometry places the circumference angle on the opposite arc', () {
     for (var angle = 40; angle <= 320; angle += 10) {
       final geometry = circleAngleGeometry(angle);

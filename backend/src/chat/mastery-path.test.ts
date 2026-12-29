@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { evaluateFormula, parseFormula, readMasteryVisual } from './mastery-formula';
-import { gradeQuickCheck, masteryView, MasteryRow, MasteryStep, parseStudentNumber, readMasteryPlan, textbookOnlyMastery } from './mastery-path';
+import { ADAPTIVE_MASTERY_SCHEMA, gradeQuickCheck, masteryView, MasteryRow, MasteryStep, parseStudentNumber, readMasteryPlan, textbookOnlyMastery } from './mastery-path';
 
 const run = (expression: string, values: Record<string, number> = {}) =>
   evaluateFormula(parseFormula(expression, Object.keys(values)), values);
@@ -157,6 +157,31 @@ test('the student view never exposes answers, hints or marking guidance', () => 
   const view = JSON.stringify(masteryView(row));
   assert.doesNotMatch(view, /correct|Think again|Because|rubric|hint|explain/);
   assert.equal(masteryView(row)!.step!.type, 'choice');
+});
+
+test('concept review exposes only lessons reached and prompts already passed, with no marking guidance', () => {
+  const plan = readMasteryPlan(planJson([lesson({ title: 'First idea' }), lesson({ title: 'Second idea', question: 'Two?', kind: 'scenario' }),
+    lesson({ title: 'Third idea', question: 'Three?' })]), ['Book, page 1']);
+  const row: MasteryRow = { student_id: 's', lesson_id: 'l', version: 0, position: 1, plan, turns: [], completed_at: null, orchard_at: null };
+  const [first] = plan.concepts;
+  const firstCheck = { question: first.question, source: first.source, position: 0 };
+  const expected = [{ title: first.title, teach: first.teach, points: first.points, example: first.example, visual: first.visual,
+    completedChecks: [firstCheck] }];
+  assert.deepEqual(masteryView(row)?.completedLessons, expected);
+  const practice = plan.concepts.map((concept) => ({
+    application: { ...concept, question: 'Apply it.' },
+    reasoning: { ...concept, question: 'Explain it.' },
+    recovery: { ...concept, question: 'Simpler check.' },
+  }));
+  const adaptive = { ...row, plan: { ...plan, schema: ADAPTIVE_MASTERY_SCHEMA, practice, review: plan.final, progress: { recovery: 'active' as const } } };
+  const view = masteryView(adaptive);
+  assert.deepEqual(view?.completedLessons, []);
+  assert.equal(view?.step?.question, 'Simpler check.');
+  assert.deepEqual(view?.currentConceptReview, expected[0]);
+  const nextHouse = masteryView({ ...adaptive, position: 3, plan: { ...adaptive.plan, progress: undefined } });
+  assert.equal(nextHouse?.currentConceptReview, undefined);
+  assert.deepEqual(nextHouse?.completedLessons[0].completedChecks, [firstCheck,
+    { question: 'Apply it.', source: first.source, position: 1 }, { question: 'Explain it.', source: first.source, position: 2 }]);
 });
 
 test('circle pilot is offered only for the same-arc theorem on a mathematics teaching step', () => {

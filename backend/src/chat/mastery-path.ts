@@ -706,6 +706,17 @@ export function masteryAdvance(row: MasteryRow, outcome: MasteryOutcome, now = D
   return { position, plan: changed ? { ...row.plan, progress } : row.plan };
 }
 
+function conceptReview(plan: MasteryPlan, index: number, position: number, adaptive: boolean) {
+  const concept = plan.concepts[index];
+  const { title, teach, points, example, visual } = concept;
+  const practice = adaptive ? plan.practice?.[index] : undefined;
+  const steps = practice ? [concept, practice.application, practice.reasoning] : [concept];
+  const start = adaptive ? index * 3 : index;
+  return { title, teach, points, example, visual, completedChecks: steps
+    .slice(0, Math.max(0, position - start))
+    .map(({ question, source }, offset) => ({ question, source, position: start + offset })) };
+}
+
 export function masteryView(row: MasteryRow | null, subject = '') {
   if (!row) return null;
   const { position, plan } = row;
@@ -723,6 +734,10 @@ export function masteryView(row: MasteryRow | null, subject = '') {
   return {
     version: row.version, completed: position, total, mastered: !!row.completed_at,
     orchardCredited: !!row.orchard_at, final, ...(session ? { session } : {}),
+    completedLessons: plan.concepts.slice(0, session?.conceptsDone ?? position)
+      .map((_, index) => conceptReview(plan, index, position, !!session)),
+    ...(session?.phase === 'concept' && !session.teach
+      ? { currentConceptReview: conceptReview(plan, session.conceptIndex, position, true) } : {}),
     concepts: plan.concepts.map(({ title }) => title), turns: row.turns,
     step: step ? { title: step.title, teach: step.teach, points: step.points, example: step.example, visual: step.visual,
       ...(circleAngle ? { circleAngle: { centralAngle: 100 } } : {}),

@@ -142,6 +142,10 @@ diagrams or solve the student's question. The conservative text match can miss
 other valid wordings, and locked homework hides the example. Existing progress
 and other visuals are unchanged. This needs the updated backend and website.
 
+## Unit roadmap in Mastery Path
+
+The web Mastery Path builds one house per concept from the Unit's saved plan, then shows the existing challenge, any next-day review, and the Orchard finish. The current stop opens automatically. Inside a house, students can go back to the lesson, review passed checks and any retained feedback, and return to the current check without losing work. Passed checks are read-only; future checks stay locked. The finish tree shows fruit once the server confirms the existing Orchard growth credit; it does not award a separate fruit item.
+
 ## Question banks in Mastery Path
 
 In the owner portal's **Curriculum Upload**, choose **Question bank PDF (whole

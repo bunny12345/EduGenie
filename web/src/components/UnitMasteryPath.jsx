@@ -1,8 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { unitMasteryPath } from '../api';
 import MasteryVisual from './MasteryVisual';
 import MasteryQuestionBank from './MasteryQuestionBank';
 import CircleAnglePilot from './CircleAnglePilot';
+import MathText, { PlainMathContext } from './MathText';
+import MasteryRoadmap, { masteryStops, RoadmapLandmark } from './MasteryRoadmap';
 
 const LETTERS = ['A', 'B', 'C', 'D'];
 
@@ -19,6 +21,19 @@ function waitForPreparation(signal, delay) {
   });
 }
 
+function LessonText({ lesson }) {
+  return <>
+    <p className={lesson.points ? 'eg-mastery-teach' : undefined}><MathText text={lesson.teach} /></p>
+    {lesson.points?.length > 0 && <ul className="eg-mastery-points">
+      {lesson.points.map((point) => <li key={point}><MathText text={point} /></li>)}
+    </ul>}
+    {lesson.example && <div className="eg-mastery-example">
+      <strong>{lesson.points ? 'Example' : 'Worked example'}</strong>
+      <p><MathText text={lesson.example} /></p>
+    </div>}
+  </>;
+}
+
 export default function UnitMasteryPath({ unit, preparePhoto, onAskSam, onOrchardCredit }) {
   const [path, setPath] = useState();
   const [busy, setBusy] = useState(false);
@@ -29,6 +44,13 @@ export default function UnitMasteryPath({ unit, preparePhoto, onAskSam, onOrchar
   const [checkPosition, setCheckPosition] = useState(null);
   const [bankStalled, setBankStalled] = useState(false);
   const [bankRetry, setBankRetry] = useState(0);
+  const [revisit, setRevisit] = useState(null);
+  const [pageChoice, setPageChoice] = useState(null);
+  const roomId = useId();
+  const pagesId = useId();
+  const room = useRef(null);
+  const checkForm = useRef(null);
+  const focusCheck = useRef(false);
   const creditNotified = useRef(false);
   const request = useRef(null);
 
@@ -135,7 +157,39 @@ export default function UnitMasteryPath({ unit, preparePhoto, onAskSam, onOrchar
   const submit = (payload) => {
     if (!busy && !preparing) run({ action: 'answer', version: path.version, ...payload });
   };
+  // Unmarked notation is only typeset where slashes and letters are likely to be maths.
+  const plainMath = /math|physics|chemistry|^(?!.*social).*science/i.test(unit.subject || '');
+  const route = path ? masteryStops(path) : null;
+  const visited = route?.stops.find((stop) => stop.id === revisit && stop.state === 'done' && stop.lesson);
+  const selected = visited || route?.stops.find((stop) => stop.id === route.current);
+  const teaching = step && (session ? session.teach : !path.final);
+  const reviewLesson = visited?.lesson || (!teaching ? path?.currentConceptReview : null);
+  const pastChecks = reviewLesson?.completedChecks ?? [];
+  const pages = selected?.kind === 'house' ? [
+    ...(teaching || reviewLesson ? [{ id: 'lesson', label: 'Lesson' }] : []),
+    ...pastChecks.map(({ position }, index) => ({ id: position, label: `Check ${index + 1}` })),
+    ...(!visited && showCheck ? [{ id: 'live', label: session ? `Check ${session.check} · Current` : 'Check · Current' }] : []),
+  ] : [];
+  const defaultPage = !visited && showCheck ? 'live' : 'lesson';
+  const page = pageChoice && pageChoice.house === selected?.id && pages.some(({ id }) => id === pageChoice.id)
+    ? pageChoice.id : defaultPage;
+  const pastCheck = pastChecks.find(({ position }) => position === page);
+  const passedTurn = pastCheck && path.turns?.filter((turn) => turn.step === pastCheck.position && turn.outcome === 'pass').at(-1);
+  const checking = showCheck && (selected?.kind !== 'house' || page === 'live');
+  useEffect(() => {
+    if (checking && focusCheck.current) {
+      focusCheck.current = false;
+      checkForm.current?.focus();
+    }
+  }, [checking]);
+  const openStop = (id) => {
+    setRevisit(id === route.current ? null : id);
+    setPageChoice(null);
+    room.current.focus({ preventScroll: true });
+    room.current.scrollIntoView?.({ block: 'nearest' });
+  };
   return (
+    <PlainMathContext.Provider value={plainMath}>
     <div className="eg-mastery" aria-label="Mastery Path">
       <header className="eg-mastery-head">
         <div>
@@ -160,7 +214,36 @@ export default function UnitMasteryPath({ unit, preparePhoto, onAskSam, onOrchar
       </div>}
       {error && <p role="alert" className="eg-mastery-error">{error}</p>}
       {!path && error && <button type="button" onClick={() => run(undefined, true)}>Retry Mastery Path</button>}
-      {path?.mastered && <div className="eg-mastery-card" role="status">
+      {route && <MasteryRoadmap route={route} selected={selected?.id} roomId={roomId} onSelect={openStop} />}
+      <section id={roomId} ref={room} className="eg-roadmap-room" tabIndex={-1} hidden={!selected} aria-label="Roadmap stop">
+        {selected && <div className="eg-roadmap-room-head">
+          <div>
+            <small>{visited ? 'REVISIT A LESSON' : selected.caption.toUpperCase()}</small>
+            <h5><MathText text={selected.title} /></h5>
+          </div>
+          {visited && <button type="button" onClick={() => openStop(route.current)}>Return to current stop</button>}
+        </div>}
+        {pages.length > 1 && <nav className="eg-roadmap-pages" aria-label="Pages in this concept">
+          {pages.map(({ id, label }) => <button key={id} type="button" aria-controls={pagesId}
+            aria-current={id === page ? 'page' : undefined} onClick={() => setPageChoice({ house: selected.id, id })}>
+            {label}
+          </button>)}
+        </nav>}
+        <div id={pagesId}>
+        {reviewLesson && page === 'lesson' && <article className="eg-mastery-card eg-mastery-learn">
+          <LessonText lesson={reviewLesson} />
+          {reviewLesson.visual && <MasteryVisual key={selected.id} visual={reviewLesson.visual} />}
+        </article>}
+        {pastCheck && <article className="eg-mastery-card eg-mastery-check">
+          <small className="eg-mastery-chip">COMPLETED CHECK · REVIEW ONLY</small>
+          <p className="eg-mastery-question"><MathText text={pastCheck.question} /></p>
+          {pastCheck.source && <small>Unit reference: {pastCheck.source}</small>}
+          {passedTurn?.answered && <p><strong>You:</strong> <MathText text={passedTurn.answered} /></p>}
+          {passedTurn?.feedback && <p><strong>Sam:</strong> <MathText text={passedTurn.feedback} /></p>}
+        </article>}
+        <div hidden={!!visited}>
+      {path?.mastered && <div className="eg-mastery-card eg-roadmap-reward" role="status">
+        <RoadmapLandmark kind="tree" credited={path.orchardCredited} />
         <h5>🏅 Unit Mastered</h5>
         <p>{session ? `You passed the concept practice, mixed challenge and next-day review for ${unit.title}.`
           : `You passed all concept checks and the final challenge for ${unit.title}.`}</p>
@@ -172,37 +255,35 @@ export default function UnitMasteryPath({ unit, preparePhoto, onAskSam, onOrchar
         {session.reviewAt && <p>Unlocks {new Date(session.reviewAt).toLocaleString()}.</p>}
         <button type="button" onClick={() => run()}>Check review availability</button>
       </div>}
-      {earlier.length > 0 && <details className="eg-mastery-card">
+      {earlier.length > 0 && <details className="eg-mastery-card" hidden={!!pastCheck || (showCheck && !checking)}>
         <summary>Earlier attempts</summary>
         {earlier.map((turn, i) => <div key={i} className="eg-mastery-turn">
-          {turn.answered && <p><strong>You:</strong> {turn.answered}</p>}
-          <p><strong>Sam:</strong> {turn.feedback}</p>
+          {turn.answered && <p><strong>You:</strong> <MathText text={turn.answered} /></p>}
+          <p><strong>Sam:</strong> <MathText text={turn.feedback} /></p>
         </div>)}
       </details>}
-      {result && <div className={`eg-mastery-card eg-mastery-result is-${result.outcome === 'pass' ? 'pass' : 'retry'}`} role="status">
+      {result && <div className={`eg-mastery-card eg-mastery-result is-${result.outcome === 'pass' ? 'pass' : 'retry'}`}
+        role="status" hidden={!!pastCheck || (showCheck && !checking)}>
         <strong>{result.outcome === 'pass' ? '✓ Check passed' : result.outcome === 'retry' ? 'Not quite — try again' : 'Sam'}</strong>
-        <p>{result.feedback}</p>
+        <p><MathText text={result.feedback} /></p>
         {result.outcome === 'redirect' && <button type="button" onClick={onAskSam}>Switch to Ask Sam</button>}
       </div>}
-      {step && (session ? session.teach : !path.final) && <section className="eg-mastery-card eg-mastery-learn">
+      {teaching && <section className="eg-mastery-card eg-mastery-learn" hidden={page !== 'lesson'}>
         <small className="eg-mastery-chip">LEARN · {session ? session.conceptIndex + 1 : path.completed + 1} OF {path.concepts.length}</small>
-        <h5>{step.title}</h5>
-        <p className={step.points ? 'eg-mastery-teach' : undefined}>{step.teach}</p>
-        {step.points?.length > 0 && <ul className="eg-mastery-points">
-          {step.points.map((point) => <li key={point}>{point}</li>)}
-        </ul>}
-        {step.example && <div className="eg-mastery-example">
-          <strong>{step.points ? 'Example' : 'Worked example'}</strong>
-          <p>{step.example}</p>
-        </div>}
+        {step.title !== selected?.title && <h5><MathText text={step.title} /></h5>}
+        <LessonText lesson={step} />
         {step.visual && <MasteryVisual key={`${path.version}:${path.completed}`} visual={step.visual} />}
         {step.circleAngle && <CircleAnglePilot key={`${path.version}:${path.completed}:circle`} centralAngle={step.circleAngle.centralAngle} />}
         {session && path.questionBank && <MasteryQuestionBank key={`${path.version}:${session.key}`} unitId={unit.id} bank={path.questionBank}
           stalled={bankStalled} onCheckAgain={() => setBankRetry((value) => value + 1)} />}
         {!showCheck && <button type="button" className="eg-mastery-primary"
-          onClick={() => setCheckPosition(key)}>{step.points ? 'Quick check →' : 'Try the check'}</button>}
+          onClick={() => {
+            focusCheck.current = true;
+            setCheckPosition(key);
+            setPageChoice(null);
+          }}>{step.points ? 'Quick check →' : 'Try the check'}</button>}
       </section>}
-      {step && showCheck && <form className="eg-mastery-card eg-mastery-check" onSubmit={(event) => {
+      {step && showCheck && <form ref={checkForm} tabIndex={-1} className="eg-mastery-card eg-mastery-check" hidden={!checking} onSubmit={(event) => {
         event.preventDefault();
         if (step.type === 'choice') return;
         if (step.type === 'number') {
@@ -212,15 +293,15 @@ export default function UnitMasteryPath({ unit, preparePhoto, onAskSam, onOrchar
         }
       }}>
         <small className="eg-mastery-chip">{questionLabel}</small>
-        {(path.final || (session && !session.teach)) && <h5>{session?.phase === 'concept' ? path.concepts[session.conceptIndex] : step.title}</h5>}
+        {path.final && step.title !== selected?.title && <h5><MathText text={step.title} /></h5>}
         {session?.recovery && <p>Try this simpler example, then return to the original check.</p>}
         {step.kind && <strong className="eg-mastery-kind">{step.kind === 'scenario' ? 'Scenario practice' : 'Textbook-based practice'}</strong>}
-        <p className="eg-mastery-question">{step.question}</p>
+        <p className="eg-mastery-question"><MathText text={step.question} /></p>
         {step.source && <small>Unit reference: {step.source}</small>}
         {step.type === 'choice' && <div className="eg-mastery-options" role="group" aria-label="Choose an answer">
           {step.options.map((option, i) => <button key={option} type="button" className="eg-mastery-option"
             disabled={busy || triedOptions.has(option)} onClick={() => submit({ choice: i })}>
-            <span aria-hidden="true">{LETTERS[i]}</span>{option}
+            <span aria-hidden="true">{LETTERS[i]}</span><span className="eg-mastery-option-text"><MathText text={option} /></span>
           </button>)}
         </div>}
         {step.type === 'number' && <>
@@ -264,6 +345,9 @@ export default function UnitMasteryPath({ unit, preparePhoto, onAskSam, onOrchar
           <button type="submit" className="eg-mastery-primary" disabled={busy || preparing || (!answer.trim() && !photo)}>{busy ? 'Checking your work…' : 'Check my answer'}</button>
         </>}
       </form>}
+        </div>
+        </div>
+      </section>
       {busy && <button type="button" onClick={async () => {
         cancel();
         setBusy(false);
@@ -271,5 +355,6 @@ export default function UnitMasteryPath({ unit, preparePhoto, onAskSam, onOrchar
         await run();
       }}>Stop</button>}
     </div>
+    </PlainMathContext.Provider>
   );
 }

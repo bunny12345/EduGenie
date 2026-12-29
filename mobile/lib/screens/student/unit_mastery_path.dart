@@ -15,6 +15,7 @@ import '../../state/tutor_providers.dart';
 import '../../widgets/circle_angle_pilot.dart';
 import '../../widgets/image_source_sheet.dart';
 import '../../widgets/mastery_visual.dart';
+import '../../widgets/mastery_roadmap.dart';
 import '../../widgets/question_bank_panel.dart';
 
 const _accent = Color(0xffc7bfff);
@@ -47,8 +48,10 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
   bool _busy = false;
   bool _picking = false;
   bool _creditNotified = false;
-  int? _checkPosition;
+  Object? _checkPosition;
   int? _pickedChoice;
+  int? _visitedHouse;
+  ({int house, int page})? _pageChoice;
   String? _error;
   Uint8List? _photo;
   String? _imageDataUrl;
@@ -381,13 +384,13 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
     ], padding: const EdgeInsets.all(14), color: pass ? Color.alphaBlend(_success.withValues(alpha: .12), _cardColor) : _cardColor);
   }
 
-  Widget _learnCard(Map<String, dynamic> step, {required int completed, required int concepts, required int version, required bool showCheck, required int conceptIndex}) {
+  Widget _learnCard(Map<String, dynamic> step, {required int completed, required int concepts, required int version, required bool showCheck, required int conceptIndex, Object? checkKey, bool review = false}) {
     final points = (step['points'] as List<dynamic>?)?.whereType<String>().toList() ?? const <String>[];
     final legacy = points.isEmpty;
     final teach = step['teach']?.toString() ?? '';
     final example = step['example'];
     return _card([
-      _chip('LEARN · ${conceptIndex + 1} OF $concepts'),
+      _chip(review ? 'REVISIT A LESSON' : 'LEARN · ${conceptIndex + 1} OF $concepts'),
       const SizedBox(height: 8),
       Text(step['title'].toString(), style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
       if (teach.isNotEmpty) Padding(
@@ -426,11 +429,14 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
         padding: const EdgeInsets.only(top: 12),
         child: CircleAnglePilot(key: ValueKey('circle-angle-$version-$completed'), centralAngle: circle['centralAngle']),
       ),
-      if (!showCheck) Padding(
+      if (!showCheck && !review) Padding(
         padding: const EdgeInsets.only(top: 14),
         child: FilledButton(
           style: _primary,
-          onPressed: () => setState(() => _checkPosition = completed),
+          onPressed: () => setState(() {
+            _checkPosition = checkKey;
+            _pageChoice = null;
+          }),
           child: Text(legacy ? 'Try the check' : 'Quick check'),
         ),
       ),
@@ -618,10 +624,59 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
     final sessionLabel = session == null ? null : recovery ? 'GUIDED PRACTICE'
         : "$sessionPhase · ${session['check']} OF ${session['checks']}";
     final result = turns.lastOrNull as Map<String, dynamic>?;
-    final showCheck = !teaching || completed == _checkPosition ||
+    final checkKey = session?['key'] ?? completed;
+    final showCheck = !teaching || checkKey == _checkPosition ||
         (result?['step'] == completed && result?['outcome'] != 'pass');
     final version = path?['version'] as int? ?? 0;
     final questionBank = _ready && step != null ? _teachingBank(path) : null;
+    final mastered = path?['mastered'] == true;
+    final credited = path?['orchardCredited'] == true;
+    final done = mastered ? concepts : math.min(session == null ? completed : conceptsDone, concepts);
+    final finish = concepts + (session == null ? 1 : 2);
+    final current = mastered ? finish : phase == 'review' ? concepts + 1
+        : finalChallenge ? concepts : session == null ? completed : index;
+    final lessons = (path?['completedLessons'] as List?)?.whereType<Map<String, dynamic>>().toList() ?? const [];
+    final visited = _visitedHouse;
+    final revisiting = visited != null && visited < done && visited < lessons.length;
+    final selected = revisiting ? visited : current;
+    final stops = <MasteryStop>[
+      for (final (i, title) in titles.indexed)
+        (title: title.toString(), caption: 'House ${i + 1}', landmark: MasteryLandmark.house,
+          complete: i < done, enabled: i == current || (i < done && i < lessons.length)),
+      (title: session == null ? 'Final challenge' : 'Mixed challenge', caption: 'Checkpoint',
+        landmark: MasteryLandmark.checkpoint, complete: current > concepts, enabled: current == concepts),
+      if (session != null)
+        (title: 'Next-day review', caption: 'Checkpoint', landmark: MasteryLandmark.checkpoint,
+          complete: mastered, enabled: current == concepts + 1),
+      (title: 'Orchard finish', caption: 'Finish line', landmark: MasteryLandmark.orchard, complete: credited, enabled: mastered),
+    ];
+    final inHouse = selected < concepts;
+    final review = revisiting ? lessons[visited] : !teaching && inHouse
+        ? (path?['currentConceptReview'] as Map<String, dynamic>?) : null;
+    final pastChecks = (review?['completedChecks'] as List?)?.whereType<Map<String, dynamic>>().toList() ?? const [];
+    const lessonPage = -2;
+    const livePage = -1;
+    final pages = <int, String>{
+      if (inHouse && (teaching || review != null)) lessonPage: 'Lesson',
+      if (inHouse) for (final (i, check) in pastChecks.indexed)
+        if (check['position'] case final int position) position: 'Check ${i + 1}',
+      if (inHouse && !revisiting && showCheck)
+        livePage: session == null ? 'Check · Current' : "Check ${session['check']} · Current",
+    };
+    final choice = _pageChoice;
+    final page = choice != null && choice.house == selected && pages.containsKey(choice.page) ? choice.page
+        : !revisiting && showCheck ? livePage : lessonPage;
+    final viewingLive = !revisiting && (!inHouse || page == livePage || !showCheck);
+    final pastCheck = pastChecks.where((check) => check['position'] == page).firstOrNull;
+    final savedTurn = pastCheck == null ? null : turns.reversed.whereType<Map<String, dynamic>>()
+        .where((turn) => turn['step'] == page && turn['outcome'] == 'pass').firstOrNull;
+    void openStop(int stop) {
+      FocusScope.of(context).unfocus();
+      setState(() {
+        _visitedHouse = stop == current ? null : stop;
+        _pageChoice = null;
+      });
+    }
     return DefaultTextStyle(
       style: const TextStyle(color: Colors.white, fontSize: 15, height: 1.4),
       child: ListView(
@@ -652,14 +707,46 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
             Semantics(liveRegion: true, child: Text(message, style: const TextStyle(color: Color(0xffffb9bd)))),
             if (!_ready) OutlinedButton(onPressed: () => _run(open: true), child: const Text('Retry Mastery Path')),
           ]),
-          if (path?['mastered'] == true) _card([
+          if (_ready && path != null && concepts > 0) ...[
+            MasteryRoadmap(stops: stops, current: current, selected: selected, done: done, concepts: concepts, onSelect: openStop),
+            _card([
+              _chip(stops[selected].caption.toUpperCase()),
+              Text(stops[selected].title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+              if (revisiting) TextButton(onPressed: () => openStop(current), child: const Text('Return to current stop')),
+              if (pages.length > 1) Wrap(spacing: 6, runSpacing: 4, children: [
+                for (final item in pages.entries) ChoiceChip(
+                  label: Text(item.value, style: TextStyle(color: page == item.key ? _ink : Colors.white)),
+                  selected: page == item.key,
+                  selectedColor: _accent,
+                  backgroundColor: _panel,
+                  checkmarkColor: _ink,
+                  onSelected: (_) {
+                    FocusScope.of(context).unfocus();
+                    setState(() => _pageChoice = (house: selected, page: item.key));
+                  },
+                ),
+              ]),
+            ], padding: const EdgeInsets.all(12)),
+          ],
+          if (_ready && review != null && page == lessonPage)
+            _learnCard(review, completed: selected, concepts: concepts, version: version, showCheck: true,
+              conceptIndex: selected, review: true),
+          if (_ready && pastCheck != null) _card([
+            _chip('COMPLETED CHECK · REVIEW ONLY'),
+            Text(pastCheck['question'].toString(), style: const TextStyle(fontWeight: FontWeight.bold)),
+            if (pastCheck['source'] case final String source) Text('Unit reference: $source', style: _subtle),
+            if (savedTurn?['answered'] case final String answer when answer.isNotEmpty) Text('You: $answer'),
+            if (savedTurn?['feedback'] case final String feedback when feedback.isNotEmpty) Text('Sam: $feedback'),
+          ]),
+          if (mastered && !revisiting) _card([
+            Center(child: MasteryRoadArtwork(landmark: MasteryLandmark.orchard, fruit: credited, large: true)),
             const Text('🏅 Unit Mastered', style: TextStyle(color: Color(0xff83e5ba), fontWeight: FontWeight.w800, fontSize: 22)),
             Text(session == null ? 'You passed all concept checks and the final challenge for ${widget.unit.title}.'
                 : 'You passed the concept practice, mixed challenge and next-day review for ${widget.unit.title}.'),
             if (path?['orchardCredited'] == true) const Text('This Unit’s Orchard roots grew.')
             else OutlinedButton(onPressed: () => _run(), child: const Text('Sync Orchard growth')),
           ]),
-          if (waiting) _card([
+          if (waiting && !revisiting) _card([
             const Text('Mixed challenge passed!', style: TextStyle(fontWeight: FontWeight.bold)),
             const Text('Come back for a short review to earn Unit Mastered and Orchard credit.'),
             if (reviewAt != null)
@@ -667,7 +754,7 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
                   '${MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(reviewAt))}.'),
             OutlinedButton(onPressed: _busy ? null : () => _run(), child: const Text('Check review availability')),
           ]),
-          if (turns.length > 1) _card([
+          if (turns.length > 1 && viewingLive) _card([
             ExpansionTile(
               title: const Text('Earlier attempts'),
               textColor: Colors.white, collapsedTextColor: Colors.white,
@@ -682,17 +769,17 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
               }).toList(),
             ),
           ]),
-          if (result != null) _resultCard(result),
-          if (_ready && step != null && teaching)
+          if (result != null && viewingLive) _resultCard(result),
+          if (_ready && step != null && teaching && !revisiting && page == lessonPage)
             _learnCard(step, completed: completed, concepts: concepts, version: version, showCheck: showCheck,
-              conceptIndex: session == null ? completed : index),
-          if (questionBank != null) QuestionBankPanel(
+              conceptIndex: session == null ? completed : index, checkKey: checkKey),
+          if (questionBank != null) Visibility(visible: !revisiting && page == lessonPage, maintainState: true, child: QuestionBankPanel(
             bank: questionBank,
             scopeKey: '${session?['key']}|$index',
             loadStory: _loadStory,
             onCheckAgain: questionBank.status == QuestionBankStatus.preparing && _bankGaveUp ? _checkBankAgain : null,
-          ),
-          if (_ready && step != null && showCheck)
+          )),
+          if (_ready && step != null && showCheck && viewingLive)
             _checkCard(step, completed: completed, concepts: concepts, total: total, finalChallenge: finalChallenge,
               turns: session == null ? turns : const [], sessionLabel: sessionLabel, recovery: recovery,
               sessionTitle: session != null && phase == 'concept' && !teaching && index < titles.length ? titles[index].toString() : null),

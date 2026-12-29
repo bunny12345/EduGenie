@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { unitMasteryPath } from '../api';
+import MathText from './MathText';
 
 const marksLabel = (marks) => `${marks} ${marks === 1 ? 'mark' : 'marks'}`;
 
@@ -34,7 +35,7 @@ function BankQuestion({ unitId, item }) {
 
   return <article className="eg-mastery-bank-item">
     <div className="eg-mastery-bank-head">
-      <p className="eg-mastery-bank-question">{item.question}</p>
+      <p className="eg-mastery-bank-question"><MathText text={item.question} /></p>
       {item.marks != null && <span className="eg-mastery-bank-marks">{marksLabel(item.marks)}</span>}
     </div>
     {!started && <div className="eg-mastery-bank-actions">
@@ -42,26 +43,26 @@ function BankQuestion({ unitId, item }) {
       <button type="button" onClick={() => setEverything(true)}>Show everything</button>
     </div>}
     {shown > 0 && <ol className="eg-mastery-bank-steps" aria-label="Steps to answer">
-      {steps.slice(0, shown).map((step, index) => <li key={index}><small>Step {index + 1} of {steps.length}</small><p>{step}</p></li>)}
+      {steps.slice(0, shown).map((step, index) => <li key={index}><small>Step {index + 1} of {steps.length}</small><p><MathText text={step} /></p></li>)}
     </ol>}
     {started && !finished && <button type="button" className="eg-mastery-bank-next" onClick={() => setRevealed((value) => value + 1)}>Next step</button>}
     {finished && <div className="eg-mastery-bank-answer">
       <strong>Exam-ready answer</strong>
-      <p>{item.answer}</p>
+      <p><MathText text={item.answer} /></p>
       {item.remember && <>
         <strong>Remember it</strong>
-        <p>{item.remember}</p>
+        <p><MathText text={item.remember} /></p>
       </>}
       {item.keywords?.length > 0 && <ul className="eg-mastery-bank-keywords" aria-label="Keywords to include">
-        {item.keywords.map((word) => <li key={word}>{word}</li>)}
+        {item.keywords.map((word) => <li key={word}><MathText text={word} /></li>)}
       </ul>}
     </div>}
     {story.status === 'loading' && <p role="status" className="eg-mastery-bank-note">Sam is writing your story…</p>}
     {story.status === 'error' && <p role="alert" className="eg-mastery-error">{story.error}</p>}
     {story.status === 'ready' && story.data && <section className="eg-mastery-bank-story" aria-label="Story">
-      <strong>{story.data.title}</strong>
-      {story.data.paragraphs.map((paragraph, index) => <p key={index}>{paragraph}</p>)}
-      <p className="eg-mastery-bank-takeaway"><strong>Remember:</strong> {story.data.takeaway}</p>
+      <strong><MathText text={story.data.title} /></strong>
+      {story.data.paragraphs.map((paragraph, index) => <p key={index}><MathText text={paragraph} /></p>)}
+      <p className="eg-mastery-bank-takeaway"><strong>Remember:</strong> <MathText text={story.data.takeaway} /></p>
       <button type="button" onClick={() => setStory({ status: 'idle', data: story.data })}>Hide story</button>
     </section>}
     {story.status !== 'loading' && story.status !== 'ready' && <button type="button" className="eg-mastery-bank-story-button" onClick={loadStory}>

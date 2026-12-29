@@ -78,6 +78,11 @@ Rebuild the app to load this change; it does not update installed releases.
 
 Each selected Unit also offers **Ask Sam** and **Mastery Path**. Mastery Path
 uses the same server-side progress as the website, independent of Ask Sam.
+The illustrated roadmap is built from the Unit's concepts. Students can revisit
+lessons and passed checks without changing progress or clearing the current draft
+or photo. The finish tree shows fruit after the existing Orchard credit confirms.
+To test without installing a store build, run `flutter run -d chrome` from
+`mobile/`, or open a locally served Flutter web build.
 
 The circle-angle pilot adds an optional, animated original example to Maths
 teaching steps that explicitly describe the centre/circumference theorem for

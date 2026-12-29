@@ -1,5 +1,6 @@
 import React, { useId, useMemo, useState } from 'react';
 import { evaluateFormula, formatNumber, parseFormula, substituteExpression } from '../masteryFormula';
+import MathText from './MathText';
 
 const WIDTH = 320;
 const HEIGHT = 150;
@@ -116,7 +117,7 @@ function FormulaExplorer({ visual, node }) {
   return (
     <figure className="eg-mastery-visual eg-mastery-formula">
       <figcaption>{visual.title}</figcaption>
-      <p className="eg-mastery-formula-display">{visual.display}</p>
+      <p className="eg-mastery-formula-display"><MathText text={visual.display} /></p>
       <div className="eg-mastery-sliders">
         {visual.variables.map((variable) => {
           const inputId = `${id}-${variable.name}`;
@@ -132,7 +133,7 @@ function FormulaExplorer({ visual, node }) {
         })}
       </div>
       <p className="eg-mastery-live" role="status">
-        <span>{visual.result} = {substituteExpression(visual.expression, values)}</span>
+        <span><MathText text={`${visual.result} = ${substituteExpression(visual.expression, values)}`} /></span>
         <strong>= {formatNumber(result)}{Number.isFinite(result) ? unit : ''}</strong>
       </p>
       {visual.view === 'line'
@@ -152,12 +153,12 @@ function ExploreCards({ visual }) {
         {visual.items.map((entry, i) => <li key={entry.label}>
           <button type="button" aria-pressed={i === active} onClick={() => setActive(i)}>
             {entry.tag && <small>{entry.tag}</small>}
-            <span>{entry.label}</span>
+            <span><MathText text={entry.label} /></span>
           </button>
           {visual.layout === 'flow' && i < visual.items.length - 1 && <span className="eg-mastery-arrow" aria-hidden="true">→</span>}
         </li>)}
       </ol>
-      <p className="eg-mastery-explore-detail" role="status"><strong>{item.label}.</strong> {item.detail}</p>
+      <p className="eg-mastery-explore-detail" role="status"><strong><MathText text={item.label} />.</strong> <MathText text={item.detail} /></p>
     </figure>
   );
 }
