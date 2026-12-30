@@ -16,7 +16,7 @@ import 'tutor_message.dart';
 
 const homeworkHelpPrompt = 'Help me understand this homework without giving the answer. Give me one small guiding hint for calculations or tasks, or explain the underlying theory as a short memorable story, then ask me to try the next step myself.';
 
-Future<void> openHomeSam(BuildContext context, WidgetRef ref, {String? homeworkId}) async {
+Future<void> openHomeSam(BuildContext context, WidgetRef ref, {String? homeworkId, Map<String, Object>? video}) async {
   final access = ref.read(examAccessProvider);
   if (!access.hasValue || access.value!.blocked) {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
@@ -32,7 +32,7 @@ Future<void> openHomeSam(BuildContext context, WidgetRef ref, {String? homeworkI
   if (homeworkId != null) {
     ref.read(studentNavigationProvider.notifier).select(0);
   }
-  notifier.open(firstName: name.split(RegExp(r'\s+')).first, homeworkId: homeworkId);
+  notifier.open(firstName: name.split(RegExp(r'\s+')).first, homeworkId: homeworkId, video: video);
   if (homeworkId != null) unawaited(notifier.send(homeworkHelpPrompt));
   final route = PageRouteBuilder<void>(
     opaque: true,
@@ -261,7 +261,7 @@ class _QuickSamScreenState extends ConsumerState<QuickSamScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           const Text('Sam', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w800)),
-                          Text(s.homeworkId != null ? 'Homework help · hints & stories' : 'Quick help · all your class subjects',
+                          Text(s.homeworkId != null ? 'Homework help · hints & stories' : s.video != null ? 'Help with this video' : 'Quick help · all your class subjects',
                               maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Color(0xCCDCE4FF), fontSize: 12)),
                         ],
                       ),

@@ -49,7 +49,7 @@ class _QuickSamStub extends QuickSamNotifier {
   }
 
   @override
-  void open({String firstName = '', String? homeworkId}) {
+  void open({String firstName = '', String? homeworkId, Map<String, Object>? video}) {
     state = QuickSamState(open: true, homeworkId: homeworkId);
   }
 

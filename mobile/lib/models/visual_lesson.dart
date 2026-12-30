@@ -82,8 +82,13 @@ class DiagramMark {
   final String text;
   final int at;
   final int ms;
+  /// Narration windows in which the mark is highlighted; [flash] marks show only then.
+  final List<(int, int)> hi;
+  final bool flash;
 
-  const DiagramMark(this.shape, this.coords, this.color, this.text, this.at, this.ms);
+  const DiagramMark(this.shape, this.coords, this.color, this.text, this.at, this.ms, {this.hi = const [], this.flash = false});
+
+  bool litAt(int t) => hi.any((window) => t >= window.$1 && t < window.$2);
 
   factory DiagramMark.fromJson(Map<String, dynamic> json) {
     final shape = _str(json['shape']);
@@ -104,7 +109,12 @@ class DiagramMark {
     };
     if (!valid) throw const FormatException('This Unit has an unsupported drawing.');
     return DiagramMark(shape, [for (final n in raw) (n as num).toDouble()], int.parse('ff${color.substring(1)}', radix: 16),
-        _str(json['text']), _int(json['at']), ms);
+        _str(json['text']), _int(json['at']), ms,
+        hi: [
+          for (final window in json['hi'] as List? ?? const [])
+            if (window is List && window.length >= 2) (_int(window[0]), _int(window[1])),
+        ],
+        flash: json['flash'] == true);
   }
 }
 

@@ -4123,7 +4123,8 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
 
       {activeSidebarTab === 'Library' ? (
         <>
-          <VisualLearning />
+          <VisualLearning sam={!examAccess.blocked && !activeMockTest && studentId
+            ? { studentId, schoolName, greetingName: dashboard?.greetingName || sessionProfile?.name || '' } : null} />
           {safeArray(libraryTop).length || panelError.library ? (
             <article className="cardish eg-utility-card">
               <h3>More resources</h3>

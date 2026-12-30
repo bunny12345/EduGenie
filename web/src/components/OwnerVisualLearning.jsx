@@ -63,6 +63,10 @@ function VisualLibrary({ token, syllabus, onSessionExpired }) {
     } catch (failure) { fail(failure); }
     finally { setBusy(''); }
   };
+  const remove = (version) => {
+    if (!window.confirm(`Delete version ${version.version} permanently?${version.status === 'approved' ? ' Students will lose this video at once.' : ''} Making it again costs AI and narration credits.`)) return;
+    act(`delete:${version.id}`, `versions/${version.id}/delete`, {}, 'Video deleted.');
+  };
   const openPreview = async (version) => {
     setBusy(`preview:${version.id}`);
     setError('');
@@ -100,6 +104,9 @@ function VisualLibrary({ token, syllabus, onSessionExpired }) {
                 {preview.status === 'approved' ? 'Withdraw from students' : 'Reject'}
               </button>
             ) : null}
+            <button type="button" className="eg-vl-danger" disabled={!!busy} onClick={() => remove(preview)}>
+              {busy === `delete:${preview.id}` ? 'Deleting…' : 'Delete video'}
+            </button>
           </div>
         </div>
       </div>
@@ -175,6 +182,16 @@ function VisualLibrary({ token, syllabus, onSessionExpired }) {
                   {latest?.status === 'generating' ? 'Generating…' : busy === `generate:${unit.lessonId}` ? 'Starting…'
                     : latest?.resumable ? 'Start over' : latest ? 'Generate new version' : 'Generate video'}
                 </button>
+                {latest && latest.status !== 'generating' ? (
+                  <button type="button" className="eg-vl-danger" disabled={!!busy} onClick={() => remove(latest)}>
+                    {busy === `delete:${latest.id}` ? 'Deleting…' : 'Delete'}
+                  </button>
+                ) : null}
+                {live && live !== latest ? (
+                  <button type="button" className="eg-vl-danger" disabled={!!busy} onClick={() => remove(live)}>
+                    {busy === `delete:${live.id}` ? 'Deleting…' : 'Delete live'}
+                  </button>
+                ) : null}
               </div>
             </li>
           );

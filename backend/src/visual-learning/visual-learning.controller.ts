@@ -81,6 +81,11 @@ export class OwnerVisualLearningController {
     return { success: true, video: await this.visual.resume(this.target(body), id) };
   }
 
+  @Post('versions/:id/delete')
+  async remove(@Param('id') id: string, @Body() body: Selection) {
+    return { success: true, video: await this.visual.remove(this.target(body), id) };
+  }
+
   @Post('versions/:id/reject')
   async reject(@Param('id') id: string, @Body() body: Selection) {
     return { success: true, video: await this.visual.reject(this.target(body), id) };

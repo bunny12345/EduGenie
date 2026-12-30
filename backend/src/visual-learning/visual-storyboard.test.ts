@@ -13,6 +13,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { narrateScene } from './visual-narration';
+import { visualSamContext } from './visual-sam-context';
 
 const filler = ' Take a moment to picture it clearly, and notice how each idea connects to the one before it.';
 const scene = (type: string, narration: string, items: Array<Partial<Record<string, string>>>, extra: Record<string, unknown> = {}) => ({
@@ -155,6 +156,30 @@ test('long, comparison and shape-attached labels are drawn instead of failing th
   for (const text of ['<b>bold</b>', '\\theta', 'x'.repeat(81)]) {
     assert.throws(() => readDrawing([{ ...base, shape: 'line', coords: [40, 250, 360, 250], text }], 1, 'math'), /plain words/);
   }
+});
+
+test('highlights the sides, angles and points while the narration names them', () => {
+  const shape = (name: string, coords: number[], text = '') => ({ shape: name, coords, text, ink: 'sky', step: 0 });
+  const drawing = readDrawing([
+    shape('line', [120, 220, 120, 80, 260, 220, 120, 220]),
+    shape('label', [99, 153], 'a'), shape('label', [205, 141], 'a√2'),
+    shape('label', [105, 236], 'A'), shape('label', [275, 236], 'B'),
+  ], 1, 'math');
+  const spoken = (text: string) => text.split(' ').map((word, i): [string, number, number] => [word, i * 1000, i * 1000 + 800]);
+  const marks = (text: string) => compileDrawing(drawing, [{ at: 0 }], 20000, spoken(text));
+  const hi = (list: ReturnType<typeof marks>, text: string) => list.find((mark) => mark.text === text)?.hi;
+
+  // The article "a" is not side a.
+  const spokenForm = marks('This is a triangle. The longest side is the square root of 2 times a here');
+  assert.equal(hi(spokenForm, 'a')?.length, 1);
+  assert.deepEqual(hi(marks('This is a right triangle'), 'a'), undefined);
+  assert.deepEqual(hi(marks('Side length root 2 times a is long'), 'a√2'), [[1900, 6700]]);
+  const sides = marks('Side a').filter((mark) => mark.flash);
+  assert.deepEqual(sides.map((mark) => mark.coords), [[120, 220, 120, 80]]);
+
+  const named = marks('Now look at AB closely');
+  assert.ok(hi(named, 'A') && hi(named, 'B'));
+  assert.deepEqual(named.filter((mark) => mark.flash).map((mark) => mark.coords), [[120, 220, 260, 220]]);
 });
 
 test('science diagrams use the same cues for axes, motion, arrows and labels; invalid or text-only drawings cannot be voiced', () => {
@@ -515,6 +540,31 @@ test('legacy clients receive only the first part and cannot complete a Unit afte
   assert.equal((await service.saveProgress('student', 'unit', 0, true)).completed, false);
   assert.equal((await service.saveProgress('student', 'unit', 1, true)).completed, true);
   assert.equal(saved[0].completed_at, null);
+});
+
+test('Sam reads the paused scene, and a deleted video removes its media but never a running job', async () => {
+  const scenes = ['Right triangles', 'Sine ratio', 'Cosine ratio'].map((heading) => ({
+    heading, narration: `Why ${heading} works.`, items: [{ text: `${heading} card`, at: 0 }], words: [['first', 0], ['later', 9000]],
+  })) as unknown as VisualScene[];
+  const context = visualSamContext({ title: 'Trigonometry', subtitle: '', scenes }, 1, 500, 'why?');
+  assert.equal(context.heading, 'Sine ratio');
+  assert.match(context.text, /THE STUDENT PAUSED AT Scene 2: Sine ratio/);
+  assert.match(context.text, /Sine ratio card/);
+  assert.match(context.text, /Last words heard before pausing: "first"/);
+
+  const id = randomUUID();
+  const directory = path.join(visualMediaRoot(), id);
+  fs.mkdirSync(directory, { recursive: true });
+  let deleted = 0;
+  const chain = { delete: () => chain, eq: () => chain, select: async () => { deleted++; return { data: [{ id }], error: null }; } };
+  const service = new VisualLearningService({ client: { from: () => chain } } as unknown as SupabaseService, null, null, null);
+  Reflect.set(service, 'ownerRow', async () => ({ id, status: 'generating', updated_at: new Date().toISOString() }));
+  await assert.rejects(service.remove({ syllabus: 'CBSE' } as never, id), /Stop the generation/);
+  assert.equal(deleted, 0);
+  Reflect.set(service, 'ownerRow', async () => ({ id, status: 'approved' }));
+  await service.remove({ syllabus: 'CBSE' } as never, id);
+  assert.equal(deleted, 1);
+  assert.equal(fs.existsSync(directory), false);
 });
 
 test('measures real narrated MP3 duration and aborts in-flight narration', async () => {

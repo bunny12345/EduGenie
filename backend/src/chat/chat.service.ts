@@ -9,6 +9,8 @@ import { SupabaseService } from '../supabase.service';
 import { EmbeddingsService } from '../embeddings/embeddings.service';
 import { normalizeGrades, StudentAuthService } from '../auth/student-auth.service';
 import { assertManagedUnitAccess, curriculumKey, curriculumRows, isManagedUnit, ManagedUnit, managedSchoolUnits } from '../curriculum/curriculum-scope';
+import { visualSamContext } from '../visual-learning/visual-sam-context';
+import type { VisualStoryboard } from '../visual-learning/visual-storyboard';
 import { OrchardService } from '../orchard/orchard.service';
 import { LocalFeedService } from '../shared/local-feed.service';
 import { CurriculumMaterial, CurriculumMaterialCache } from '../shared/curriculum-material-cache';
@@ -406,6 +408,20 @@ export class ChatService {
       if (!teacher.data?.length || !visibility.data?.length) throw new ForbiddenException('This Unit is not available for your class.');
     }
     return { unit, className: profile.className, schoolId: profile.schoolId };
+  }
+
+  private async openVisualVideo(studentId: string, video: { lessonId: string; scene?: number; timeMs?: number }, question: string) {
+    const { unit } = await this.masteryUnit(studentId, String(video.lessonId));
+    const result = await this.db.client.from('unit_visual_lessons').select('storyboard')
+      .eq('lesson_id', String(video.lessonId)).eq('status', 'approved').limit(1);
+    if (result.error) throw new ServiceUnavailableException('Sam could not read this video. Please try again.');
+    const storyboard = (result.data as Array<{ storyboard?: VisualStoryboard }> | null)?.[0]?.storyboard;
+    if (!storyboard?.scenes?.length) throw new NotFoundException('This video is no longer available. Go back to Visual Learning.');
+    const { title, subject } = unit as ManagedUnit & { title?: string; subject?: string };
+    return {
+      lessonId: String(video.lessonId), title: String(title || storyboard.title), subject: String(subject || ''),
+      ...visualSamContext(storyboard, video.scene, video.timeMs, question),
+    };
   }
 
   private async readMasteryRow(studentId: string, lessonId: string): Promise<MasteryRow | null> {
@@ -2181,6 +2197,7 @@ Pass only when the student's own submission clearly satisfies the check and rubr
     opts?: {
       recentMessages?: Array<{ role: string; content: string }>;
       homeworkId?: string;
+      video?: { lessonId: string; scene?: number; timeMs?: number };
       signal?: AbortSignal;
       onDelta?: (text: string, metadata: { speechLanguage: string; speechSubject: string }) => Promise<void>;
       onDraft?: (text: string, metadata: { speechLanguage: string; speechSubject: string }) => void;
@@ -2198,6 +2215,7 @@ Pass only when the student's own submission clearly satisfies the check and rubr
     const recordPromise: Promise<StudentRecord | null> = !homeworkId && this.insights
       ? this.insights.studentRecordWithin(studentId, personal ? 12_000 : 3_500) : Promise.resolve(null);
     const homeworkHelp = homeworkId ? await this.loadHomeworkHelpContext(studentId, homeworkId) : null;
+    const video = !homeworkId && opts?.video?.lessonId ? await this.openVisualVideo(studentId, opts.video, text) : null;
 
     let studentName = '';
     let className = '';
@@ -2257,6 +2275,7 @@ Pass only when the student's own submission clearly satisfies the check and rubr
       homeworkHelp ? `${homeworkHelp.subject} ${homeworkHelp.title} ${homeworkHelp.questionText}` : '',
       conceptRequest !== text ? conceptRequest : text.length < 40 && lastUser ? `${lastUser}\n${text}` : text,
       ...focusLessons.map((lesson) => `${lesson.subject} ${lesson.title}`),
+      video ? `${video.subject} ${video.title} ${video.heading}\n${video.narration}` : '',
     ].filter(Boolean).join('\n');
     // Keep the homework check mandatory, but overlap its database reads with embedding.
     const homeworkEntriesPromise = Promise.allSettled([this.getHomeworkGuardrailEntries(studentId)]);
@@ -2270,6 +2289,7 @@ Pass only when the student's own submission clearly satisfies the check and rubr
       return title.length >= 5 && conceptKey.includes(` ${title} `);
     }).map((lesson) => lesson.id));
     focusLessons.forEach((lesson) => namedLessonIds.add(lesson.id));
+    if (video) namedLessonIds.add(video.lessonId);
     const scored = ctx.chunks
       .filter((chunk) => !homeworkHelp || lessonById.get(chunk.lesson_id)?.subject.toLowerCase() === homeworkHelp.subject.toLowerCase())
       .map((chunk) => {
@@ -2314,7 +2334,15 @@ Pass only when the student's own submission clearly satisfies the check and rubr
     const homeworkHelpLocked = !!homeworkHelp && !linkedEntry?.unlocked;
     const lockedHomeworkMatch = this.findLockedHomeworkMatch(homeworkEntries, conceptRequest);
     const topSubjects = Array.from(new Set(scored.slice(0, 3).map(({ chunk }) => lessonById.get(chunk.lesson_id)?.subject).filter(Boolean))) as string[];
-    const focus = topSubjects[0] || subjects[0];
+    const focus = video?.subject || topSubjects[0] || subjects[0];
+    const videoSection = video
+      ? `\n\nVIDEO HELP (this replaces the home-screen wording above): the student paused the Visual Learning video for the ${video.subject} unit "${video.title}" to ask you about it.` +
+        ` The VIDEO below is approved class material and counts as part of the CLASS MATERIALS. Words like "this", "here", "that step" or "that letter" mean the scene where they paused.` +
+        ` Read that scene and explain the idea and WHY it is so, in simple steps, using a fresh example if it helps; do not just repeat the narration.` +
+        ` If paused on a quiz before its answer is revealed, give a hint first.` +
+        ` If you cannot tell which part they mean, do not reply ${QUICK_OUT_OF_SCOPE}: ask them to pause the video at that exact spot and ask again, or to tell you the words they see.` +
+        `\n--- VIDEO THE STUDENT IS WATCHING ---\n${video.text}\n--- END VIDEO ---`
+      : '';
     const speechSubject = homeworkHelp?.subject || focus || '';
     const speechLanguage = spokenLanguage(text, history, speechSubject);
 
@@ -2367,7 +2395,8 @@ Pass only when the student's own submission clearly satisfies the check and rubr
         this.buildHomeworkGuardrailSectionText(homeworkEntries) +
         (record
           ? `\n\nFINAL CHECK before replying: teaching must come from the CLASS MATERIALS and facts about the student from the STUDENT RECORD. If the question is about neither (and it is not just a greeting/thanks), reply exactly ${QUICK_OUT_OF_SCOPE}. Never use general knowledge.`
-          : `\n\nFINAL CHECK before replying: is the answer actually found in the CLASS MATERIALS above? If not (and it is not just a greeting/thanks), reply exactly ${QUICK_OUT_OF_SCOPE}. Never use general knowledge.`));
+          : `\n\nFINAL CHECK before replying: is the answer actually found in the CLASS MATERIALS above? If not (and it is not just a greeting/thanks), reply exactly ${QUICK_OUT_OF_SCOPE}. Never use general knowledge.`) +
+        videoSection);
 
     const modelRequest = isLanguageSubject(speechSubject) ? text : writtenTutorRequest(conceptRequest);
     const modelHistory = isLanguageSubject(speechSubject) ? history : writtenTutorHistory(history);
@@ -2403,13 +2432,20 @@ Pass only when the student's own submission clearly satisfies the check and rubr
     opts?.signal?.throwIfAborted();
     if (homeworkHelp && !raw.trim()) throw new Error('Sam did not return a homework hint. Please try again.');
     const protectedReply = await measurePerformanceStage('homework_safety', () => this.protectHomeworkReply(raw, conceptRequest, homeworkEntries, {
-      history, images: homeworkHelp?.images || [], source: materials,
+      history, images: homeworkHelp?.images || [], source: video ? `${materials}\n${video.text}` : materials,
       knownMatch: homeworkHelpLocked ? homeworkHelp : lockedHomeworkMatch, studentName, signal: opts?.signal,
     }));
     opts?.signal?.throwIfAborted();
     if ((!lockedHomeworkMatch || homeworkHelp) && protectedReply.reply.toUpperCase().replace(/[^A-Z]/g, '').includes('OUTOFSCOPE')) {
       const recordReply = record && personal ? await this.answerFromStudentRecord(record, text, studentName, className, opts?.signal) : '';
       if (recordReply) return { reply: recordReply, followups: ['What are my strengths?', 'Where am I struggling?', 'Make me a study plan'], subjects, speechLanguage, speechSubject };
+      if (video) {
+        return {
+          reply: `I couldn't match that to this video or your units. Pause the video at the part you mean and ask me again, or tell me the words you see on the screen.`,
+          followups: ['Explain this part', 'Why is it like this?'],
+          subjects,
+        };
+      }
       const examples = ctx.lessons.slice(0, 3).map((l) => `"${l.title}" (${l.subject})`).join(', ');
       return {
         reply: `Sorry${firstName ? ` ${firstName}` : ''}, that isn't covered in your class lessons, so I can't answer it here. 🙂 I can help with your subjects: ${subjectList}.` +
@@ -2423,6 +2459,8 @@ Pass only when the student's own submission clearly satisfies the check and rubr
     const weakest = analysis ? record?.weakUnits[0] : undefined;
     const followups = homeworkHelpLocked || protectedReply.homework
       ? ['Give me one more small hint', 'Explain the concept as a story', 'Ask me a check question']
+      : video
+      ? ['Explain this part again', 'Why does that happen?', 'Give me another example']
       : weakest
       ? [`Train me on ${weakest.title}`, 'Make me a study plan for this week', `Ask me a quick ${weakest.subject} question`]
       : focus

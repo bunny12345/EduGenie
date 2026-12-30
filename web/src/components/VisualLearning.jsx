@@ -4,8 +4,15 @@ import 'katex/dist/katex.min.css';
 import { visualLessons, visualMediaUrl } from '../api';
 import { useStudentPageData } from '../studentPageCache';
 import './VisualLearning.css';
+import QuickSamBubble from './QuickSamBubble';
 
 const SPEEDS = [0.75, 1, 1.25, 1.5];
+const HIGHLIGHT = '#FF4FD8';
+// Loading a new clip resets playbackRate to defaultPlaybackRate, so both carry the chosen speed.
+const applySpeed = (element, speed) => {
+  element.defaultPlaybackRate = speed;
+  element.playbackRate = speed;
+};
 const SUBJECT_THEMES = [
   [/math/i, 'math', '📐'], [/phys/i, 'physics', '⚡'], [/chem/i, 'chemistry', '⚗️'], [/bio/i, 'biology', '🧬'],
   [/science/i, 'science', '🔬'], [/social|history|geo|civic|econ/i, 'social', '🌍'], [/english|hindi|malayalam|tamil|language/i, 'language', '📖'],
@@ -50,12 +57,25 @@ function Visual({ item, className = '' }) {
 
 // The audio position is the only clock: seeking backwards also undraws later strokes.
 function DiagramMark({ mark, t, reduced }) {
-  const { shape, coords, text, color, at, ms } = mark;
-  if (t < at) return null;
+  const { shape, coords, text, at, ms } = mark;
+  // "hi" windows are when the narration is naming this part.
+  const lit = Boolean(mark.hi?.some(([start, end]) => t >= start && t < end));
+  if (t < at || (mark.flash && !lit)) return null;
   const progress = reduced ? 1 : Math.min(1, (t - at) / ms);
   const [x, y, a, b, sweep] = coords;
-  const pen = { fill: 'none', stroke: color, strokeWidth: 3, strokeLinejoin: 'round', strokeLinecap: 'round' };
+  const color = lit ? HIGHLIGHT : mark.color;
+  const pen = { fill: 'none', stroke: color, strokeWidth: lit ? 6 : 3, strokeLinejoin: 'round', strokeLinecap: 'round' };
   const trace = { ...pen, pathLength: 1, strokeDasharray: `${progress} 1` };
+  if (mark.flash) return <polyline {...pen} className="eg-vl-lit" points={coords.join(' ')} />;
+  if (lit && shape === 'label') {
+    const width = text.length * 11 + 16;
+    return (
+      <g className="eg-vl-lit">
+        <rect x={x - width / 2} y={y - 13} width={width} height="26" rx="8" fill={HIGHLIGHT} />
+        <text x={x} y={y} fill="#fff" textAnchor="middle" dominantBaseline="central">{text}</text>
+      </g>
+    );
+  }
   switch (shape) {
     case 'line': return <polyline {...trace} points={coords.join(' ')} />;
     case 'polygon': return <polygon {...trace} points={coords.join(' ')} fill={color} fillOpacity={progress * 0.16} />;
@@ -78,7 +98,7 @@ function DiagramMark({ mark, t, reduced }) {
       const arc = `A${a} ${a} 0 ${Math.abs(turn) > 180 ? 1 : 0} ${turn > 0 ? 1 : 0} ${point(b + turn)}`;
       return shape === 'wedge'
         ? <path d={`M${x} ${y} L${point(b)} ${arc} Z`} fill={color} fillOpacity="0.17" />
-        : <path {...pen} aria-label="Arc" strokeWidth="5" d={`M${point(b)} ${arc}`} />;
+        : <path {...pen} aria-label="Arc" strokeWidth={lit ? 8 : 5} d={`M${point(b)} ${arc}`} />;
     }
     default: return null;
   }
@@ -243,10 +263,11 @@ function captionLine(words, t) {
   ));
 }
 
-export function VisualPartsPlayer({ video, onProgress, onClose, title, subtitle }) {
+export function VisualPartsPlayer({ video, onProgress, onClose, title, subtitle, momentRef, onAskSam }) {
   const scenes = video.scenes || [];
   const parts = video.parts?.length ? video.parts : [{ start: 0, end: scenes.length, title }];
   const [selected, setSelected] = useState(() => Math.max(0, parts.findIndex((part) => video.lastScene >= part.start && video.lastScene < part.end)));
+  const speedState = useState(1);
   const part = parts[selected];
   const lastScene = video.lastScene >= part.start && video.lastScene < part.end ? video.lastScene - part.start : 0;
   const partVideo = { ...video, scenes: scenes.slice(part.start, part.end), lastScene };
@@ -261,7 +282,8 @@ export function VisualPartsPlayer({ video, onProgress, onClose, title, subtitle 
           {selected < parts.length - 1 ? <button type="button" onClick={() => setSelected(selected + 1)}>Next part</button> : null}
         </div>
       ) : null}
-      <VisualPlayer key={`${video.id}:${selected}`} video={partVideo} title={title}
+      <VisualPlayer key={`${video.id}:${selected}`} video={partVideo} title={title} speedState={speedState}
+        momentRef={momentRef} onAskSam={onAskSam} partStart={part.start}
         subtitle={parts.length > 1 ? `${subtitle || ''} · Part ${selected + 1} of ${parts.length}` : subtitle}
         onClose={onClose} onNextPart={selected < parts.length - 1 ? () => setSelected(selected + 1) : undefined}
         onProgress={onProgress ? (scene, completed) => onProgress(scene + part.start, completed && selected === parts.length - 1) : undefined} />
@@ -269,12 +291,13 @@ export function VisualPartsPlayer({ video, onProgress, onClose, title, subtitle 
   );
 }
 
-export function VisualPlayer({ video, onProgress, onClose, onNextPart, title, subtitle }) {
+export function VisualPlayer({ video, onProgress, onClose, onNextPart, title, subtitle, speedState, momentRef, onAskSam, partStart = 0 }) {
   const scenes = useMemo(() => video.scenes || [], [video.scenes]);
   const [index, setIndex] = useState(() => Math.min(Math.max(video.lastScene || 0, 0), Math.max(scenes.length - 1, 0)));
   const [t, setT] = useState(0);
   const [playing, setPlaying] = useState(false);
-  const [speed, setSpeed] = useState(1);
+  const ownSpeed = useState(1);
+  const [speed, setSpeed] = speedState || ownSpeed;
   const [captions, setCaptions] = useState(true);
   const [finished, setFinished] = useState(false);
   const [audioError, setAudioError] = useState('');
@@ -310,7 +333,7 @@ export function VisualPlayer({ video, onProgress, onClose, onNextPart, title, su
     if (!element || !scene) return;
     setAudioError('');
     element.src = visualMediaUrl(scene.audioUrl);
-    element.playbackRate = speed;
+    applySpeed(element, speed);
     element.load();
     setT(pendingSeek.current);
     if (wantPlay.current) element.play().catch(() => setPlaying(false));
@@ -319,7 +342,7 @@ export function VisualPlayer({ video, onProgress, onClose, onNextPart, title, su
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [index, scene?.audioUrl]);
 
-  useEffect(() => { if (audio.current) audio.current.playbackRate = speed; }, [speed]);
+  useEffect(() => { if (audio.current) applySpeed(audio.current, speed); }, [speed]);
 
   const play = () => {
     if (!audio.current) return;
@@ -335,6 +358,15 @@ export function VisualPlayer({ video, onProgress, onClose, onNextPart, title, su
     audio.current.play().catch(() => setPlaying(false));
   };
   const pause = () => { wantPlay.current = false; audio.current?.pause(); };
+  useEffect(() => {
+    if (!momentRef) return undefined;
+    momentRef.current = () => {
+      pause();
+      if (document.fullscreenElement) document.exitFullscreen?.();
+      return { scene: partStart + index, timeMs: Math.round((audio.current?.currentTime || 0) * 1000) };
+    };
+    return () => { momentRef.current = null; };
+  });
   const goTo = (next, offset = 0) => {
     if (next < 0 || next >= scenes.length) return;
     setFinished(false);
@@ -413,6 +445,7 @@ export function VisualPlayer({ video, onProgress, onClose, onNextPart, title, su
           <button type="button" aria-label="Next scene" onClick={() => goTo(index + 1)} disabled={index === scenes.length - 1}>⏭</button>
           <span className="eg-vl-time">{formatDuration(elapsed)} / {formatDuration(total)}</span>
           <span className="eg-vl-spacer" />
+          {onAskSam ? <button type="button" className="eg-vl-ask" onClick={onAskSam}>🙋 Ask Sam</button> : null}
           <button type="button" aria-pressed={chapters} onClick={() => setChapters((open) => !open)}>☰ Chapters</button>
           <button type="button" aria-pressed={captions} aria-label="Captions" onClick={() => setCaptions((on) => !on)}>CC</button>
           <select aria-label="Playback speed" value={speed} onChange={(event) => setSpeed(Number(event.target.value))}>
@@ -462,7 +495,9 @@ export function VisualPlayer({ video, onProgress, onClose, onNextPart, title, su
   );
 }
 
-export default function VisualLearning() {
+export default function VisualLearning({ sam }) {
+  const momentRef = useRef(null);
+  const [askCount, setAskCount] = useState(0);
   const [library, loadLibrary] = useStudentPageData('visual-lessons');
   const [error, setError] = useState('');
   const [subject, setSubject] = useState('All');
@@ -507,6 +542,14 @@ export default function VisualLearning() {
       .catch(() => console.warn('Visual Learning progress could not be saved.'));
   }, [open, refresh]);
 
+  const samBubble = sam?.studentId ? (
+    <QuickSamBubble {...sam} openRequest={askCount}
+      video={open ? { title: open.unitTitle, getMoment: () => {
+        const moment = momentRef.current?.();
+        return moment ? { lessonId: open.lessonId, ...moment } : null;
+      } } : null} />
+  ) : null;
+
   if (open) {
     return (
       <div className="eg-vl">
@@ -516,8 +559,11 @@ export default function VisualLearning() {
           title={open.video.title || open.unitTitle}
           subtitle={`${open.subject} · ${open.className}`}
           onProgress={onProgress}
+          momentRef={momentRef}
+          onAskSam={samBubble ? () => setAskCount((count) => count + 1) : undefined}
           onClose={() => { setOpen(null); refresh(true); }}
         />
+        {samBubble}
       </div>
     );
   }
@@ -575,6 +621,7 @@ export default function VisualLearning() {
         })}
       </div>
       {library && !units.length && !error ? <p className="eg-vl-empty">Your Units will appear here once your school adds them.</p> : null}
+      {samBubble}
     </div>
   );
 }

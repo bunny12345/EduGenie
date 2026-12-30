@@ -70,6 +70,7 @@ class _Chat extends ChatApiService {
     List<Map<String, String>> recentMessages = const [],
     CancelToken? cancelToken,
     String? homeworkId,
+    Map<String, Object>? video,
   }) async {
     quickRequests.add((homeworkId: homeworkId, history: recentMessages));
     if (failure != null) throw Exception(failure);

@@ -495,7 +495,8 @@ export async function sendQuickSamChat(studentId, message, recentMessages, signa
     headers: options?.onDelta ? { ...headers, Accept: 'application/x-ndjson' } : headers,
     signal,
     body: JSON.stringify({ studentId, message, recentMessages, ...(homeworkId ? { homeworkId } : {}),
-      ...(options?.prepareVoice ? { prepareVoice: true } : {}) })
+      ...(options?.prepareVoice ? { prepareVoice: true } : {}),
+      ...(options?.video ? { video: options.video } : {}) })
   });
   if (options?.onDelta) return readChatStream(res, options.onDelta, signal, options.onReply, 512 * 1024);
   const data = await res.json();

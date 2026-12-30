@@ -5,6 +5,8 @@ import 'package:mobile/models/visual_lesson.dart';
 import 'package:mobile/screens/student/student_library_screen.dart';
 import 'package:mobile/state/student_providers.dart';
 import 'package:mobile/widgets/visual_lesson_player.dart';
+import 'package:mobile/widgets/quick_sam_bubble.dart';
+import 'package:mobile/state/exam_access_provider.dart';
 import 'package:mobile/services/api_client.dart';
 import 'package:mobile/services/student_api_service.dart';
 
@@ -129,6 +131,15 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  test('highlight windows are read with the drawing', () {
+    final mark = DiagramMark.fromJson({
+      'shape': 'line', 'coords': [120, 80, 120, 220], 'color': '#FF4FD8', 'at': 0, 'ms': 1,
+      'flash': true, 'hi': [[1000, 2000]],
+    });
+    expect(mark.flash, isTrue);
+    expect([mark.litAt(999), mark.litAt(1000), mark.litAt(2000)], [false, true, false]);
+  });
+
   testWidgets('library lists ready and upcoming Units', (tester) async {
     final units = [
       VisualUnit.fromJson({
@@ -142,7 +153,10 @@ void main() {
     ];
     await tester.pumpWidget(
       ProviderScope(
-        overrides: [visualLessonsProvider.overrideWith((ref) async => units)],
+        overrides: [
+          visualLessonsProvider.overrideWith((ref) async => units),
+          examAccessProvider.overrideWith((ref) => Stream.value(const ExamAccess())),
+        ],
         child: const MaterialApp(home: StudentLibraryScreen()),
       ),
     );
@@ -152,6 +166,7 @@ void main() {
     expect(find.text('4:50'), findsOneWidget);
     expect(find.text('✓ Watched'), findsOneWidget);
     expect(find.textContaining('Coming soon'), findsOneWidget);
+    expect(find.byType(QuickSamBubble), findsOneWidget);
   });
 
   testWidgets('multipart selection uses global progress and completes only on the final part', (tester) async {

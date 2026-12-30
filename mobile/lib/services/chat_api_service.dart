@@ -261,6 +261,7 @@ class ChatApiService {
     List<Map<String, String>> recentMessages = const [],
     CancelToken? cancelToken,
     String? homeworkId,
+    Map<String, Object>? video,
   }) async {
     try {
       final res = await _client.dio.post('/chat/quick', cancelToken: cancelToken, data: {
@@ -268,6 +269,7 @@ class ChatApiService {
         'message': message,
         'recentMessages': recentMessages,
         'homeworkId': ?homeworkId,
+        'video': ?video,
       });
       final data = Map<String, dynamic>.from(res.data as Map);
       if (data['success'] == false || data['reply'] == null) {

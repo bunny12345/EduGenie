@@ -95,7 +95,7 @@ export class VisualLearningService {
     const exp = Date.now() + MEDIA_TTL_MS;
     const scenes = (row.storyboard?.scenes ?? []).map(({ audio, drawing, ...scene }, index) => ({
       ...scene,
-      ...(drawing?.length ? { diagram: compileDrawing(drawing, scene.items, scene.durationMs ?? 0) } : {}),
+      ...(drawing?.length ? { diagram: compileDrawing(drawing, scene.items, scene.durationMs ?? 0, scene.words) } : {}),
       audioUrl: audio ? `/chat/visual-lessons/media/${row.id}/${index}?exp=${exp}&sig=${signVisualMedia(row.id, index, exp)}` : null,
     }));
     const parts = row.storyboard?.parts ?? [];
@@ -272,6 +272,17 @@ export class VisualLearningService {
   async ownerVersion(target: Target, id: string) {
     const row = await this.ownerRow(target, id);
     return { ...this.summary(row), ...this.publicStoryboard(row) };
+  }
+
+  // Permanently removes one version: students lose it at once, with its narration and watch progress.
+  async remove(target: Target, id: string) {
+    const row = await this.ownerRow(target, id);
+    if (effectiveStatus(row) === 'generating' || this.jobs.has(id)) throw new ConflictException('Stop the generation before deleting this video.');
+    const removed = this.rows(await this.db.client.from('unit_visual_lessons').delete()
+      .eq('id', id).eq('status', row.status).select('id'), 'delete the video');
+    if (!removed.length) throw new ConflictException('This video just changed. Refresh and try again.');
+    fs.rmSync(path.join(visualMediaRoot(), row.id), { recursive: true, force: true });
+    return { id: row.id };
   }
 
   // Checks that nothing else is generating this Unit, then reads its current textbook material.

@@ -39,6 +39,8 @@ class QuickSamState {
   final int speechRate;
   final String? error;
   final String? homeworkId;
+  // The paused Visual Learning moment ({lessonId, scene, timeMs}) being asked about.
+  final Map<String, Object>? video;
 
   const QuickSamState({
     this.open = false,
@@ -53,6 +55,7 @@ class QuickSamState {
     this.speechRate = 1,
     this.error,
     this.homeworkId,
+    this.video,
   });
 
   QuickSamState copyWith({
@@ -81,6 +84,7 @@ class QuickSamState {
     speechRate: speechRate ?? this.speechRate,
     error: clearError ? null : (error ?? this.error),
     homeworkId: homeworkId,
+    video: video,
   );
 }
 
@@ -160,7 +164,7 @@ class QuickSamNotifier extends Notifier<QuickSamState> {
     return env.at(_anchorPosition + Duration(milliseconds: sinceAnchor));
   }
 
-  void open({String firstName = '', String? homeworkId}) {
+  void open({String firstName = '', String? homeworkId, Map<String, Object>? video}) {
     _session++;
     _cancel?.cancel();
     _cancel = null;
@@ -168,9 +172,13 @@ class QuickSamNotifier extends Notifier<QuickSamState> {
     final session = _session;
     final revision = _speechRevision;
     final hi = firstName.isNotEmpty ? 'Hi $firstName!' : 'Hi!';
-    final greeting = "$hi 👋 I'm Sam. What would you like to learn today? You can ask me about any of your class subjects. You don't need to select a unit.";
+    final greeting = video != null
+        ? '$hi 👋 I paused your video. What would you like me to explain?'
+        : "$hi 👋 I'm Sam. What would you like to learn today? You can ask me about any of your class subjects. You don't need to select a unit.";
     state = QuickSamState(
       open: true,
+      video: video,
+      followups: video != null ? const ['Explain this part', 'Why is it like this?'] : const [],
       muted: state.muted,
       speechRate: state.speechRate,
       homeworkId: homeworkId,
@@ -238,7 +246,7 @@ class QuickSamNotifier extends Notifier<QuickSamState> {
     try {
       final res = await ref
           .read(chatApiServiceProvider)
-          .sendQuickChat(studentId: studentId, message: text, recentMessages: history, cancelToken: cancel, homeworkId: state.homeworkId);
+          .sendQuickChat(studentId: studentId, message: text, recentMessages: history, cancelToken: cancel, homeworkId: state.homeworkId, video: state.video);
       if (session != _session) return;
       var reply = (res['reply'] as String? ?? '').trim();
       if (reply.isEmpty) reply = "Sorry, I couldn't come up with an answer. Try asking in a different way.";

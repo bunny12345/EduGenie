@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../models/visual_lesson.dart';
 import '../../state/student_providers.dart';
 import '../../theme/app_colors.dart';
+import '../../widgets/quick_sam_bubble.dart';
 import '../../widgets/section_card.dart';
 import '../../widgets/student_page_refresh.dart';
 import '../../widgets/visual_lesson_player.dart';
@@ -56,6 +57,7 @@ class _StudentLibraryScreenState extends ConsumerState<StudentLibraryScreen> {
       providers: [visualLessonsProvider],
       child: Scaffold(
         appBar: AppBar(title: const Text('Visual Learning')),
+        floatingActionButton: const QuickSamBubble(),
         body: RefreshIndicator(
           onRefresh: () async => ref.invalidate(visualLessonsProvider),
           child: unitsAsync.when(
@@ -238,6 +240,7 @@ class VisualLessonScreen extends ConsumerStatefulWidget {
 class _VisualLessonScreenState extends ConsumerState<VisualLessonScreen> {
   late int _saved = widget.video.lastScene;
   late int _selected = _initialPart();
+  double _speed = 1;
 
   int _initialPart() {
     final found = widget.video.parts.indexWhere((part) => _saved >= part.start && _saved < part.end);
@@ -281,7 +284,11 @@ class _VisualLessonScreenState extends ConsumerState<VisualLessonScreen> {
                 video: widget.video.forPart(part), title: widget.video.title,
                 subtitle: parts.length > 1 ? 'Part ${_selected + 1} of ${parts.length}' : '',
                 onNextPart: _selected < parts.length - 1 ? () => setState(() => _selected++) : null,
+                initialSpeed: _speed,
+                onSpeed: (speed) => _speed = speed,
                 onProgress: (scene, completed) => _progress(scene, completed, part.start, parts.isEmpty || _selected == parts.length - 1),
+                onAskSam: (scene, timeMs) => openHomeSam(context, ref,
+                    video: {'lessonId': widget.unit.lessonId, 'scene': part.start + scene, 'timeMs': timeMs}),
               ),
             ],
           ),

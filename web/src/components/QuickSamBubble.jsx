@@ -40,7 +40,7 @@ function blobToBase64(blob) {
 
 export const HOMEWORK_HELP_PROMPT = 'Help me understand this homework without giving the answer. Give me one small guiding hint for calculations or tasks, or explain the underlying theory as a short memorable story, then ask me to try the next step myself.';
 
-export default function QuickSamBubble({ studentId, schoolName = '', greetingName = '', homeworkHelpRequest, onHomeworkHelpStarted }) {
+export default function QuickSamBubble({ studentId, schoolName = '', greetingName = '', homeworkHelpRequest, onHomeworkHelpStarted, video = null, openRequest = 0 }) {
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState([]);
   const [followups, setFollowups] = useState([]);
@@ -80,6 +80,11 @@ export default function QuickSamBubble({ studentId, schoolName = '', greetingNam
   const utteranceRef = useRef(null);
   const messagesRef = useRef([]);
   messagesRef.current = messages;
+  // The paused Visual Learning moment this conversation is about.
+  const videoRef = useRef(video);
+  videoRef.current = video;
+  const momentRef = useRef(null);
+  const openRequestRef = useRef(openRequest);
 
   const firstName = String(greetingName || '').trim().split(/\s+/)[0] || '';
 
@@ -319,6 +324,7 @@ export default function QuickSamBubble({ studentId, schoolName = '', greetingNam
         onDelta: (chunk) => { if (valid() && !acceptedReply) setPartialReply((prev) => prev + chunk); },
         onReply: acceptReply,
         prepareVoice: !mutedRef.current,
+        video: momentRef.current || undefined,
       });
       if (!valid()) return;
       const reply = String(res?.reply || '').trim() || "Sorry, I couldn't come up with an answer. Try asking in a different way.";
@@ -410,18 +416,22 @@ export default function QuickSamBubble({ studentId, schoolName = '', greetingNam
     stopSpeaking();
     stopRecorder(true);
     homeworkIdRef.current = homeworkId;
+    // Reading the moment also pauses the video.
+    momentRef.current = homeworkId ? null : videoRef.current?.getMoment() || null;
     setOpen(true);
     const greeting = [{
       role: 'ai',
       local: true,
-      text: `Hi${firstName ? ` ${firstName}` : ''}! 👋 I'm Sam. What would you like to learn today? You can ask me about any of your class subjects — no need to pick a subject or unit.`,
+      text: momentRef.current
+        ? `Hi${firstName ? ` ${firstName}` : ''}! 👋 I paused your video. What would you like me to explain?`
+        : `Hi${firstName ? ` ${firstName}` : ''}! 👋 I'm Sam. What would you like to learn today? You can ask me about any of your class subjects — no need to pick a subject or unit.`,
     }];
     messagesRef.current = greeting;
     setMessages(greeting);
     setBusy(false);
     setPartialReply('');
     setTranscribing(false);
-    setFollowups([]);
+    setFollowups(momentRef.current ? ['Explain this part', 'Why is it like this?'] : []);
     setError('');
     setInput('');
     if (!homeworkId) speakRef.current(greeting[0].text);
@@ -436,6 +446,12 @@ export default function QuickSamBubble({ studentId, schoolName = '', greetingNam
     }, 0);
     return () => clearTimeout(timer);
   }, [homeworkHelpRequest, onHomeworkHelpStarted, openSam]);
+
+  useEffect(() => {
+    if (openRequest === openRequestRef.current) return;
+    openRequestRef.current = openRequest;
+    openSam();
+  }, [openRequest, openSam]);
 
   // Closing wipes the whole conversation: nothing about it is kept.
   const closeSam = useCallback(() => {
@@ -519,7 +535,7 @@ export default function QuickSamBubble({ studentId, schoolName = '', greetingNam
           <header className="eg-sam-live-top">
             <div className="eg-sam-live-title">
               <strong>Sam</strong>
-              <span>{homeworkIdRef.current ? 'Homework help · hints & stories' : 'Quick help · all your class subjects'}</span>
+              <span>{homeworkIdRef.current ? 'Homework help · hints & stories' : momentRef.current ? `Video help · ${video?.title || ''}` : 'Quick help · all your class subjects'}</span>
             </div>
             {schoolName ? <div className="eg-sam-live-school">🏫 {schoolName}</div> : <span />}
             <div className="eg-sam-live-actions">
@@ -597,7 +613,7 @@ export default function QuickSamBubble({ studentId, schoolName = '', greetingNam
                 ref={inputRef}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder="Ask Sam anything from your units…"
+                placeholder={momentRef.current ? 'Ask Sam about this part of the video…' : 'Ask Sam anything from your units…'}
                 maxLength={1000}
                 disabled={recording}
               />

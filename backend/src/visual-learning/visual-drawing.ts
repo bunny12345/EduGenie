@@ -1,4 +1,5 @@
 import { ServiceUnavailableException } from '@nestjs/common';
+import { highlightMarks, LabelAnchor, SpokenWord } from './visual-highlight';
 
 const INKS = {
   chalk: '#EDF5FF', gold: '#FFD56B', mint: '#66E8BC', sky: '#78CEFF', coral: '#FF9788', lilac: '#C5ACFF',
@@ -96,11 +97,14 @@ export function readDrawing(input: unknown, itemCount: number, scene: string): D
 type MarkShape = Exclude<Shape, 'sector' | 'inscribed' | 'axes' | 'arrow'> | 'wedge' | 'tip';
 export type DiagramMark = {
   shape: MarkShape; coords: number[]; color: string; at: number; ms: number; text?: string;
+  // Narration windows in which the mark is highlighted; "flash" marks show only then.
+  hi?: [number, number][]; flash?: boolean;
 };
 
 // Resolve geometry and cue times once for both players. No model-authored SVG, paths or styles.
-export function compileDrawing(commands: DrawingCommand[], items: { at?: number }[], durationMs: number) {
+export function compileDrawing(commands: DrawingCommand[], items: { at?: number }[], durationMs: number, words: SpokenWord[] = []) {
   const marks: DiagramMark[] = [];
+  const anchors: LabelAnchor[] = [];
   // Both players paint in array order. A travelling dot must not hide a vector's direction.
   const arrowheads: DiagramMark[] = [];
   const time = (step: number) => step > 0 ? items[step - 1]?.at ?? 0 : 0;
@@ -112,10 +116,12 @@ export function compileDrawing(commands: DrawingCommand[], items: { at?: number 
   const label = (text: string, x: number, y: number, ink: Ink, at: number) => {
     const lines = text.match(/\S.{0,21}(?=\s|$)|\S{1,22}/g) ?? [];
     const top = Math.max(14, Math.min(286 - (lines.length - 1) * 20, y - (lines.length - 1) * 10));
+    const first = marks.length;
     lines.forEach((line, i) => {
       const margin = Math.min(195, line.length * 5.5 + 6);
       add('label', [Math.max(margin, Math.min(400 - margin, x)), top + i * 20], ink, at, 250, line);
     });
+    anchors.push({ text, x, y, marks: marks.slice(first) });
   };
   const arrow = ([x, y, u, v]: number[], ink: Ink, at: number) => {
     const angle = Math.atan2(v - y, u - x);
@@ -177,5 +183,5 @@ export function compileDrawing(commands: DrawingCommand[], items: { at?: number 
       add(shape, coords, ink, at, shape === 'move' ? Math.max(1, next - at) : Math.min(800, Math.max(150, next - at)));
     }
   }
-  return marks.concat(arrowheads);
+  return highlightMarks(marks, anchors, words).concat(arrowheads);
 }

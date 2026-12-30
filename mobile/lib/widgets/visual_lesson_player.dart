@@ -14,6 +14,7 @@ const visualSceneLabels = {
   'quiz': 'Try it', 'summary': 'Recap', 'realworld': 'Real world', 'gain': 'Why it matters',
 };
 const _speeds = [0.75, 1.0, 1.25, 1.5];
+const _highlight = Color(0xFFFF4FD8);
 const _chalk = Color(0xFFF4F1E6);
 const _chalkMuted = Color(0xFFBFD3C6);
 const _accent = Color(0xFFFFD66B);
@@ -28,8 +29,12 @@ class VisualLessonPlayer extends StatefulWidget {
   final void Function(int scene, bool completed)? onProgress;
   final AudioPlayer? player;
   final VoidCallback? onNextPart;
+  final double initialSpeed;
+  final ValueChanged<double>? onSpeed;
+  /// Shows "Ask Sam"; called with the paused scene and time.
+  final void Function(int scene, int timeMs)? onAskSam;
 
-  const VisualLessonPlayer({super.key, required this.video, required this.title, this.subtitle = '', this.onProgress, this.player, this.onNextPart});
+  const VisualLessonPlayer({super.key, required this.video, required this.title, this.subtitle = '', this.onProgress, this.player, this.onNextPart, this.initialSpeed = 1, this.onSpeed, this.onAskSam});
 
   @override
   State<VisualLessonPlayer> createState() => _VisualLessonPlayerState();
@@ -44,10 +49,12 @@ class _VisualLessonPlayerState extends State<VisualLessonPlayer> with SingleTick
   int _anchorMs = 0;
   DateTime _anchorAt = DateTime.now();
   int _generation = 0;
+  // Stops narration that is still loading from starting while Sam is open.
+  bool _held = false;
   bool _playing = false;
   bool _finished = false;
   bool _captions = true;
-  double _speed = 1;
+  late double _speed = widget.initialSpeed;
   String _audioError = '';
 
   List<VisualScene> get _scenes => widget.video.scenes;
@@ -116,7 +123,7 @@ class _VisualLessonPlayerState extends State<VisualLessonPlayer> with SingleTick
       await _player.setPlaybackRate(_speed);
       if (offset > 0) await _player.seek(Duration(milliseconds: offset));
       if (generation != _generation) return;
-      if (autoplay) await _player.resume();
+      if (autoplay && !_held) await _player.resume();
     } catch (_) {
       if (generation == _generation && mounted) setState(() => _audioError = 'Narration could not load. Reopen the video to refresh it.');
     }
@@ -137,7 +144,14 @@ class _VisualLessonPlayerState extends State<VisualLessonPlayer> with SingleTick
     }
   }
 
+  void _askSam() {
+    _held = true;
+    _pause();
+    widget.onAskSam!(_index, _t);
+  }
+
   Future<void> _play() async {
+    _held = false;
     if (_finished) {
       setState(() {
         _finished = false;
@@ -154,6 +168,7 @@ class _VisualLessonPlayerState extends State<VisualLessonPlayer> with SingleTick
   void _goTo(int next) {
     if (next < 0 || next >= _scenes.length) return;
     final wasPlaying = _playing;
+    _held = false;
     setState(() {
       _finished = false;
       _index = next;
@@ -164,6 +179,7 @@ class _VisualLessonPlayerState extends State<VisualLessonPlayer> with SingleTick
   void _setSpeed(double speed) {
     setState(() => _speed = speed);
     _player.setPlaybackRate(speed);
+    widget.onSpeed?.call(speed);
   }
 
   void _chapters() {
@@ -322,6 +338,13 @@ class _VisualLessonPlayerState extends State<VisualLessonPlayer> with SingleTick
           alignment: Alignment.centerLeft,
           child: Text('Scene ${_index + 1} of ${_scenes.length} · ${scene.heading}', style: Theme.of(context).textTheme.bodySmall),
         ),
+        if (widget.onAskSam != null) ...[
+          const SizedBox(height: 10),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: FilledButton.tonal(onPressed: _askSam, child: const Text('🙋 Ask Sam')),
+          ),
+        ],
       ],
     );
   }
@@ -497,14 +520,15 @@ class _DiagramPainter extends CustomPainter {
     canvas.translate((size.width - 400 * scale) / 2, (size.height - 300 * scale) / 2);
     canvas.scale(scale);
     for (final mark in marks) {
-      if (t < mark.at) continue;
+      final lit = mark.litAt(t);
+      if (t < mark.at || (mark.flash && !lit)) continue;
       final progress = reduced ? 1.0 : math.min(1.0, (t - mark.at) / mark.ms);
       final c = mark.coords;
       final pos = Offset(c[0], c[1]);
-      final color = Color(mark.color);
+      final color = lit ? _highlight : Color(mark.color);
       final pen = Paint()
         ..color = color
-        ..strokeWidth = 3
+        ..strokeWidth = lit ? 6 : 3
         ..style = PaintingStyle.stroke
         ..strokeCap = StrokeCap.round
         ..strokeJoin = StrokeJoin.round;
@@ -513,12 +537,16 @@ class _DiagramPainter extends CustomPainter {
         case 'label':
           final painter = TextPainter(
             text: TextSpan(text: mark.text, style: TextStyle(
-              color: color.withValues(alpha: progress), fontSize: 19, fontWeight: FontWeight.w800,
-              shadows: const [Shadow(blurRadius: 4), Shadow(blurRadius: 3)],
+              color: (lit ? Colors.white : color).withValues(alpha: progress), fontSize: 19, fontWeight: FontWeight.w800,
+              shadows: lit ? null : const [Shadow(blurRadius: 4), Shadow(blurRadius: 3)],
             )),
             textDirection: TextDirection.ltr,
           )..layout();
-          painter.paint(canvas, Offset((pos.dx - painter.width / 2).clamp(0, math.max(0.0, 400 - painter.width)).toDouble(), pos.dy - painter.height / 2));
+          final origin = Offset((pos.dx - painter.width / 2).clamp(0, math.max(0.0, 400 - painter.width)).toDouble(), pos.dy - painter.height / 2);
+          if (lit) {
+            canvas.drawRRect(RRect.fromRectAndRadius((origin & painter.size).inflate(4), const Radius.circular(8)), fill);
+          }
+          painter.paint(canvas, origin);
           painter.dispose();
         case 'dot':
           canvas.drawCircle(pos, 5 * progress, fill);
@@ -532,7 +560,7 @@ class _DiagramPainter extends CustomPainter {
         case 'wedge':
           final sector = mark.shape == 'wedge';
           canvas.drawArc(Rect.fromCircle(center: pos, radius: c[2]), c[3] * math.pi / 180, c[4] * math.pi / 180 * progress, sector,
-              sector ? (fill..color = color.withValues(alpha: .17)) : (pen..strokeWidth = 5));
+              sector ? (fill..color = color.withValues(alpha: .17)) : (pen..strokeWidth = lit ? 8 : 5));
         case 'line':
         case 'polygon':
         case 'tip':

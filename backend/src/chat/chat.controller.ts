@@ -29,6 +29,8 @@ type QuickChatPayload = {
   recentMessages?: Array<{ role: string; content: string }>;
   homeworkId?: string;
   prepareVoice?: boolean;
+  // The Visual Learning video the student paused; its content is read on the server.
+  video?: { lessonId: string; scene?: number; timeMs?: number };
 };
 
 type StreamHooks = {
@@ -269,6 +271,7 @@ export class ChatController {
       const response = await this.chatService.handleQuickMessage(studentId, payload?.message, {
         recentMessages: payload?.recentMessages,
         homeworkId: payload?.homeworkId,
+        video: payload?.video,
         ...options,
         signal,
       });

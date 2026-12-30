@@ -4,6 +4,12 @@ import VisualLearning, { SceneStage, VisualPlayer, VisualPartsPlayer } from './V
 import OwnerVisualLearning from './OwnerVisualLearning';
 import { ownerVisualLearningRequest, visualLessons } from '../api';
 
+let mockAsked;
+jest.mock('./QuickSamBubble', () => function MockQuickSam({ video, openRequest }) {
+  const React = require('react');
+  React.useEffect(() => { if (openRequest) mockAsked = video.getMoment(); }, [openRequest]); // eslint-disable-line react-hooks/exhaustive-deps
+  return <div data-testid="quick-sam" />;
+});
 jest.mock('../api', () => ({
   visualLessons: jest.fn(),
   ownerVisualLearningRequest: jest.fn(),
@@ -43,6 +49,37 @@ test('lists ready and upcoming Units and opens a ready video', async () => {
   expect(visualLessons).toHaveBeenCalledWith('l1?multipart=1');
   fireEvent.click(screen.getByRole('button', { name: 'Next scene' }));
   await waitFor(() => expect(visualLessons).toHaveBeenCalledWith('l1/progress', { scene: 1, completed: false }));
+});
+
+test('Ask Sam pauses the video and hands Sam the paused scene', async () => {
+  visualLessons.mockImplementation((path) => Promise.resolve(path
+    ? { lessonId: 'l1', subject: 'Mathematics', className: 'Class 10', video: { ...video, lastScene: 1 } }
+    : { units: [{ lessonId: 'l1', title: 'Arithmetic Sequences', subject: 'Mathematics', className: 'Class 10', orderIndex: 1, video: { id: 'video-1', durationMs: 10000, sceneCount: 2, lastScene: 1 } }] }));
+  render(<VisualLearning sam={{ studentId: 'student-1' }} />);
+  expect(screen.getByTestId('quick-sam')).toBeInTheDocument();
+  fireEvent.click(await screen.findByRole('button', { name: 'Watch Arithmetic Sequences' }));
+  window.HTMLMediaElement.prototype.pause.mockClear();
+  fireEvent.click(await screen.findByRole('button', { name: /Ask Sam/ }));
+  expect(window.HTMLMediaElement.prototype.pause).toHaveBeenCalled();
+  expect(mockAsked).toEqual({ lessonId: 'l1', scene: 1, timeMs: 0 });
+});
+
+test('the owner deletes a video only after confirming', async () => {
+  ownerVisualLearningRequest.mockImplementation((_token, action) => Promise.resolve(action ? {} : { voiceReady: true, units: [{
+    lessonId: 'l1', title: 'Trigonometry', subject: 'Mathematics', className: 'Class 10', documentCount: 1, orderIndex: 1,
+    versions: [{ id: 'v1', version: 1, status: 'approved' }],
+  }] }));
+  render(<OwnerVisualLearning token="owner" onSessionExpired={jest.fn()} />);
+  fireEvent.change(screen.getByLabelText('Syllabus'), { target: { value: 'CBSE' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Open Visual Learning' }));
+  const confirm = jest.spyOn(window, 'confirm').mockReturnValue(false);
+  fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+  expect(ownerVisualLearningRequest).not.toHaveBeenCalledWith('owner', 'versions/v1/delete', expect.anything(), expect.anything());
+  confirm.mockReturnValue(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+  expect(await screen.findByText('Video deleted.')).toBeInTheDocument();
+  expect(ownerVisualLearningRequest).toHaveBeenCalledWith('owner', 'versions/v1/delete', { syllabus: 'CBSE' }, {});
+  confirm.mockRestore();
 });
 
 test('part selection preserves global progress and only the last part completes the Unit', () => {
@@ -142,6 +179,35 @@ test('traces the arc with the audio, shows the angle on cue and undraws it on re
   expect(screen.queryByLabelText('Arc')).not.toBeInTheDocument();
   expect(board).not.toHaveTextContent('120°');
   expect(screen.getByText('Equal parts')).toBeInTheDocument();
+});
+
+test('the chosen speed survives new narration clips and part changes', () => {
+  const parts = [{ title: 'One', start: 0, end: 1, durationMs: 4000 }, { title: 'Two', start: 1, end: 2, durationMs: 6000 }];
+  render(<VisualPartsPlayer video={{ ...video, parts }} title={video.title} />);
+  fireEvent.change(screen.getByLabelText('Playback speed'), { target: { value: '1.5' } });
+  fireEvent.change(screen.getByLabelText('Choose a video'), { target: { value: '1' } });
+  expect(screen.getByLabelText('Playback speed')).toHaveValue('1.5');
+  // Browsers reset playbackRate to defaultPlaybackRate whenever a clip loads.
+  expect(screen.getByLabelText('Lesson narration').defaultPlaybackRate).toBe(1.5);
+});
+
+test('lights a diagram part only while the narration names it', () => {
+  const scene = {
+    type: 'concept', heading: 'Sides', items: [{ at: 0, title: 'Side a' }],
+    diagram: [
+      { shape: 'line', coords: [120, 80, 120, 220], color: '#FF4FD8', at: 0, ms: 1, flash: true, hi: [[1000, 2000]] },
+      { shape: 'label', coords: [99, 150], text: 'a', color: '#66E8BC', at: 0, ms: 250, hi: [[1000, 2000]] },
+    ],
+  };
+  const at = (t) => <SceneStage scene={scene} t={t} duration={4000} />;
+  const { container, rerender } = render(at(500));
+  expect(container.querySelector('.eg-vl-lit')).toBeNull();
+  rerender(at(1500));
+  expect(container.querySelector('polyline.eg-vl-lit')).toHaveAttribute('stroke', '#FF4FD8');
+  expect(container.querySelector('g.eg-vl-lit rect')).toHaveAttribute('fill', '#FF4FD8');
+  rerender(at(2500));
+  expect(container.querySelector('.eg-vl-lit')).toBeNull();
+  expect(container.querySelector('text')).toHaveAttribute('fill', '#66E8BC');
 });
 
 test('long videos retain all chapters and seek to the final illustration', () => {
