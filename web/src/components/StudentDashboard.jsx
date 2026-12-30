@@ -48,6 +48,7 @@ import {
 } from '../api';
 import { getStudentAttendance, getStudentLeaveRequests, getStudentTimetable, listSupportTickets, getFlashcardOverview, getQuizRushOverview } from '../api';
 import { createStudentPageCache, preloadStudentPages, StudentPageCacheContext } from '../studentPageCache';
+import VisualLearning from './VisualLearning';
 import StudentOrchard from './StudentOrchard';
 import StudentGames from './StudentGames';
 import StudentProgress from './StudentProgress';
@@ -419,7 +420,8 @@ function getHomeworkState(h) {
 // Sidebar tabs that used to be small cards on the Home screen. They now open as
 // their own focused page so Home can stay a clean overview.
 const UTILITY_TABS = {
-  Library: { icon: '📚', title: 'Library', sub: 'Extra reading and practice material picked for you.' },
+  // The `Library` key is kept so existing #Library links keep working.
+  Library: { icon: '🎬', title: 'Visual Learning', sub: 'Animated, narrated videos that explain each Unit step by step.' },
   Calendar: { icon: '📅', title: 'Calendar', sub: 'Plan your study sessions and keep track of what is coming up.' },
   Rewards: { icon: '🏅', title: 'Rewards', sub: 'Coins and badges you have collected so far.' },
   Settings: { icon: '⚙️', title: 'Settings', sub: 'Account, privacy and appearance preferences.' },
@@ -1601,7 +1603,7 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
     ['📈', 'Progress'],
     ['📅', 'Calendar'],
     ['🏅', 'Rewards'],
-    ['📚', 'Library'],
+    ['🎬', 'Library'],
     ['⚙️', 'Settings']
   ];
   const contentViewKey = activeSidebarTab === 'AI Tutor'
@@ -4120,18 +4122,23 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
       </header>
 
       {activeSidebarTab === 'Library' ? (
-        <article className="cardish eg-utility-card">
-          {panelError.library ? <p className="eg-loading">{panelError.library}</p> : null}
-          <ul className="mini-list bullets">
-            {safeArray(libraryTop).map((r) => (
-              <li key={r.id}>
-                <button className="eg-link-btn" onClick={() => onOpenResource(r.id)}>📚 {r.title || r.summary || 'Learning resource'}</button>
-              </li>
-            ))}
-            {!panelLoading.library && !libraryTop.length ? <li>No resources available.</li> : null}
-          </ul>
-          {selectedResource ? <p className="eg-inline-note">Opened: {selectedResource.title || 'Resource'}</p> : null}
-        </article>
+        <>
+          <VisualLearning />
+          {safeArray(libraryTop).length || panelError.library ? (
+            <article className="cardish eg-utility-card">
+              <h3>More resources</h3>
+              {panelError.library ? <p className="eg-loading">{panelError.library}</p> : null}
+              <ul className="mini-list bullets">
+                {safeArray(libraryTop).map((r) => (
+                  <li key={r.id}>
+                    <button className="eg-link-btn" onClick={() => onOpenResource(r.id)}>📚 {r.title || r.summary || 'Learning resource'}</button>
+                  </li>
+                ))}
+              </ul>
+              {selectedResource ? <p className="eg-inline-note">Opened: {selectedResource.title || 'Resource'}</p> : null}
+            </article>
+          ) : null}
+        </>
       ) : null}
 
       {activeSidebarTab === 'Calendar' ? (
@@ -4384,7 +4391,7 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
             <button key={item} className={`eg-nav-item ${activeSidebarTab === item ? 'active' : ''}`} onClick={() => onSidebarNavClick(item)}>
               <span className="eg-dot" />
               <span className="eg-nav-icon" aria-hidden="true">{icon}</span>
-              {item}
+              {UTILITY_TABS[item]?.title || item}
             </button>
           ))}
         </nav>
@@ -4770,9 +4777,9 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
                 </button>
                 <button className="eg-academ-card" onClick={() => onSidebarNavClick('Library')}>
                   <div className="eg-academ-icon" style={{ background: '#ecfdf5' }}>
-                    <img src="/assets/gifs/library.gif" alt="Library" width="36" height="36" style={{ objectFit: 'contain' }} />
+                    <img src="/assets/gifs/visual-learning.gif" alt="Visual Learning" width="36" height="36" style={{ objectFit: 'contain' }} />
                   </div>
-                  <span>Library</span>
+                  <span>Visual Learning</span>
                 </button>
               </div>
             </section>

@@ -8,6 +8,7 @@ import '../models/game_catalog_entry.dart';
 import '../models/homework_item.dart';
 import '../models/learning_score.dart';
 import '../models/library_resource.dart';
+import '../models/visual_lesson.dart';
 import '../models/orchard_data.dart';
 import '../models/quiz_rush_models.dart';
 import '../models/rewards_data.dart';
@@ -392,6 +393,23 @@ class StudentApiService {
         )
         .toList();
   }
+
+  /// Visual Learning Units for the signed-in student (`GET /chat/visual-lessons`).
+  Future<List<VisualUnit>> getVisualLessons() async {
+    final json = await _get('/chat/visual-lessons', const {});
+    return [
+      for (final unit in json['units'] as List? ?? const [])
+        if (unit is Map) VisualUnit.fromJson(Map<String, dynamic>.from(unit)),
+    ];
+  }
+
+  Future<VisualVideo> getVisualVideo(String lessonId) async {
+    final json = await _get('/chat/visual-lessons/${Uri.encodeComponent(lessonId)}', const {'multipart': '1'});
+    return VisualVideo.fromJson(Map<String, dynamic>.from(json['video'] as Map? ?? const {}));
+  }
+
+  Future<void> saveVisualProgress(String lessonId, {required int scene, bool completed = false}) =>
+      _post('/chat/visual-lessons/${Uri.encodeComponent(lessonId)}/progress', {'scene': scene, 'completed': completed});
 
   Future<Map<String, dynamic>> getSettings(String studentId) =>
       _get('/settings', {'studentId': studentId});

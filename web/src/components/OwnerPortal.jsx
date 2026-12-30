@@ -6,6 +6,7 @@ import SchoolEnquiriesInbox from './SchoolEnquiriesInbox';
 import RegistrationContactField, { EMPTY_REGISTRATION_PHONE, isRegistrationVerified, registrationPhoneNumber } from './RegistrationContactField';
 import OwnerSchoolManagement from './OwnerSchoolManagement';
 import OwnerCurriculum from './OwnerCurriculum';
+import OwnerVisualLearning from './OwnerVisualLearning';
 import SchoolSyllabusField from './SchoolSyllabusField';
 import OwnerDashboard from './OwnerDashboard';
 
@@ -348,6 +349,7 @@ export default function OwnerPortal() {
           section === 'school-enquiries' ? <SchoolEnquiriesInbox token={token} onAuthError={signOut} /> :
             section === 'registered-schools' ? <OwnerSchoolManagement token={token} onSessionExpired={signOut} /> :
               section === 'curriculum-upload' ? <OwnerCurriculum token={token} onSessionExpired={signOut} /> :
+              section === 'visual-learning' ? <OwnerVisualLearning token={token} onSessionExpired={signOut} /> :
               <OwnerSchoolRegistration token={token} onSessionExpired={signOut} />
       )}
     />;

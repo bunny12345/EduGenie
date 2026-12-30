@@ -5,6 +5,13 @@ import { readOpenAiStream } from './openai-stream';
 import { recordModelUsage, startPerformanceStage } from '../shared/request-performance';
 import { recordSchoolTokenUsage } from '../shared/school-token-usage';
 
+export class LlmIncompleteResponseError extends Error {
+  constructor(readonly reason: 'length' | 'empty' | 'refused') {
+    super(`AI response ${reason}.`);
+    this.name = 'LlmIncompleteResponseError';
+  }
+}
+
 @Injectable()
 export class LlmService {
   llmUrl: string;
@@ -141,7 +148,8 @@ export class LlmService {
     promptOrMessages: string | Array<{ role: string; content: string }>,
     opts?: { imageBase64?: string; imageBase64List?: string[]; requireModelResponse?: boolean; responseFormat?: 'json';
       jsonSchema?: { name: string; schema: Record<string, unknown> };
-      reasoningEffort?: 'medium'; maxOutputTokens?: number; signal?: AbortSignal; onDelta?: (text: string) => Promise<void>; onDraft?: (text: string) => Promise<void> }
+      reasoningEffort?: 'medium'; maxOutputTokens?: number; requireCompleteResponse?: boolean; signal?: AbortSignal;
+      onDelta?: (text: string) => Promise<void>; onDraft?: (text: string) => Promise<void> }
   ): Promise<string> {
     opts?.signal?.throwIfAborted();
     // Normalize to messages array for all providers
@@ -239,12 +247,21 @@ export class LlmService {
           }
           const data: any = await res.json();
           recordModelUsage(this.openAiModel, data?.usage);
-          const reply = data?.choices?.[0]?.message?.content;
+          const choice = data?.choices?.[0];
+          const reply = choice?.message?.content;
+          if (opts?.requireCompleteResponse) {
+            if (choice?.finish_reason === 'length') throw new LlmIncompleteResponseError('length');
+            if (choice?.message?.refusal) throw new LlmIncompleteResponseError('refused');
+            if (typeof reply !== 'string' || !reply.trim()) throw new LlmIncompleteResponseError('empty');
+          }
           if (reply) return reply.trim();
+          console.warn('OpenAI chat request returned no response content');
+        } else {
+          console.warn('OpenAI chat request returned non-ok status', res.status);
         }
-        console.warn('OpenAI chat request returned non-ok status', res.status);
       } catch (e) {
         opts?.signal?.throwIfAborted();
+        if (e instanceof LlmIncompleteResponseError) throw e;
         console.warn('OpenAI chat request error', e?.message || e);
         if (published) throw new Error("Sam's reply was interrupted. Please retry.");
       } finally {

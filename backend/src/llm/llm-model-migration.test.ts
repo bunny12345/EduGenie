@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { Readable } from 'stream';
 import { Response } from 'node-fetch';
-import { LlmService } from './llm.service';
+import { LlmIncompleteResponseError, LlmService } from './llm.service';
 
 test('Luna uses compatible chat parameters for text, streaming, JSON and image requests while overrides retain their parameters', async () => {
   const oldKey = process.env.OPENAI_API_KEY;
@@ -50,6 +50,7 @@ test('Luna uses compatible chat parameters for text, streaming, JSON and image r
     await llm.query('Verify the homework reasoning.', {
       responseFormat: 'json', requireModelResponse: true, reasoningEffort: 'medium', maxOutputTokens: 4096,
     });
+
     assert.equal(requests[3].reasoning_effort, 'medium');
     assert.equal(requests[3].max_completion_tokens, 4096);
     assert.equal(requests[3].temperature, undefined, 'Reasoning mode must not send incompatible temperature settings');
@@ -75,6 +76,39 @@ test('Luna uses compatible chat parameters for text, streaming, JSON and image r
       LLM_PROVIDER: oldProvider,
       OLLAMA_ONLY: oldOllama,
     })) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
+
+test('complete-response callers distinguish truncated, refused and empty AI responses', async () => {
+  const old = {
+    OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+    OLLAMA_ONLY: process.env.OLLAMA_ONLY,
+    LLM_PROVIDER: process.env.LLM_PROVIDER,
+  };
+  process.env.OPENAI_API_KEY = 'fixture-key';
+  delete process.env.OLLAMA_ONLY;
+  delete process.env.LLM_PROVIDER;
+  try {
+    const llm = new LlmService();
+    for (const [choice, reason] of [
+      [{ finish_reason: 'length', message: { content: null } }, 'length'],
+      [{ finish_reason: 'length', message: { content: '{"partial":true}' } }, 'length'],
+      [{ finish_reason: 'stop', message: { content: null, refusal: 'declined' } }, 'refused'],
+      [{ finish_reason: 'stop', message: { content: '' } }, 'empty'],
+    ] as const) {
+      llm['requestOpenAiChat'] = async () => new Response(JSON.stringify({ choices: [choice] }));
+      await assert.rejects(llm.query('Fixture', { requireModelResponse: true, requireCompleteResponse: true }),
+        (error: unknown) => error instanceof LlmIncompleteResponseError && error.reason === reason);
+    }
+    llm['requestOpenAiChat'] = async () => new Response(JSON.stringify({
+      choices: [{ finish_reason: 'stop', message: { content: '{"ok":true}' } }],
+    }));
+    assert.equal(await llm.query('Fixture', { requireCompleteResponse: true }), '{"ok":true}');
+  } finally {
+    for (const [name, value] of Object.entries(old)) {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
     }

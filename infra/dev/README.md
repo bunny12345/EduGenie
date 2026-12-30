@@ -159,10 +159,13 @@ To test the ElevenLabs voice, add `ELEVENLABS_API_KEY` (and optionally
 SAM_TTS_PROVIDER=elevenlabs ./dev.sh deploy backend
 ```
 
-Only the ElevenLabs settings are copied to dev in addition to the usual AI
-settings. Every deploy rewrites the dev environment, so include the variable
-each time you want ElevenLabs; deploying without it returns dev to the OpenAI
-voice.
+The ElevenLabs settings (and optional `VISUAL_LEARNING_VOICE_ID` /
+`VISUAL_LEARNING_MODEL_ID`) are always copied to dev in addition to the usual
+AI settings, because Visual Learning videos are always narrated with
+ElevenLabs. Sam's live voice uses ElevenLabs only when `SAM_TTS_PROVIDER=elevenlabs`
+is set. Every deploy rewrites the dev environment, so include that variable
+each time you want Sam on ElevenLabs; deploying without it returns Sam to the
+OpenAI voice.
 
 ### Test accounts (fake)
 

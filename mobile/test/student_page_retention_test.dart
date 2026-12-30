@@ -100,6 +100,7 @@ void main() {
     'rewards': rewardsProvider,
     'calendar': calendarEventsProvider,
     'library': libraryProvider,
+    'visual learning': visualLessonsProvider,
     'settings': settingsProvider,
     'report cards': reportCardsProvider,
     'attendance': studentAttendanceProvider,

@@ -6,6 +6,20 @@ sessions show a web-only/unsupported notice and can sign out, never fall through
 to the student portal. Web school administration and existing API/session
 contracts remain unchanged.
 
+## Visual Learning
+
+The student player renders the same approved Unit scenes as the website.
+For new illustrated versions, `scene.diagram` contains server-computed marks
+and cue times. Flutter draws the construction, labels and movement from the
+narration position, including after a scene change. Earlier versions without
+marks keep their existing layouts. New long Units are split into selectable,
+concept-oriented videos, each under one hour; progress is shared across parts.
+Existing videos remain unchanged. Updated clients request all parts; older
+installed apps show only part one and need an update to access the rest.
+Rebuild the app to see the new illustrations and parts.
+
+Run `flutter test --no-pub test/visual_learning_test.dart`.
+
 ## Student class leaderboard
 
 The Report Card screen has a Leaderboard tab for the latest fully completed

@@ -1075,9 +1075,9 @@ class _AcademicsGrid extends StatelessWidget {
       builder: (_) => const StudentRewardsScreen(),
     ),
     _AcademicItem(
-      gifAsset: 'assets/gifs/library.gif',
-      label: 'Library',
-      subtitle: 'Explore more',
+      gifAsset: 'assets/gifs/visual-learning.gif',
+      label: 'Visual Learning',
+      subtitle: 'Watch & learn',
       accent: const Color(0xFF06B6D4),
       builder: (_) => const StudentLibraryScreen(),
     ),

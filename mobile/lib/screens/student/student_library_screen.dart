@@ -1,51 +1,291 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../models/visual_lesson.dart';
 import '../../state/student_providers.dart';
 import '../../theme/app_colors.dart';
 import '../../widgets/section_card.dart';
 import '../../widgets/student_page_refresh.dart';
+import '../../widgets/visual_lesson_player.dart';
 
-class StudentLibraryScreen extends ConsumerWidget {
+String _subjectIcon(String subject) {
+  final s = subject.toLowerCase();
+  if (s.contains('math')) return '📐';
+  if (s.contains('phys')) return '⚡';
+  if (s.contains('chem')) return '⚗️';
+  if (s.contains('bio')) return '🧬';
+  if (s.contains('science')) return '🔬';
+  if (RegExp('social|history|geo|civic|econ').hasMatch(s)) return '🌍';
+  if (RegExp('english|hindi|malayalam|tamil|language').hasMatch(s)) return '📖';
+  return '✨';
+}
+
+/// Visual Learning — narrated, animated Unit videos (mirrors web `VisualLearning.jsx`).
+class StudentLibraryScreen extends ConsumerStatefulWidget {
   const StudentLibraryScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final libraryAsync = ref.watch(libraryProvider);
+  ConsumerState<StudentLibraryScreen> createState() => _StudentLibraryScreenState();
+}
+
+class _StudentLibraryScreenState extends ConsumerState<StudentLibraryScreen> {
+  String _subject = 'All';
+  String _opening = '';
+
+  Future<void> _open(VisualUnit unit) async {
+    if (unit.video == null || _opening.isNotEmpty) return;
+    setState(() => _opening = unit.lessonId);
+    try {
+      final video = await ref.read(studentApiServiceProvider).getVisualVideo(unit.lessonId);
+      if (!mounted) return;
+      await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => VisualLessonScreen(unit: unit, video: video)));
+      if (mounted) ref.invalidate(visualLessonsProvider);
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Unable to open this video: $e')));
+    } finally {
+      if (mounted) setState(() => _opening = '');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final unitsAsync = ref.watch(visualLessonsProvider);
+    final colors = AppColors.of(context);
 
     return StudentPageRefresh(
-      providers: [libraryProvider],
+      providers: [visualLessonsProvider],
       child: Scaffold(
-      appBar: AppBar(title: const Text('Library')),
-      body: RefreshIndicator(
-        onRefresh: () async => ref.invalidate(libraryProvider),
-        child: libraryAsync.when(
-          loading: () => ListView(padding: const EdgeInsets.all(16), children: const [SkeletonBox(height: 300)]),
-          error: (e, _) => ListView(padding: const EdgeInsets.all(16), children: [ErrorInline(message: 'Unable to load library: $e')]),
-          data: (resources) {
-            if (resources.isEmpty) {
+        appBar: AppBar(title: const Text('Visual Learning')),
+        body: RefreshIndicator(
+          onRefresh: () async => ref.invalidate(visualLessonsProvider),
+          child: unitsAsync.when(
+            loading: () => ListView(padding: const EdgeInsets.all(16), children: const [SkeletonBox(height: 300)]),
+            error: (e, _) => ListView(padding: const EdgeInsets.all(16), children: [ErrorInline(message: 'Unable to load Visual Learning: $e')]),
+            data: (all) {
+              final units = [...all]..sort((a, b) {
+                  final ready = (b.video != null ? 1 : 0) - (a.video != null ? 1 : 0);
+                  if (ready != 0) return ready;
+                  final subject = a.subject.compareTo(b.subject);
+                  return subject != 0 ? subject : a.orderIndex.compareTo(b.orderIndex);
+                });
+              final subjects = ['All', ...{for (final unit in units) unit.subject}];
+              final visible = units.where((unit) => _subject == 'All' || unit.subject == _subject).toList();
+              final ready = units.where((unit) => unit.video != null).length;
               return ListView(
                 padding: const EdgeInsets.all(16),
-                children: [Text('No resources available.', style: TextStyle(color: AppColors.of(context).muted, fontSize: 13))],
-              );
-            }
-            return ListView(
-              padding: const EdgeInsets.all(16),
-              children: [
-                for (final r in resources)
-                  SectionCard(
-                    child: ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: const Icon(Icons.menu_book_rounded, color: AppColors.brand),
-                      title: Text(r.title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
-                      subtitle: r.summary.isNotEmpty ? Text(r.summary, maxLines: 2, overflow: TextOverflow.ellipsis) : null,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      gradient: const LinearGradient(colors: [Color(0xFF1F3B30), Color(0xFF2C5444)]),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Row(
+                      children: [
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(14),
+                          child: Image.asset('assets/gifs/visual-learning.gif', width: 64, height: 64, fit: BoxFit.cover),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text('Watch it. See it. Get it.', style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w900)),
+                              const SizedBox(height: 4),
+                              const Text('Sam explains each Unit with animations, worked steps, a quick “Try it” and real-world uses.',
+                                  style: TextStyle(color: Color(0xFFCFE3D7), fontSize: 12.5, height: 1.35)),
+                              if (units.isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 6),
+                                  child: Text('$ready of ${units.length} Units ready', style: const TextStyle(color: Color(0xFFFFD66B), fontSize: 12, fontWeight: FontWeight.w800)),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-              ],
-            );
-          },
+                  const SizedBox(height: 14),
+                  if (subjects.length > 2)
+                    SizedBox(
+                      height: 40,
+                      child: ListView(
+                        scrollDirection: Axis.horizontal,
+                        children: [
+                          for (final subject in subjects)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: ChoiceChip(
+                                label: Text(subject == 'All' ? 'All subjects' : '${_subjectIcon(subject)} $subject'),
+                                selected: _subject == subject,
+                                onSelected: (_) => setState(() => _subject = subject),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  if (units.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Text('Your Units will appear here once your school adds them.', style: TextStyle(color: colors.muted, fontSize: 13)),
+                    ),
+                  for (final unit in visible) _UnitCard(unit: unit, opening: _opening == unit.lessonId, onTap: () => _open(unit)),
+                ],
+              );
+            },
+          ),
         ),
       ),
-    ));
+    );
+  }
+}
+
+class _UnitCard extends StatelessWidget {
+  final VisualUnit unit;
+  final bool opening;
+  final VoidCallback onTap;
+  const _UnitCard({required this.unit, required this.opening, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final video = unit.video;
+    final color = SubjectPalette.colorFor(unit.subject);
+    final colors = AppColors.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Opacity(
+        opacity: video == null ? .62 : 1,
+        child: SectionCard(
+          padding: EdgeInsets.zero,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(18),
+            onTap: video == null ? null : onTap,
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                children: [
+                  Container(
+                    width: 84,
+                    height: 64,
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(colors: [color, Color.lerp(color, Colors.black, .35)!], begin: Alignment.topLeft, end: Alignment.bottomRight),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        Text(_subjectIcon(unit.subject), style: const TextStyle(fontSize: 26)),
+                        if (video != null)
+                          Positioned(
+                            right: 5,
+                            bottom: 4,
+                            child: Text(video.partCount > 1 ? '${video.partCount} videos' : formatVisualDuration(video.durationMs),
+                                style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w800)),
+                          ),
+                        if (opening) const SizedBox(width: 28, height: 28, child: CircularProgressIndicator(strokeWidth: 3, color: Colors.white)),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('${unit.subject} · ${unit.className}'.toUpperCase(), style: TextStyle(color: colors.muted, fontSize: 10, fontWeight: FontWeight.w800)),
+                        const SizedBox(height: 2),
+                        Text(unit.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5)),
+                        const SizedBox(height: 6),
+                        if (video == null)
+                          Text('Coming soon · Sam is preparing this animation.', style: TextStyle(color: colors.muted, fontSize: 12))
+                        else
+                          Row(
+                            children: [
+                              Expanded(
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(4),
+                                  child: LinearProgressIndicator(minHeight: 5, value: video.progress, color: color, backgroundColor: color.withValues(alpha: .15)),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Text(video.completed ? '✓ Watched' : '${(video.progress * 100).round()}%',
+                                  style: TextStyle(color: video.completed ? AppColors.ok : colors.muted, fontSize: 11, fontWeight: FontWeight.w800)),
+                            ],
+                          ),
+                      ],
+                    ),
+                  ),
+                  if (video != null) Icon(Icons.play_circle_fill_rounded, color: color, size: 34, semanticLabel: 'Watch ${unit.title}'),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class VisualLessonScreen extends ConsumerStatefulWidget {
+  final VisualUnit unit;
+  final VisualVideo video;
+  const VisualLessonScreen({super.key, required this.unit, required this.video});
+
+  @override
+  ConsumerState<VisualLessonScreen> createState() => _VisualLessonScreenState();
+}
+
+class _VisualLessonScreenState extends ConsumerState<VisualLessonScreen> {
+  late int _saved = widget.video.lastScene;
+  late int _selected = _initialPart();
+
+  int _initialPart() {
+    final found = widget.video.parts.indexWhere((part) => _saved >= part.start && _saved < part.end);
+    return found < 0 ? 0 : found;
+  }
+
+  void _progress(int scene, bool completed, int start, bool finalPart) {
+    scene += start;
+    completed = completed && finalPart;
+    if (!completed && scene <= _saved) return;
+    _saved = scene > _saved ? scene : _saved;
+    ref.read(studentApiServiceProvider).saveVisualProgress(widget.unit.lessonId, scene: scene, completed: completed).catchError((Object _) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Video progress could not be saved.')));
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final parts = widget.video.parts;
+    final part = parts.isEmpty ? VisualVideoPart(title: widget.video.title, start: 0, end: widget.video.scenes.length, durationMs: widget.video.durationMs) : parts[_selected];
+    return Scaffold(
+        appBar: AppBar(title: Text(widget.video.title.isEmpty ? widget.unit.title : widget.video.title, maxLines: 1, overflow: TextOverflow.ellipsis)),
+        body: SafeArea(
+          child: ListView(
+            padding: const EdgeInsets.all(14),
+            children: [
+              Text('${widget.unit.subject} · ${widget.unit.className}', style: TextStyle(color: AppColors.of(context).muted, fontSize: 12, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 8),
+              if (parts.length > 1)
+                DropdownButtonFormField<int>(
+                  initialValue: _selected,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Choose a video'),
+                  items: [for (var index = 0; index < parts.length; index++)
+                    DropdownMenuItem(value: index, child: Text('Part ${index + 1}: ${parts[index].title} · ${formatVisualDuration(parts[index].durationMs)}', overflow: TextOverflow.ellipsis))],
+                  onChanged: (value) { if (value != null) setState(() => _selected = value); },
+                ),
+              if (parts.length > 1) const SizedBox(height: 8),
+              VisualLessonPlayer(
+                key: ValueKey('${widget.video.id}:$_selected'),
+                video: widget.video.forPart(part), title: widget.video.title,
+                subtitle: parts.length > 1 ? 'Part ${_selected + 1} of ${parts.length}' : '',
+                onNextPart: _selected < parts.length - 1 ? () => setState(() => _selected++) : null,
+                onProgress: (scene, completed) => _progress(scene, completed, part.start, parts.isEmpty || _selected == parts.length - 1),
+              ),
+            ],
+          ),
+        ),
+      );
   }
 }

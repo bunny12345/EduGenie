@@ -214,7 +214,7 @@ void main() {
             'Games',
             'Calendar',
             'Rewards',
-            'Library',
+            'Visual Learning',
           ]) {
             await tester.scrollUntilVisible(
               find.text(label),

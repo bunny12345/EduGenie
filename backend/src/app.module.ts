@@ -17,6 +17,8 @@ import { SettingsController } from './controllers/settings.controller';
 import { TeacherController } from './controllers/teacher.controller';
 import { CurriculumController } from './controllers/curriculum.controller';
 import { OwnerCurriculumController } from './controllers/owner-curriculum.controller';
+import { OwnerVisualLearningController, VisualLearningController } from './visual-learning/visual-learning.controller';
+import { VisualLearningService } from './visual-learning/visual-learning.service';
 import { AuthController } from './controllers/auth.controller';
 import { SchoolController } from './controllers/school.controller';
 import { OrchardController } from './orchard/orchard.controller';
@@ -71,6 +73,8 @@ import { SchoolManagementService } from './auth/school-management.service';
     TeacherController,
     CurriculumController,
     OwnerCurriculumController,
+    VisualLearningController,
+    OwnerVisualLearningController,
     AuthController,
     SchoolController,
     OrchardController,
@@ -79,6 +83,6 @@ import { SchoolManagementService } from './auth/school-management.service';
     AttendanceController,
     TimetableController
   ],
-  providers: [{ provide: APP_INTERCEPTOR, useClass: RequestPerformanceInterceptor }, { provide: APP_INTERCEPTOR, useClass: SchoolTokenUsageInterceptor }, SchoolTokenUsage, SupabaseService, AuthGuard, OwnerAuthService, OwnerGuard, OwnerIdentityGuard, StudentAuthService, SchoolManagementService, EmailService, RegistrationPhoneService, RegistrationEmailService, PasswordResetService, CurriculumService, EmbeddingsService, OrchardService, FlashcardsService, QuizRushService, LlmService, LearningScoreService, SupportService, VisitorService, FcmService, StudentDigestService, NotificationsService, AbsenceEmailService]
+  providers: [{ provide: APP_INTERCEPTOR, useClass: RequestPerformanceInterceptor }, { provide: APP_INTERCEPTOR, useClass: SchoolTokenUsageInterceptor }, SchoolTokenUsage, SupabaseService, AuthGuard, OwnerAuthService, OwnerGuard, OwnerIdentityGuard, StudentAuthService, SchoolManagementService, EmailService, RegistrationPhoneService, RegistrationEmailService, PasswordResetService, CurriculumService, EmbeddingsService, OrchardService, FlashcardsService, QuizRushService, LlmService, LearningScoreService, SupportService, VisitorService, FcmService, StudentDigestService, NotificationsService, AbsenceEmailService, VisualLearningService]
 })
 export class AppModule {}

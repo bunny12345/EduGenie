@@ -84,6 +84,7 @@ Future<void> preloadStudentPages(
     ('progress', () => warm(progressProvider)),
     ('calendar', () => warm(calendarEventsProvider)),
     ('library', () => warm(libraryProvider)),
+    ('visual learning', () => warm(visualLessonsProvider)),
     ('rewards', () => warm(rewardsProvider)),
     ('settings', () => warm(settingsProvider)),
     ('report cards', () => warm(reportCardsProvider)),

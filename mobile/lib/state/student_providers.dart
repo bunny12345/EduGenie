@@ -8,6 +8,7 @@ import '../models/game_catalog_entry.dart';
 import '../models/homework_item.dart';
 import '../models/learning_score.dart';
 import '../models/library_resource.dart';
+import '../models/visual_lesson.dart';
 import '../models/orchard_data.dart';
 import '../models/rewards_data.dart';
 import '../models/report_card.dart';
@@ -114,6 +115,11 @@ final calendarEventsProvider = FutureProvider.autoDispose<List<CalendarEvent>>((
 final libraryProvider = FutureProvider.autoDispose<List<LibraryResource>>((ref) {
   _requireStudentId(ref); // library isn't per-student, but still auth-gated
   return retainStudentPage(ref, () => ref.watch(studentApiServiceProvider).getLibrary());
+});
+
+final visualLessonsProvider = FutureProvider.autoDispose<List<VisualUnit>>((ref) {
+  _requireStudentId(ref);
+  return retainStudentPage(ref, () => ref.watch(studentApiServiceProvider).getVisualLessons());
 });
 
 final settingsProvider = FutureProvider.autoDispose<Map<String, dynamic>>((ref) {

@@ -117,6 +117,12 @@ export function ownerCurriculumRequest(token, action, target = {}, payload) {
   return ownerRequest(`owner/curriculum${action ? `/${action}` : ''}${query ? `?${query}` : ''}`, token, payload);
 }
 
+export function ownerVisualLearningRequest(token, action, target = {}, payload) {
+  const query = payload === undefined ? new URLSearchParams(target).toString() : '';
+  return ownerRequest(`owner/visual-learning${action ? `/${action}` : ''}${query ? `?${query}` : ''}`, token,
+    payload === undefined ? undefined : { ...target, ...payload });
+}
+
 export async function ownerCurriculumPdf(token, action, options, file) {
   const { validateCurriculumPdf, readCurriculumPdfStream } = await import('./curriculumPdfStream');
   if (file) validateCurriculumPdf(file);
@@ -450,6 +456,23 @@ export async function unitMasteryPath(lessonId, signal, action) {
   }
   return checkSuccess(data, 'Mastery Path');
 }
+
+// Visual Learning: animated, narrated Unit videos. Paths are relative to the backend.
+export async function visualLessons(path = '', body, signal) {
+  const res = await fetch(`${API_BASE}/chat/visual-lessons${path ? `/${path}` : ''}`, {
+    method: body === undefined ? 'GET' : 'POST', headers: await authHeaders(), signal,
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const error = new Error(data.message || data.error || 'Visual Learning is unavailable.');
+    error.status = res.status;
+    throw error;
+  }
+  return checkSuccess(data, 'Visual Learning');
+}
+
+export const visualMediaUrl = (path) => (path ? `${API_BASE}${path}` : '');
 
 export async function sendChat(studentId, message, personality, conversationId, recentMessages, imageDataUrl, imageDataUrls, imageNames, lessonId, lessonTitle, lessonSubject, signal, onDelta, options) {
   const headers = await authHeaders();

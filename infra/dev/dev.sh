@@ -182,9 +182,10 @@ make_env() {
       if [ "$experiment" = true ]; then
         echo "SAM_REALTIME_TTS_EXPERIMENT=true"
       fi
+      # Visual Learning narration always uses ElevenLabs; Sam's live voice switches only with SAM_TTS_PROVIDER.
+      grep -E '^(ELEVENLABS_API_KEY|ELEVENLABS_VOICE_ID|ELEVENLABS_MODEL_ID|ELEVENLABS_BASE_URL|VISUAL_LEARNING_VOICE_ID|VISUAL_LEARNING_MODEL_ID)=' "$REPO/backend/.env" || true
       if [ "$tts_provider" = elevenlabs ]; then
         echo "SAM_TTS_PROVIDER=elevenlabs"
-        grep -E '^(ELEVENLABS_API_KEY|ELEVENLABS_VOICE_ID|ELEVENLABS_MODEL_ID|ELEVENLABS_BASE_URL)=' "$REPO/backend/.env" || true
       fi
     } > "$ENV_FILE"
   )

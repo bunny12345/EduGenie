@@ -482,11 +482,11 @@ test('Home preserves summary data but does not fetch unopened library, calendar 
   expect(api.listCurriculumLessons).not.toHaveBeenCalled();
   expect(screen.getByRole('complementary')).toHaveClass('eg-sidebar');
 
-  fireEvent.click(screen.getAllByRole('button', { name: 'Library', exact: true })[0]);
+  fireEvent.click(screen.getAllByRole('button', { name: 'Visual Learning', exact: true })[0]);
   await waitFor(() => expect(api.getLibrary).toHaveBeenCalledTimes(1));
   expect(api.getCalendar).not.toHaveBeenCalled();
   fireEvent.click(screen.getAllByRole('button', { name: 'Home', exact: true })[0]);
-  fireEvent.click(screen.getAllByRole('button', { name: 'Library', exact: true })[0]);
+  fireEvent.click(screen.getAllByRole('button', { name: 'Visual Learning', exact: true })[0]);
   await waitFor(() => expect(api.getLibrary).toHaveBeenCalledTimes(1));
 });
 
