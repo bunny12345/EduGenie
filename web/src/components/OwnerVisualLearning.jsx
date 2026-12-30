@@ -29,6 +29,7 @@ function VisualLibrary({ token, syllabus, onSessionExpired }) {
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState('');
   const [className, setClassName] = useState('');
+  const [subject, setSubject] = useState('');
   const [preview, setPreview] = useState(null);
   const target = useMemo(() => ({ syllabus }), [syllabus]);
 
@@ -48,7 +49,11 @@ function VisualLibrary({ token, syllabus, onSessionExpired }) {
   }, [generating, load]);
 
   const classes = useMemo(() => [...new Set((data?.units || []).map((unit) => unit.className))].sort((a, b) => classOrder(a) - classOrder(b)), [data]);
-  const units = (data?.units || []).filter((unit) => !className || unit.className === className)
+  const classUnits = (data?.units || []).filter((unit) => !className || unit.className === className);
+  const subjects = [...new Set(classUnits.map((unit) => unit.subject))].sort((a, b) => a.localeCompare(b));
+  // A subject missing from the newly chosen class falls back to all subjects.
+  const activeSubject = subjects.includes(subject) ? subject : '';
+  const units = classUnits.filter((unit) => !activeSubject || unit.subject === activeSubject)
     .sort((a, b) => classOrder(a.className) - classOrder(b.className) || a.subject.localeCompare(b.subject) || a.orderIndex - b.orderIndex);
 
   const act = async (key, action, payload, message) => {
@@ -123,13 +128,21 @@ function VisualLibrary({ token, syllabus, onSessionExpired }) {
       {data && !data.voiceReady ? <p className="rg-error" role="alert">ElevenLabs is not configured on the server, so new videos cannot be generated.</p> : null}
       {error ? <p className="rg-error" role="alert">{error}</p> : null}
       {notice ? <p className="rg-success" role="status">{notice}</p> : null}
-      {classes.length > 1 ? (
-        <label className="eg-vl-owner-filter">Class
-          <select value={className} onChange={(event) => setClassName(event.target.value)}>
-            <option value="">All classes</option>
-            {classes.map((name) => <option key={name} value={name}>{name}</option>)}
-          </select>
-        </label>
+      {data?.units?.length ? (
+        <div className="eg-vl-owner-filters">
+          <label className="eg-vl-owner-filter">Class
+            <select value={className} onChange={(event) => setClassName(event.target.value)}>
+              <option value="">All classes</option>
+              {classes.map((name) => <option key={name} value={name}>{name}</option>)}
+            </select>
+          </label>
+          <label className="eg-vl-owner-filter">Subject
+            <select value={activeSubject} onChange={(event) => setSubject(event.target.value)}>
+              <option value="">All subjects</option>
+              {subjects.map((name) => <option key={name} value={name}>{name}</option>)}
+            </select>
+          </label>
+        </div>
       ) : null}
       {data && !units.length ? <p className="eg-vl-muted">No Units found for this syllabus yet.</p> : null}
       <ul className="eg-vl-owner-units">

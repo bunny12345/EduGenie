@@ -220,6 +220,7 @@
 /* Owner review */
 .eg-vl-owner-library { display: grid; gap: 14px; margin-top: 18px; }
 .eg-vl-owner-intro { margin: 0; color: #5d6283; font-size: 13px; line-height: 1.6; }
+.eg-vl-owner-filters { display: flex; flex-wrap: wrap; gap: 14px; }
 .eg-vl-owner-filter { display: flex; align-items: center; gap: 10px; color: #474c72; font-size: 13px; font-weight: 700; }
 .eg-vl-owner-filter select { padding: 8px 10px; border: 1px solid #dcdcf3; border-radius: 10px; font: inherit; }
 .eg-vl-owner-units { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }

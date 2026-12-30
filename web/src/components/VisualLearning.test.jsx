@@ -82,6 +82,22 @@ test('the owner deletes a video only after confirming', async () => {
   confirm.mockRestore();
 });
 
+test('the owner narrows Units by class and subject', async () => {
+  ownerVisualLearningRequest.mockResolvedValue({ voiceReady: true, units: [
+    ['l1', 'Trigonometry', 'Mathematics', 'Class 10'], ['l2', 'Light', 'Physics', 'Class 10'], ['l3', 'Fractions', 'Mathematics', 'Class 6'],
+  ].map(([lessonId, title, subject, className]) => ({ lessonId, title, subject, className, documentCount: 1, orderIndex: 1, versions: [] })) });
+  render(<OwnerVisualLearning token="owner" onSessionExpired={jest.fn()} />);
+  fireEvent.change(screen.getByLabelText('Syllabus'), { target: { value: 'CBSE' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Open Visual Learning' }));
+  fireEvent.change(await screen.findByLabelText('Subject'), { target: { value: 'Physics' } });
+  expect(screen.getByText('Light')).toBeInTheDocument();
+  expect(screen.queryByText('Trigonometry')).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Class'), { target: { value: 'Class 6' } });
+  expect(screen.getByLabelText('Subject')).toHaveValue('');
+  expect(screen.getByText('Fractions')).toBeInTheDocument();
+  expect(screen.queryByText('Light')).not.toBeInTheDocument();
+});
+
 test('part selection preserves global progress and only the last part completes the Unit', () => {
   const onProgress = jest.fn();
   const parts = [
