@@ -383,6 +383,17 @@ test('splits without losing scenes at preferred concept boundaries and rejects h
   assert.throws(() => splitVisualParts([{ ...scenes[0], durationMs: 0 }]), /invalid/);
 });
 
+test('long videos become even parts of about half an hour, cut where a concept starts', () => {
+  const minutes = (count: number, concepts: number[]) => Array.from({ length: count }, (_, index) => ({
+    ...storyboard().scenes[1], type: concepts.includes(index) ? 'concept' : 'steps', heading: `Minute ${index}`, durationMs: 60_000,
+  })) as VisualScene[];
+  const ranges = (scenes: VisualScene[]) => splitVisualParts(scenes).map(({ start, end }) => [start, end]);
+  assert.deepEqual(ranges(minutes(35, [17])), [[0, 35]]);
+  assert.deepEqual(ranges(minutes(58, [27, 50])), [[0, 27], [27, 58]]);
+  assert.deepEqual(ranges(minutes(58, [50])), [[0, 29], [29, 58]]);
+  assert.deepEqual(ranges(minutes(90, [31, 62])), [[0, 31], [31, 62], [62, 90]]);
+});
+
 test('stopping aborts in-flight generation and wins a race against the final save', async () => {
   for (const stage of ['provider', 'save'] as const) {
     const id = randomUUID();
@@ -544,10 +555,12 @@ test('legacy clients receive only the first part and cannot complete a Unit afte
   } }) } } as unknown as SupabaseService;
   const service = new VisualLearningService(db, null, null, null);
   const id = randomUUID();
-  const scenes = [0, 1].map((index) => ({ ...storyboard().scenes[1], audio: `scene-${index}.mp3`, durationMs: 1000 })) as VisualScene[];
+  const scenes = [0, 1].map((index) => ({ ...storyboard().scenes[1], audio: `scene-${index}.mp3`, durationMs: 1_800_000 })) as VisualScene[];
   const row = { id, storyboard: { title: 'Unit', subtitle: '', scenes, parts: [
-    { title: 'One', start: 0, end: 1, durationMs: 1000 }, { title: 'Two', start: 1, end: 2, durationMs: 1000 },
+    { title: 'One', start: 0, end: 1, durationMs: 1_800_000 }, { title: 'Two', start: 1, end: 2, durationMs: 1_800_000 },
   ] } };
+  const shorter = { id, storyboard: { ...row.storyboard, scenes: scenes.map((scene) => ({ ...scene, durationMs: 1000 })) } };
+  assert.equal(Reflect.get(service, 'publicStoryboard').call(service, shorter, false).scenes.length, 2);
   const legacy = Reflect.get(service, 'publicStoryboard').call(service, row, false);
   const updated = Reflect.get(service, 'publicStoryboard').call(service, row, true);
   assert.equal(legacy.scenes.length, 1);

@@ -1,7 +1,10 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../models/visual_lesson.dart';
+import '../../state/quick_sam_provider.dart';
 import '../../state/student_providers.dart';
 import '../../theme/app_colors.dart';
 import '../../widgets/quick_sam_bubble.dart';
@@ -241,6 +244,30 @@ class _VisualLessonScreenState extends ConsumerState<VisualLessonScreen> {
   late int _saved = widget.video.lastScene;
   late int _selected = _initialPart();
   double _speed = 1;
+  final _moment = VisualMomentRef();
+  // Set only while the small chat is up, so Sam isn't created just by watching.
+  QuickSamNotifier? _sam;
+
+  @override
+  void dispose() {
+    final sam = _sam;
+    if (sam != null) Future.microtask(sam.close);
+    super.dispose();
+  }
+
+  Map<String, Object> _video(int scene, int timeMs) => {'lessonId': widget.unit.lessonId, 'scene': scene, 'timeMs': timeMs};
+
+  void _closeSam() {
+    _sam?.close();
+    setState(() => _sam = null);
+  }
+
+  void _toggleSam(int scene, int timeMs) {
+    if (_sam != null && ref.read(quickSamProvider).open) return _closeSam();
+    if (openVideoSam(context, ref, _video(scene, timeMs))) {
+      setState(() => _sam = ref.read(quickSamProvider.notifier));
+    }
+  }
 
   int _initialPart() {
     final found = widget.video.parts.indexWhere((part) => _saved >= part.start && _saved < part.end);
@@ -261,11 +288,15 @@ class _VisualLessonScreenState extends ConsumerState<VisualLessonScreen> {
   Widget build(BuildContext context) {
     final parts = widget.video.parts;
     final part = parts.isEmpty ? VisualVideoPart(title: widget.video.title, start: 0, end: widget.video.scenes.length, durationMs: widget.video.durationMs) : parts[_selected];
+    final samOpen = _sam != null && ref.watch(quickSamProvider.select((s) => s.open));
     return Scaffold(
         appBar: AppBar(title: Text(widget.video.title.isEmpty ? widget.unit.title : widget.video.title, maxLines: 1, overflow: TextOverflow.ellipsis)),
         body: SafeArea(
-          child: ListView(
-            padding: const EdgeInsets.all(14),
+          child: LayoutBuilder(builder: (context, constraints) {
+          final samHeight = math.min(constraints.maxHeight, math.max(constraints.maxHeight * .44, 300.0));
+          return Stack(children: [
+          ListView(
+            padding: EdgeInsets.fromLTRB(14, 14, 14, samOpen ? samHeight + 24 : 14),
             children: [
               Text('${widget.unit.subject} · ${widget.unit.className}', style: TextStyle(color: AppColors.of(context).muted, fontSize: 12, fontWeight: FontWeight.w700)),
               const SizedBox(height: 8),
@@ -287,11 +318,32 @@ class _VisualLessonScreenState extends ConsumerState<VisualLessonScreen> {
                 initialSpeed: _speed,
                 onSpeed: (speed) => _speed = speed,
                 onProgress: (scene, completed) => _progress(scene, completed, part.start, parts.isEmpty || _selected == parts.length - 1),
-                onAskSam: (scene, timeMs) => openHomeSam(context, ref,
-                    video: {'lessonId': widget.unit.lessonId, 'scene': part.start + scene, 'timeMs': timeMs}),
+                onAskSam: (scene, timeMs) => _toggleSam(part.start + scene, timeMs),
+                momentRef: _moment,
+                onPlay: () {
+                  if (_sam != null) _sam!.stopSpeaking();
+                },
+                maxStageHeight: samOpen ? math.max(constraints.maxHeight - samHeight - 40, 200) : null,
               ),
             ],
           ),
+          if (samOpen)
+            Positioned(
+              right: 10,
+              bottom: 10,
+              width: math.min(constraints.maxWidth - 20, 340),
+              height: samHeight,
+              child: QuickSamScreen(
+                compact: true,
+                onClose: _closeSam,
+                beforeAsk: () {
+                  final moment = _moment.take?.call();
+                  if (moment != null) _sam?.updateVideo(_video(part.start + moment.scene, moment.timeMs));
+                },
+              ),
+            ),
+          ]);
+          }),
         ),
       );
   }

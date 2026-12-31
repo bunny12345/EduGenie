@@ -9,6 +9,31 @@ import 'package:mobile/widgets/quick_sam_bubble.dart';
 import 'package:mobile/state/exam_access_provider.dart';
 import 'package:mobile/services/api_client.dart';
 import 'package:mobile/services/student_api_service.dart';
+import 'package:mobile/models/session.dart';
+import 'package:mobile/state/quick_sam_provider.dart';
+import 'package:mobile/state/session_provider.dart';
+import 'package:mobile/widgets/sam_avatar.dart';
+
+class _Sam extends QuickSamNotifier {
+  @override
+  QuickSamState build() => const QuickSamState();
+
+  @override
+  void open({String firstName = '', String? homeworkId, Map<String, Object>? video}) {
+    state = QuickSamState(open: true, video: video, followups: const ['Explain this part', 'Why is it like this?']);
+  }
+
+  @override
+  Future<void> close() async => state = const QuickSamState();
+
+  @override
+  Future<void> stopSpeaking() async {}
+}
+
+class _Session extends SessionNotifier {
+  @override
+  Future<Session?> build() async => const Session(role: 'student', userId: 'student', token: 'fixture', name: 'Learner');
+}
 
 class _VisualApi extends StudentApiService {
   _VisualApi() : super(ApiClient());
@@ -167,6 +192,46 @@ void main() {
     expect(find.text('✓ Watched'), findsOneWidget);
     expect(find.textContaining('Coming soon'), findsOneWidget);
     expect(find.byType(QuickSamBubble), findsOneWidget);
+  });
+
+  testWidgets('Ask Sam opens a small chat beside the video that closes on the second tap', (tester) async {
+    final sam = _Sam();
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final unit = VisualUnit.fromJson(const {'lessonId': 'unit', 'title': 'Unit', 'subject': 'Maths', 'className': 'Class 10', 'orderIndex': 1});
+    final video = VisualVideo.fromJson(const {'id': 'video', 'title': 'Video', 'scenes': [
+      {'type': 'concept', 'heading': 'Ratios', 'narration': 'Why ratios work.', 'durationMs': 1000},
+    ]});
+    await tester.pumpWidget(ProviderScope(overrides: [
+      examAccessProvider.overrideWith((ref) => Stream.value(const ExamAccess())),
+      quickSamProvider.overrideWith(() => sam),
+      sessionProvider.overrideWith(_Session.new),
+      dashboardProvider.overrideWith((ref) async => throw StateError('offline')),
+      studentApiServiceProvider.overrideWithValue(_VisualApi()),
+    ], child: MaterialApp(home: Consumer(builder: (context, ref, _) {
+      ref.watch(examAccessProvider);
+      return VisualLessonScreen(unit: unit, video: video);
+    }))));
+    await tester.pump();
+    final ask = find.text('🙋 Ask Sam');
+    await tester.ensureVisible(ask);
+    await tester.pump();
+    await tester.tap(ask);
+    await tester.pump();
+
+    expect(find.byType(QuickSamScreen), findsOneWidget);
+    expect(find.byType(SamAvatar), findsNothing);
+    expect(find.byTooltip('Play'), findsOneWidget);
+    expect(sam.state.video, {'lessonId': 'unit', 'scene': 0, 'timeMs': 0});
+    expect(tester.getSize(find.byType(ActionChip).first).height, lessThanOrEqualTo(26));
+
+    await tester.ensureVisible(ask);
+    await tester.pump();
+    await tester.tap(ask);
+    await tester.pump();
+    expect(find.byType(QuickSamScreen), findsNothing);
+    expect(sam.state.open, isFalse);
   });
 
   testWidgets('multipart selection uses global progress and completes only on the final part', (tester) async {

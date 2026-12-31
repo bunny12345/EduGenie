@@ -22,6 +22,11 @@ const _board = Color(0xFF1F3B30);
 
 /// Narrated, animated Unit video. Each scene has one narration clip; items
 /// appear at the narration times measured when the clip was voiced.
+class VisualMomentRef {
+  /// Pauses the video and returns where it is; set by the player on screen.
+  ({int scene, int timeMs}) Function()? take;
+}
+
 class VisualLessonPlayer extends StatefulWidget {
   final VisualVideo video;
   final String title;
@@ -34,7 +39,13 @@ class VisualLessonPlayer extends StatefulWidget {
   /// Shows "Ask Sam"; called with the paused scene and time.
   final void Function(int scene, int timeMs)? onAskSam;
 
-  const VisualLessonPlayer({super.key, required this.video, required this.title, this.subtitle = '', this.onProgress, this.player, this.onNextPart, this.initialSpeed = 1, this.onSpeed, this.onAskSam});
+  /// Lets a chat beside the video pause it and read where it stopped.
+  final VisualMomentRef? momentRef;
+  final VoidCallback? onPlay;
+  /// Shrinks the board, without reflowing it, to leave room for that chat.
+  final double? maxStageHeight;
+
+  const VisualLessonPlayer({super.key, required this.video, required this.title, this.subtitle = '', this.onProgress, this.player, this.onNextPart, this.initialSpeed = 1, this.onSpeed, this.onAskSam, this.momentRef, this.onPlay, this.maxStageHeight});
 
   @override
   State<VisualLessonPlayer> createState() => _VisualLessonPlayerState();
@@ -79,14 +90,26 @@ class _VisualLessonPlayerState extends State<VisualLessonPlayer> with SingleTick
         _anchorAt = DateTime.now();
         if (playing && !_ticker.isActive) _ticker.start();
         if (!playing && _ticker.isActive) _ticker.stop();
-        if (mounted && playing != _playing) setState(() => _playing = playing);
+        if (mounted && playing != _playing) {
+          if (playing) widget.onPlay?.call();
+          setState(() => _playing = playing);
+        }
       }));
+    widget.momentRef?.take = _takeMoment;
     WidgetsBinding.instance.addPostFrameCallback((_) => _load(autoplay: false));
+  }
+
+  ({int scene, int timeMs}) _takeMoment() {
+    _held = true;
+    _pause();
+    return (scene: _index, timeMs: _t);
   }
 
   @override
   void dispose() {
     _generation++;
+    // The next part's player may already have registered itself.
+    if (widget.momentRef?.take == _takeMoment) widget.momentRef!.take = null;
     _ticker.dispose();
     for (final sub in _subs) {
       sub.cancel();
@@ -145,9 +168,17 @@ class _VisualLessonPlayerState extends State<VisualLessonPlayer> with SingleTick
   }
 
   void _askSam() {
-    _held = true;
-    _pause();
-    widget.onAskSam!(_index, _t);
+    final moment = _takeMoment();
+    widget.onAskSam!(moment.scene, moment.timeMs);
+  }
+
+  Widget _boundedStage(Widget stage) {
+    final maxHeight = widget.maxStageHeight;
+    if (maxHeight == null) return stage;
+    return LayoutBuilder(builder: (context, constraints) => ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: maxHeight),
+      child: FittedBox(child: SizedBox(width: constraints.maxWidth, child: stage)),
+    ));
   }
 
   Future<void> _play() async {
@@ -217,7 +248,7 @@ class _VisualLessonPlayerState extends State<VisualLessonPlayer> with SingleTick
 
     return Column(
       children: [
-        AspectRatio(
+        _boundedStage(AspectRatio(
           aspectRatio: _illustrated && MediaQuery.sizeOf(context).width < 620 ? .73 : 4 / 3,
           child: GestureDetector(
             onTap: _playing ? _pause : _play,
@@ -282,7 +313,7 @@ class _VisualLessonPlayerState extends State<VisualLessonPlayer> with SingleTick
               ),
             ),
           ),
-        ),
+        )),
         const SizedBox(height: 12),
         if (_scenes.length > 48)
           LayoutBuilder(builder: (context, constraints) => GestureDetector(

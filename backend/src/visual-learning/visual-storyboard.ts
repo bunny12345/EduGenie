@@ -25,31 +25,37 @@ export type VisualScene = {
 export type VisualVideoPart = { title: string; start: number; end: number; durationMs: number };
 export type VisualStoryboard = { title: string; subtitle: string; scenes: VisualScene[]; sectionStarts?: number[]; parts?: VisualVideoPart[] };
 
+// A video up to this long stays whole; longer ones become evenly sized parts of roughly half an hour.
+const PART_MS = 35 * 60_000;
+
 export function splitVisualParts(scenes: VisualScene[], sectionStarts: number[] = []): VisualVideoPart[] {
-  const limit = 3_600_000;
-  const boundaries = new Set(sectionStarts);
-  const parts: VisualVideoPart[] = [];
-  let start = 0;
-  while (start < scenes.length) {
-    let end = start;
-    let duration = 0;
-    let preferred = start;
-    while (end < scenes.length) {
-      const length = scenes[end].durationMs;
-      if (!Number.isFinite(length) || !length || length < 0 || length >= limit) {
-        throw new ServiceUnavailableException(`Scene ${end + 1} has an invalid or hour-long narration. No video was saved.`);
-      }
-      if (duration + length >= limit) break;
-      if (end > start && (boundaries.has(end) || scenes[end].type === 'concept')) preferred = end;
-      duration += length;
-      end++;
+  const offsets = [0];
+  scenes.forEach((scene, index) => {
+    const length = scene.durationMs;
+    if (!Number.isFinite(length) || !length || length < 0 || length >= 3_600_000) {
+      throw new ServiceUnavailableException(`Scene ${index + 1} has an invalid or hour-long narration. No video was saved.`);
     }
-    if (end < scenes.length && preferred > start) end = preferred;
-    duration = scenes.slice(start, end).reduce((total, scene) => total + scene.durationMs!, 0);
-    parts.push({ title: scenes[start].heading || `Part ${parts.length + 1}`, start, end, durationMs: duration });
-    start = end;
+    offsets.push(offsets[index] + length);
+  });
+  if (!scenes.length) return [];
+  const total = offsets[scenes.length];
+  const count = Math.ceil(total / PART_MS);
+  const boundaries = new Set(sectionStarts);
+  const starts = [0];
+  for (let part = 1; part < count; part++) {
+    const target = (total * part) / count;
+    const distance = (index: number) => Math.abs(offsets[index] - target);
+    const later = scenes.map((_, index) => index).filter((index) => index > starts[starts.length - 1]);
+    if (!later.length) break;
+    // Cut where a new concept begins, unless the closest one would leave the parts badly uneven.
+    const concepts = later.filter((index) => (boundaries.has(index) || scenes[index].type === 'concept')
+      && distance(index) <= total / count / 3);
+    starts.push((concepts.length ? concepts : later).reduce((best, index) => (distance(index) < distance(best) ? index : best)));
   }
-  return parts;
+  return starts.map((start, index) => {
+    const end = starts[index + 1] ?? scenes.length;
+    return { title: scenes[start].heading || `Part ${index + 1}`, start, end, durationMs: offsets[end] - offsets[start] };
+  });
 }
 export type VisualSourceChunk = { page_number: number | null; chunk_index: number | null; chunk_text: string; document_id?: string; id?: string };
 export type VisualAlignment = { characters: string[]; character_start_times_seconds: number[]; character_end_times_seconds: number[] };

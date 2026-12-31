@@ -42,6 +42,10 @@ export const HOMEWORK_HELP_PROMPT = 'Help me understand this homework without gi
 
 export default function QuickSamBubble({ studentId, schoolName = '', greetingName = '', homeworkHelpRequest, onHomeworkHelpStarted, video = null, openRequest = 0 }) {
   const [open, setOpen] = useState(false);
+  // "Ask Sam" on a video uses a small chat window so the lesson stays visible and usable.
+  const [mini, setMini] = useState(false);
+  const miniOpenRef = useRef(false);
+  miniOpenRef.current = open && mini;
   const [messages, setMessages] = useState([]);
   const [followups, setFollowups] = useState([]);
   const [input, setInput] = useState('');
@@ -317,8 +321,10 @@ export default function QuickSamBubble({ studentId, schoolName = '', greetingNam
       setMessages((prev) => [...prev, { role: 'ai', text: res.reply }]);
       setFollowups(Array.isArray(res.followups) ? res.followups.slice(0, 3) : []);
       setBusy(false);
-      if (voicePending && !mutedRef.current) setSpeechActive(true);
+      if (voicePending && !mutedRef.current && revision === speechRevisionRef.current) setSpeechActive(true);
     };
+    // The student can keep watching beside the small window, so answer about where the video is now.
+    if (miniOpenRef.current) momentRef.current = videoRef.current?.getMoment() || null;
     try {
       const res = await sendQuickSamChat(studentId, text, history, controller.signal, homeworkIdRef.current || undefined, {
         onDelta: (chunk) => { if (valid() && !acceptedReply) setPartialReply((prev) => prev + chunk); },
@@ -365,6 +371,8 @@ export default function QuickSamBubble({ studentId, schoolName = '', greetingNam
     if (busy || transcribing) return;
     setError('');
     stopSpeaking();
+    // Keep the lesson narration out of the microphone.
+    if (miniOpenRef.current) videoRef.current?.getMoment();
     try {
       if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
         throw new Error('unsupported');
@@ -409,7 +417,8 @@ export default function QuickSamBubble({ studentId, schoolName = '', greetingNam
     }
   }
 
-  const openSam = useCallback((homeworkId = null) => {
+  const openSam = useCallback((homeworkId = null, compact = false) => {
+    setMini(compact);
     sessionRef.current += 1;
     abortRef.current?.abort();
     abortRef.current = null;
@@ -447,12 +456,6 @@ export default function QuickSamBubble({ studentId, schoolName = '', greetingNam
     return () => clearTimeout(timer);
   }, [homeworkHelpRequest, onHomeworkHelpStarted, openSam]);
 
-  useEffect(() => {
-    if (openRequest === openRequestRef.current) return;
-    openRequestRef.current = openRequest;
-    openSam();
-  }, [openRequest, openSam]);
-
   // Closing wipes the whole conversation: nothing about it is kept.
   const closeSam = useCallback(() => {
     homeworkIdRef.current = null;
@@ -473,6 +476,21 @@ export default function QuickSamBubble({ studentId, schoolName = '', greetingNam
     setTranscribing(false);
   }, [stopSpeaking, stopRecorder]);
 
+  useEffect(() => {
+    if (openRequest === openRequestRef.current) return;
+    openRequestRef.current = openRequest;
+    if (miniOpenRef.current) closeSam();
+    else openSam(null, true);
+  }, [openRequest, openSam, closeSam]);
+
+  // Sam goes quiet when the lesson resumes beside the small window.
+  useEffect(() => {
+    if (!open || !mini) return undefined;
+    const onPlay = () => { stopSpeaking(); stopRecorder(true); };
+    document.addEventListener('play', onPlay, true);
+    return () => document.removeEventListener('play', onPlay, true);
+  }, [open, mini, stopSpeaking, stopRecorder]);
+
   function toggleMute() {
     const next = !muted;
     mutedRef.current = next;
@@ -482,7 +500,7 @@ export default function QuickSamBubble({ studentId, schoolName = '', greetingNam
 
   useEffect(() => {
     if (!open) return undefined;
-    const onKey = (e) => { if (e.key === 'Escape') closeSam(); };
+    const onKey = (e) => { if (e.key === 'Escape' && !miniOpenRef.current) closeSam(); };
     window.addEventListener('keydown', onKey);
     const t = setTimeout(() => inputRef.current?.focus(), 250);
     return () => {
@@ -518,15 +536,112 @@ export default function QuickSamBubble({ studentId, schoolName = '', greetingNam
     : speechActive ? '💭 Preparing Sam’s voice… tap stop to interrupt'
     : '✨ Ask me about any of your subjects';
 
+  const subtitle = homeworkIdRef.current ? 'Homework help · hints & stories' : momentRef.current ? `Video help · ${video?.title || ''}` : 'Quick help · all your class subjects';
+
+  const controls = (
+    <div className="eg-sam-live-actions">
+      <label className="eg-quick-sam-speed">
+        <span>Speed</span>
+        <select aria-label="Sam speaking speed" value={speechRate} onChange={changeSpeechRate}>
+          {[1, 2].map((rate) => <option key={rate} value={rate}>{rate}×</option>)}
+        </select>
+      </label>
+      <button type="button" className="eg-sam-live-btn" onClick={toggleMute} title={muted ? 'Turn Sam\'s voice on' : 'Mute Sam'}>
+        {muted ? '🔈 Unmute' : '🔇 Mute'}
+      </button>
+      <button type="button" className="eg-sam-live-btn eg-sam-live-end" onClick={closeSam} aria-label="Close Sam">✕ Close</button>
+    </div>
+  );
+
+  const conversation = (
+    <>
+      <div className="eg-quick-sam-list" ref={listRef} aria-live="polite">
+        {messages.map((m, i) => (
+          <div key={i} className={`eg-quick-sam-msg ${m.role === 'ai' ? 'ai' : 'me'}`}>
+            {m.role === 'ai'
+              ? <MathMarkdown text={m.text} className="eg-sam-live-caption-md" />
+              : m.text}
+          </div>
+        ))}
+        {partialReply && (
+          <div className="eg-quick-sam-msg ai" aria-label="Sam's reply in progress">
+            <MathMarkdown text={partialReply} className="eg-sam-live-caption-md" />
+          </div>
+        )}
+        {busy && !partialReply && (
+          <div className="eg-quick-sam-msg ai eg-quick-sam-typing" aria-label="Sam is typing">
+            <span /><span /><span />
+          </div>
+        )}
+      </div>
+
+      {followups.length > 0 && !busy && (
+        <div className="eg-quick-sam-chips">
+          {followups.map((f) => (
+            <button key={f} type="button" className="eg-quick-sam-chip" onClick={() => send(f)}>{f}</button>
+          ))}
+        </div>
+      )}
+
+      <div className={`eg-quick-sam-status ${mode}`}>{status}</div>
+      {error ? <p className="eg-quick-sam-error">{error}</p> : null}
+
+      <form
+        className="eg-quick-sam-input"
+        onSubmit={(e) => { e.preventDefault(); send(); }}
+      >
+        <button
+          type="button"
+          className={`eg-quick-sam-mic ${recording ? 'on' : ''}`}
+          onClick={toggleRecording}
+          disabled={!speechActive && !busy && transcribing}
+          aria-label={recording ? 'Stop and send' : busy ? 'Stop Sam replying' : speechActive ? 'Stop Sam speaking' : 'Ask by voice'}
+          title={recording ? 'Stop and send' : busy ? 'Stop Sam replying' : speechActive ? 'Stop Sam speaking' : 'Ask by voice'}
+        >
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true" focusable="false">
+            {recording || speechActive || busy ? (
+              <rect x="6" y="6" width="12" height="12" rx="2" />
+            ) : (
+              <path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0 1 1 0 0 0-2 0 7 7 0 0 0 6 6.92V20H9a1 1 0 0 0 0 2h6a1 1 0 0 0 0-2h-2v-2.08A7 7 0 0 0 19 11a1 1 0 0 0-2 0Z" />
+            )}
+          </svg>
+        </button>
+        <input
+          ref={inputRef}
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          placeholder={momentRef.current ? 'Ask Sam about this part of the video…' : 'Ask Sam anything from your units…'}
+          maxLength={1000}
+          disabled={recording}
+        />
+        <button type="submit" className="eg-quick-sam-send" disabled={busy || !input.trim()}>Send</button>
+      </form>
+    </>
+  );
+
   return (
     <>
-      {!open && (
-        <button type="button" className="eg-quick-sam-fab" onClick={() => openSam()} aria-label="Ask Sam a quick question" title="Ask Sam a quick question">
+      {(!open || mini) && (
+        <button type="button" className="eg-quick-sam-fab" onClick={() => (open ? closeSam() : openSam())}
+          aria-label={open ? 'Close Sam chat' : 'Ask Sam a quick question'} title={open ? 'Close Sam chat' : 'Ask Sam a quick question'}>
           <span className="eg-quick-sam-ring" aria-hidden="true" />
           <span className="eg-quick-sam-core">Sam</span>
         </button>
       )}
-      {open && createPortal(
+      {open && mini && createPortal(
+        <div className={`eg-quick-sam-mini ${mode}`} role="dialog" aria-label="Ask Sam">
+          <header>
+            <div className="eg-sam-live-title">
+              <strong>Sam</strong>
+              <span>{subtitle}</span>
+            </div>
+            {controls}
+          </header>
+          {conversation}
+        </div>,
+        document.body
+      )}
+      {open && !mini && createPortal(
         <div className={`eg-sam-live eg-quick-sam ${mode}`} role="dialog" aria-modal="true" aria-label="Ask Sam">
           <div className="eg-sam-live-bg" aria-hidden="true">
             <span /><span /><span /><span /><span /><span />
@@ -535,21 +650,10 @@ export default function QuickSamBubble({ studentId, schoolName = '', greetingNam
           <header className="eg-sam-live-top">
             <div className="eg-sam-live-title">
               <strong>Sam</strong>
-              <span>{homeworkIdRef.current ? 'Homework help · hints & stories' : momentRef.current ? `Video help · ${video?.title || ''}` : 'Quick help · all your class subjects'}</span>
+              <span>{subtitle}</span>
             </div>
             {schoolName ? <div className="eg-sam-live-school">🏫 {schoolName}</div> : <span />}
-            <div className="eg-sam-live-actions">
-              <label className="eg-quick-sam-speed">
-                <span>Speed</span>
-                <select aria-label="Sam speaking speed" value={speechRate} onChange={changeSpeechRate}>
-                  {[1, 2].map((rate) => <option key={rate} value={rate}>{rate}×</option>)}
-                </select>
-              </label>
-              <button type="button" className="eg-sam-live-btn" onClick={toggleMute} title={muted ? 'Turn Sam\'s voice on' : 'Mute Sam'}>
-                {muted ? '🔈 Unmute' : '🔇 Mute'}
-              </button>
-              <button type="button" className="eg-sam-live-btn eg-sam-live-end" onClick={closeSam} aria-label="Close Sam">✕ Close</button>
-            </div>
+            {controls}
           </header>
 
           <div className="eg-sam-live-stage">
@@ -558,67 +662,7 @@ export default function QuickSamBubble({ studentId, schoolName = '', greetingNam
           </div>
 
           <div className="eg-sam-live-panel eg-quick-sam-panel">
-            <div className="eg-quick-sam-list" ref={listRef} aria-live="polite">
-              {messages.map((m, i) => (
-                <div key={i} className={`eg-quick-sam-msg ${m.role === 'ai' ? 'ai' : 'me'}`}>
-                  {m.role === 'ai'
-                    ? <MathMarkdown text={m.text} className="eg-sam-live-caption-md" />
-                    : m.text}
-                </div>
-              ))}
-              {partialReply && (
-                <div className="eg-quick-sam-msg ai" aria-label="Sam's reply in progress">
-                  <MathMarkdown text={partialReply} className="eg-sam-live-caption-md" />
-                </div>
-              )}
-              {busy && !partialReply && (
-                <div className="eg-quick-sam-msg ai eg-quick-sam-typing" aria-label="Sam is typing">
-                  <span /><span /><span />
-                </div>
-              )}
-            </div>
-
-            {followups.length > 0 && !busy && (
-              <div className="eg-quick-sam-chips">
-                {followups.map((f) => (
-                  <button key={f} type="button" className="eg-quick-sam-chip" onClick={() => send(f)}>{f}</button>
-                ))}
-              </div>
-            )}
-
-            <div className={`eg-quick-sam-status ${mode}`}>{status}</div>
-            {error ? <p className="eg-quick-sam-error">{error}</p> : null}
-
-            <form
-              className="eg-quick-sam-input"
-              onSubmit={(e) => { e.preventDefault(); send(); }}
-            >
-              <button
-                type="button"
-                className={`eg-quick-sam-mic ${recording ? 'on' : ''}`}
-                onClick={toggleRecording}
-                disabled={!speechActive && !busy && transcribing}
-                aria-label={recording ? 'Stop and send' : busy ? 'Stop Sam replying' : speechActive ? 'Stop Sam speaking' : 'Ask by voice'}
-                title={recording ? 'Stop and send' : busy ? 'Stop Sam replying' : speechActive ? 'Stop Sam speaking' : 'Ask by voice'}
-              >
-                <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true" focusable="false">
-                  {recording || speechActive || busy ? (
-                    <rect x="6" y="6" width="12" height="12" rx="2" />
-                  ) : (
-                    <path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0 1 1 0 0 0-2 0 7 7 0 0 0 6 6.92V20H9a1 1 0 0 0 0 2h6a1 1 0 0 0 0-2h-2v-2.08A7 7 0 0 0 19 11a1 1 0 0 0-2 0Z" />
-                  )}
-                </svg>
-              </button>
-              <input
-                ref={inputRef}
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                placeholder={momentRef.current ? 'Ask Sam about this part of the video…' : 'Ask Sam anything from your units…'}
-                maxLength={1000}
-                disabled={recording}
-              />
-              <button type="submit" className="eg-quick-sam-send" disabled={busy || !input.trim()}>Send</button>
-            </form>
+            {conversation}
           </div>
         </div>,
         document.body

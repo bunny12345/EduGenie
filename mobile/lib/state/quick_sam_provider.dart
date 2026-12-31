@@ -71,6 +71,7 @@ class QuickSamState {
     int? speechRate,
     String? error,
     bool clearError = false,
+    Map<String, Object>? video,
   }) => QuickSamState(
     open: open ?? this.open,
     messages: messages ?? this.messages,
@@ -84,7 +85,7 @@ class QuickSamState {
     speechRate: speechRate ?? this.speechRate,
     error: clearError ? null : (error ?? this.error),
     homeworkId: homeworkId,
-    video: video,
+    video: video ?? this.video,
   );
 }
 
@@ -205,6 +206,9 @@ class QuickSamNotifier extends Notifier<QuickSamState> {
     }
     await _speak(greeting, session);
   }
+
+  /// The video may have moved on while a small chat stayed open beside it.
+  void updateVideo(Map<String, Object> video) => state = state.copyWith(video: video);
 
   /// Ends the session and forgets the whole conversation.
   Future<void> close() async {

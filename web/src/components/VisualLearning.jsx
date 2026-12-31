@@ -550,9 +550,10 @@ export default function VisualLearning({ sam }) {
       } } : null} />
   ) : null;
 
-  if (open) {
-    return (
-      <div className="eg-vl">
+  // Sam keeps the same position in both views so its chat survives moving between them.
+  return (
+    <div className="eg-vl">
+      {open ? (
         <VisualPartsPlayer
           key={open.video.id}
           video={open.video}
@@ -563,13 +564,8 @@ export default function VisualLearning({ sam }) {
           onAskSam={samBubble ? () => setAskCount((count) => count + 1) : undefined}
           onClose={() => { setOpen(null); refresh(true); }}
         />
-        {samBubble}
-      </div>
-    );
-  }
-
-  return (
-    <div className="eg-vl">
+      ) : (
+      <>
       <div className="eg-vl-hero">
         <img src="/assets/gifs/visual-learning.gif" alt="" aria-hidden="true" />
         <div>
@@ -621,6 +617,8 @@ export default function VisualLearning({ sam }) {
         })}
       </div>
       {library && !units.length && !error ? <p className="eg-vl-empty">Your Units will appear here once your school adds them.</p> : null}
+      </>
+      )}
       {samBubble}
     </div>
   );

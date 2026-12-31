@@ -71,6 +71,35 @@ test('opening Sam speaks a local greeting and learning question without a teachi
   expect(sendQuickSamChat.mock.calls[0][2]).toEqual([]);
 });
 
+test('Ask Sam on a video opens a small chat that follows the video and closes only when asked', async () => {
+  let scene = 0;
+  const video = { title: 'Sequences', getMoment: jest.fn(() => ({ lessonId: 'l1', scene, timeMs: 0 })) };
+  const view = render(<QuickSamBubble studentId="student" video={video} />);
+  view.rerender(<QuickSamBubble studentId="student" video={video} openRequest={1} />);
+  const chat = screen.getByRole('dialog', { name: 'Ask Sam' });
+  expect(chat).toHaveClass('eg-quick-sam-mini');
+  expect(chat).not.toHaveAttribute('aria-modal');
+  fireEvent.keyDown(window, { key: 'Escape' });
+  expect(screen.getByRole('dialog', { name: 'Ask Sam' })).toBeInTheDocument();
+  await waitFor(() => expect(players).toHaveLength(1));
+
+  const lesson = document.body.appendChild(document.createElement('audio'));
+  fireEvent.play(lesson);
+  expect(players[0].pause).toHaveBeenCalled();
+  lesson.remove();
+
+  scene = 3;
+  fireEvent.change(screen.getByPlaceholderText('Ask Sam about this part of the video…'), { target: { value: 'Why?' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send', exact: true }));
+  await waitFor(() => expect(sendQuickSamChat).toHaveBeenCalled());
+  expect(sendQuickSamChat.mock.calls[0][5].video).toEqual({ lessonId: 'l1', scene: 3, timeMs: 0 });
+
+  fireEvent.click(screen.getByRole('button', { name: 'Close Sam chat' }));
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Ask Sam a quick question' }));
+  expect(screen.getByRole('dialog', { name: 'Ask Sam' })).toHaveClass('eg-sam-live');
+});
+
 test('muted reopening keeps the welcome message without starting voice', () => {
   open();
   fireEvent.click(screen.getByRole('button', { name: '🔇 Mute' }));

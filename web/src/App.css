@@ -9865,6 +9865,23 @@ textarea {
 .eg-quick-sam-mic.on { background: #e5384f; box-shadow: 0 0 0 4px rgba(229, 56, 79, .3); }
 .eg-quick-sam-send { padding: 10px 16px; font-size: 14px; background: linear-gradient(135deg, #3b82f6, #2563eb); box-shadow: 0 6px 14px rgba(37, 99, 235, .4); }
 .eg-quick-sam-mic:disabled, .eg-quick-sam-send:disabled { opacity: .5; cursor: default; box-shadow: none; }
+.eg-quick-sam-mini { position: fixed; right: 20px; bottom: 116px; z-index: 899; box-sizing: border-box; width: 330px; height: min(480px, calc(100dvh - 140px)); display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid rgba(147, 197, 253, .35); border-radius: 18px; background: #151b45; color: #fff; box-shadow: 0 18px 44px rgba(10, 16, 60, .45); }
+.eg-quick-sam-mini header { display: grid; gap: 6px; }
+.eg-quick-sam-mini header span { font-size: 12px; }
+.eg-quick-sam-mini .eg-sam-live-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.eg-quick-sam-mini .eg-sam-live-btn, .eg-quick-sam-mini .eg-quick-sam-speed { padding: 4px 9px; font-size: 12px; }
+.eg-quick-sam-mini .eg-quick-sam-speed select { min-height: 22px; }
+.eg-quick-sam-mini .eg-quick-sam-list { flex: 1; min-height: 0; max-height: none; }
+.eg-quick-sam-mini .eg-quick-sam-chips { gap: 4px; }
+.eg-quick-sam-mini .eg-quick-sam-chip { padding: 2px 7px; font-size: 10px; font-weight: 600; line-height: 1.4; min-height: 0; }
+/* Shrink the player so the small Sam window never covers the video or its buttons. */
+@media (min-width: 1100px) {
+  body:has(.eg-quick-sam-mini) .eg-vl-player:not(:fullscreen) { margin-right: 340px; }
+}
+@media (max-width: 1099px) {
+  .eg-quick-sam-mini { right: 10px; bottom: 100px; width: min(330px, calc(100vw - 20px)); height: 46dvh; }
+  body:has(.eg-quick-sam-mini) .eg-vl { padding-bottom: calc(46dvh + 110px); }
+}
 @media (max-width: 900px) {
   .eg-quick-sam-fab { right: 16px; bottom: 16px; }
   .eg-quick-sam .eg-quick-sam-panel { width: auto; }

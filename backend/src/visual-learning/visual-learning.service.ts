@@ -90,6 +90,12 @@ export class VisualLearningService {
     return (result.data ?? []) as T[];
   }
 
+  // Apps that predate parts get the whole video, except hour-long ones, which they only ever received as Part 1.
+  private legacyTruncates(storyboard: VisualStoryboard | null | undefined) {
+    return (storyboard?.parts?.length ?? 0) > 1
+      && storyboard!.scenes.reduce((total, scene) => total + (scene.durationMs ?? 0), 0) >= 3_600_000;
+  }
+
   // Storyboard with a short-lived signed audio path per scene; the internal file name stays on the server.
   private publicStoryboard(row: VisualRow, multipart = true) {
     const exp = Date.now() + MEDIA_TTL_MS;
@@ -99,10 +105,11 @@ export class VisualLearningService {
       audioUrl: audio ? `/chat/visual-lessons/media/${row.id}/${index}?exp=${exp}&sig=${signVisualMedia(row.id, index, exp)}` : null,
     }));
     const parts = row.storyboard?.parts ?? [];
+    const truncated = !multipart && this.legacyTruncates(row.storyboard);
     return {
-      title: !multipart && parts.length > 1 ? `Update the app for all parts — ${row.storyboard?.title ?? ''} (Part 1)` : row.storyboard?.title ?? '',
+      title: truncated ? `Update the app for all parts — ${row.storyboard?.title ?? ''} (Part 1)` : row.storyboard?.title ?? '',
       subtitle: row.storyboard?.subtitle ?? '',
-      scenes: !multipart && parts.length > 1 ? scenes.slice(parts[0].start, parts[0].end) : scenes,
+      scenes: truncated ? scenes.slice(parts[0].start, parts[0].end) : scenes,
       ...(multipart && parts.length ? { parts } : {}),
     };
   }
@@ -204,7 +211,7 @@ export class VisualLearningService {
     return {
       lessonId: unit.id, unitTitle: unit.title, subject: unit.subject, className: unit.class_name,
       video: { id: video.id, durationMs: video.duration_ms ?? 0,
-        lastScene: !multipart && (video.storyboard.parts?.length ?? 0) > 1
+        lastScene: !multipart && this.legacyTruncates(video.storyboard)
           ? Math.min(saved?.last_scene ?? 0, video.storyboard.parts![0].end - 1) : saved?.last_scene ?? 0,
         completed: Boolean(saved?.completed_at), ...this.publicStoryboard(video, multipart) },
     };

@@ -16,7 +16,7 @@ import 'tutor_message.dart';
 
 const homeworkHelpPrompt = 'Help me understand this homework without giving the answer. Give me one small guiding hint for calculations or tasks, or explain the underlying theory as a short memorable story, then ask me to try the next step myself.';
 
-Future<void> openHomeSam(BuildContext context, WidgetRef ref, {String? homeworkId, Map<String, Object>? video}) async {
+bool _samAllowed(BuildContext context, WidgetRef ref) {
   final access = ref.read(examAccessProvider);
   if (!access.hasValue || access.value!.blocked) {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
@@ -24,15 +24,28 @@ Future<void> openHomeSam(BuildContext context, WidgetRef ref, {String? homeworkI
           ? 'Sam is unavailable during your scheduled mock test.'
           : 'Exam access must be verified before Sam can open. Please try again.'),
     )));
-    return;
+    return false;
   }
+  return true;
+}
+
+String _firstName(WidgetRef ref) => (ref.read(sessionProvider).value?.name ?? '').trim().split(RegExp(r'\s+')).first;
+
+/// Starts a chat about a paused video for a [QuickSamScreen.compact] window; false when Sam is unavailable.
+bool openVideoSam(BuildContext context, WidgetRef ref, Map<String, Object> video) {
+  if (!_samAllowed(context, ref)) return false;
+  ref.read(quickSamProvider.notifier).open(firstName: _firstName(ref), video: video);
+  return true;
+}
+
+Future<void> openHomeSam(BuildContext context, WidgetRef ref, {String? homeworkId}) async {
+  if (!_samAllowed(context, ref)) return;
   final navigator = Navigator.of(context, rootNavigator: true);
   final notifier = ref.read(quickSamProvider.notifier);
-  final name = (ref.read(sessionProvider).value?.name ?? '').trim();
   if (homeworkId != null) {
     ref.read(studentNavigationProvider.notifier).select(0);
   }
-  notifier.open(firstName: name.split(RegExp(r'\s+')).first, homeworkId: homeworkId, video: video);
+  notifier.open(firstName: _firstName(ref), homeworkId: homeworkId);
   if (homeworkId != null) unawaited(notifier.send(homeworkHelpPrompt));
   final route = PageRouteBuilder<void>(
     opaque: true,
@@ -167,7 +180,13 @@ class _QuickSamBubbleState extends ConsumerState<QuickSamBubble> with SingleTick
 /// Full-screen Sam (same avatar + dark look as the AI Tutor's Talk-to-Sam),
 /// with no subject/lesson filter. The conversation is never saved.
 class QuickSamScreen extends ConsumerStatefulWidget {
-  const QuickSamScreen({super.key});
+  /// A small chat without the avatar, shown beside a video instead of as a page.
+  final bool compact;
+  final VoidCallback? onClose;
+  /// Runs before a typed or spoken question is taken.
+  final VoidCallback? beforeAsk;
+
+  const QuickSamScreen({super.key, this.compact = false, this.onClose, this.beforeAsk});
 
   @override
   ConsumerState<QuickSamScreen> createState() => _QuickSamScreenState();
@@ -188,6 +207,7 @@ class _QuickSamScreenState extends ConsumerState<QuickSamScreen> {
     final value = (text ?? _input.text).trim();
     if (value.isEmpty) return;
     _input.clear();
+    widget.beforeAsk?.call();
     ref.read(quickSamProvider.notifier).send(value);
   }
 
@@ -207,7 +227,10 @@ class _QuickSamScreenState extends ConsumerState<QuickSamScreen> {
       }
     });
     final access = ref.watch(examAccessProvider);
-    if (!access.hasValue || access.value!.blocked) return ExamTutorNotice(access: access.value);
+    if (!access.hasValue || access.value!.blocked) {
+      return widget.compact ? const SizedBox.shrink() : ExamTutorNotice(access: access.value);
+    }
+    final compact = widget.compact;
     final s = ref.watch(quickSamProvider);
     ref.listen<QuickSamState>(quickSamProvider, (prev, next) {
       if (prev?.messages.length != next.messages.length || prev?.sending != next.sending) _scrollToEnd();
@@ -238,6 +261,180 @@ class _QuickSamScreenState extends ConsumerState<QuickSamScreen> {
                     ? '🔊 Sam is talking… tap stop to interrupt'
                     : '';
 
+    final header = Padding(
+      padding: compact ? const EdgeInsets.fromLTRB(12, 4, 4, 0) : const EdgeInsets.fromLTRB(16, 8, 12, 0),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Sam', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w800)),
+                Text(s.homeworkId != null ? 'Homework help · hints & stories' : s.video != null ? 'Help with this video' : 'Quick help · all your class subjects',
+                    maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Color(0xCCDCE4FF), fontSize: 12)),
+              ],
+            ),
+          ),
+          PopupMenuButton<int>(
+            tooltip: 'Sam speaking speed',
+            initialValue: s.speechRate,
+            color: const Color(0xFF202957),
+            onSelected: notifier.setSpeechRate,
+            itemBuilder: (_) => [
+              for (final rate in [1, 2])
+                PopupMenuItem<int>(
+                  value: rate,
+                  child: Semantics(
+                    selected: s.speechRate == rate,
+                    child: Row(
+                      children: [
+                        Expanded(child: Text('$rate×', style: const TextStyle(color: Colors.white))),
+                        if (s.speechRate == rate) const Icon(Icons.check_rounded, color: Color(0xFFB7C7FF), size: 20),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+            child: Container(
+              constraints: BoxConstraints(minWidth: compact ? 38 : 48, minHeight: compact ? 32 : 48),
+              alignment: Alignment.center,
+              padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 10, vertical: compact ? 4 : 8),
+              decoration: BoxDecoration(
+                color: const Color(0xFF202957),
+                border: Border.all(color: const Color(0xFF8999D8)),
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Text('${s.speechRate}×', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
+            ),
+          ),
+          IconButton(
+            tooltip: s.muted ? 'Unmute Sam' : 'Mute Sam',
+            icon: Icon(s.muted ? Icons.volume_off_rounded : Icons.volume_up_rounded, color: Colors.white, size: 20),
+            onPressed: notifier.toggleMute,
+          ),
+          if (compact)
+            IconButton(tooltip: 'Close Sam', onPressed: widget.onClose, icon: const Icon(Icons.close_rounded, color: Colors.white, size: 20))
+          else
+            TextButton.icon(
+              onPressed: () => Navigator.of(context).maybePop(),
+              icon: const Icon(Icons.close_rounded, size: 16, color: Colors.white),
+              label: const Text('Close', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 12)),
+              style: TextButton.styleFrom(
+                backgroundColor: const Color(0x66E5384F),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+              ),
+            ),
+        ],
+      ),
+    );
+
+    final conversation = Column(
+      children: [
+        Expanded(
+          child: ListView.builder(
+            controller: _scroll,
+            itemCount: s.messages.length + (s.sending ? 1 : 0),
+            itemBuilder: (_, i) {
+              if (i >= s.messages.length) return const _TypingBubble();
+              return _MessageBubble(message: s.messages[i]);
+            },
+          ),
+        ),
+        if (s.followups.isNotEmpty && !busy)
+          SizedBox(
+            height: compact ? 26 : 36,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: s.followups.length,
+              separatorBuilder: (_, _) => SizedBox(width: compact ? 4 : 6),
+              itemBuilder: (_, i) => ActionChip(
+                label: Text(s.followups[i]),
+                labelStyle: TextStyle(color: const Color(0xFFEEF1FF), fontSize: compact ? 10 : 12, fontWeight: FontWeight.w600),
+                padding: compact ? EdgeInsets.zero : null,
+                labelPadding: compact ? const EdgeInsets.symmetric(horizontal: 7) : null,
+                visualDensity: compact ? const VisualDensity(horizontal: -4, vertical: -4) : null,
+                materialTapTargetSize: compact ? MaterialTapTargetSize.shrinkWrap : null,
+                color: const WidgetStatePropertyAll(Color(0xFF263B80)),
+                surfaceTintColor: Colors.transparent,
+                side: const BorderSide(color: Color(0xFF8DAAFF)),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                onPressed: () => _send(s.followups[i]),
+              ),
+            ),
+          ),
+        if (status.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(status, maxLines: compact ? 1 : null, overflow: compact ? TextOverflow.ellipsis : null,
+                style: const TextStyle(color: Colors.white70, fontSize: 12)),
+          ),
+        if ((s.error ?? '').isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(s.error!, maxLines: compact ? 2 : null, overflow: compact ? TextOverflow.ellipsis : null,
+                style: const TextStyle(color: Color(0xFFFFB4BE), fontSize: 12)),
+          ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            _RoundIcon(
+              icon: s.recording || s.speechActive ? Icons.stop_rounded : Icons.mic_rounded,
+              color: s.recording ? const Color(0xFFE5384F) : const Color(0x335B6CFF),
+              tooltip: s.recording ? 'Stop and send' : s.speechActive ? 'Stop Sam speaking' : 'Speak your question',
+              onTap: !s.speechActive && (s.sending || s.transcribing)
+                  ? null
+                  : () {
+                      if (!s.recording && !s.speechActive) widget.beforeAsk?.call();
+                      notifier.toggleRecording();
+                    },
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: TextField(
+                controller: _input,
+                enabled: !s.recording,
+                textInputAction: TextInputAction.send,
+                onSubmitted: (_) => _send(),
+                style: const TextStyle(color: Colors.white, fontSize: 14),
+                cursorColor: Colors.white,
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: compact ? 'Ask about this part…' : 'Ask Sam anything from your subjects…',
+                  hintStyle: const TextStyle(color: Color(0x99DCE4FF), fontSize: 13),
+                  filled: true,
+                  fillColor: const Color(0x14FFFFFF),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(22), borderSide: const BorderSide(color: Color(0x59788FFF))),
+                  enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(22), borderSide: const BorderSide(color: Color(0x59788FFF))),
+                  focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(22), borderSide: const BorderSide(color: Color(0xFF5BC8FF))),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            _RoundIcon(
+              icon: Icons.send_rounded,
+              color: const Color(0xFF2F5BFF),
+              tooltip: 'Send',
+              onTap: s.sending ? null : _send,
+            ),
+          ],
+        ),
+      ],
+    );
+
+    if (compact) {
+      return Material(
+        color: const Color(0xFF151B45),
+        elevation: 12,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18), side: const BorderSide(color: Color(0x5993C5FD))),
+        clipBehavior: Clip.antiAlias,
+        child: Column(children: [
+          header,
+          Expanded(child: Padding(padding: const EdgeInsets.fromLTRB(10, 0, 10, 10), child: conversation)),
+        ]),
+      );
+    }
     return Scaffold(
       backgroundColor: bgBottom,
       resizeToAvoidBottomInset: true,
@@ -252,70 +449,7 @@ class _QuickSamScreenState extends ConsumerState<QuickSamScreen> {
         child: SafeArea(
           child: Column(
             children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 12, 0),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text('Sam', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w800)),
-                          Text(s.homeworkId != null ? 'Homework help · hints & stories' : s.video != null ? 'Help with this video' : 'Quick help · all your class subjects',
-                              maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Color(0xCCDCE4FF), fontSize: 12)),
-                        ],
-                      ),
-                    ),
-                    PopupMenuButton<int>(
-                      tooltip: 'Sam speaking speed',
-                      initialValue: s.speechRate,
-                      color: const Color(0xFF202957),
-                      onSelected: notifier.setSpeechRate,
-                      itemBuilder: (_) => [
-                        for (final rate in [1, 2])
-                          PopupMenuItem<int>(
-                            value: rate,
-                            child: Semantics(
-                              selected: s.speechRate == rate,
-                              child: Row(
-                                children: [
-                                  Expanded(child: Text('$rate×', style: const TextStyle(color: Colors.white))),
-                                  if (s.speechRate == rate) const Icon(Icons.check_rounded, color: Color(0xFFB7C7FF), size: 20),
-                                ],
-                              ),
-                            ),
-                          ),
-                      ],
-                      child: Container(
-                        constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                        alignment: Alignment.center,
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF202957),
-                          border: Border.all(color: const Color(0xFF8999D8)),
-                          borderRadius: BorderRadius.circular(20),
-                        ),
-                        child: Text('${s.speechRate}×', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: s.muted ? 'Unmute Sam' : 'Mute Sam',
-                      icon: Icon(s.muted ? Icons.volume_off_rounded : Icons.volume_up_rounded, color: Colors.white, size: 20),
-                      onPressed: notifier.toggleMute,
-                    ),
-                    TextButton.icon(
-                      onPressed: () => Navigator.of(context).maybePop(),
-                      icon: const Icon(Icons.close_rounded, size: 16, color: Colors.white),
-                      label: const Text('Close', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 12)),
-                      style: TextButton.styleFrom(
-                        backgroundColor: const Color(0x66E5384F),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+              header,
               Expanded(
                 flex: 5,
                 child: Stack(
@@ -365,88 +499,7 @@ class _QuickSamScreenState extends ConsumerState<QuickSamScreen> {
                     border: Border.all(color: const Color(0x59788FFF)),
                     borderRadius: BorderRadius.circular(18),
                   ),
-                  child: Column(
-                    children: [
-                      Expanded(
-                        child: ListView.builder(
-                          controller: _scroll,
-                          itemCount: s.messages.length + (s.sending ? 1 : 0),
-                          itemBuilder: (_, i) {
-                            if (i >= s.messages.length) return const _TypingBubble();
-                            return _MessageBubble(message: s.messages[i]);
-                          },
-                        ),
-                      ),
-                      if (s.followups.isNotEmpty && !busy)
-                        SizedBox(
-                          height: 36,
-                          child: ListView.separated(
-                            scrollDirection: Axis.horizontal,
-                            itemCount: s.followups.length,
-                            separatorBuilder: (_, _) => const SizedBox(width: 6),
-                            itemBuilder: (_, i) => ActionChip(
-                              label: Text(s.followups[i]),
-                              labelStyle: const TextStyle(color: Color(0xFFEEF1FF), fontSize: 12, fontWeight: FontWeight.w600),
-                              color: const WidgetStatePropertyAll(Color(0xFF263B80)),
-                              surfaceTintColor: Colors.transparent,
-                              side: const BorderSide(color: Color(0xFF8DAAFF)),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                              onPressed: () => _send(s.followups[i]),
-                            ),
-                          ),
-                        ),
-                      if (status.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 6),
-                          child: Text(status, style: const TextStyle(color: Colors.white70, fontSize: 12)),
-                        ),
-                      if ((s.error ?? '').isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 6),
-                          child: Text(s.error!, style: const TextStyle(color: Color(0xFFFFB4BE), fontSize: 12)),
-                        ),
-                      const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          _RoundIcon(
-                            icon: s.recording || s.speechActive ? Icons.stop_rounded : Icons.mic_rounded,
-                            color: s.recording ? const Color(0xFFE5384F) : const Color(0x335B6CFF),
-                            tooltip: s.recording ? 'Stop and send' : s.speechActive ? 'Stop Sam speaking' : 'Speak your question',
-                            onTap: !s.speechActive && (s.sending || s.transcribing) ? null : notifier.toggleRecording,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: TextField(
-                              controller: _input,
-                              enabled: !s.recording,
-                              textInputAction: TextInputAction.send,
-                              onSubmitted: (_) => _send(),
-                              style: const TextStyle(color: Colors.white, fontSize: 14),
-                              cursorColor: Colors.white,
-                              decoration: InputDecoration(
-                                isDense: true,
-                                hintText: 'Ask Sam anything from your subjects…',
-                                hintStyle: const TextStyle(color: Color(0x99DCE4FF), fontSize: 13),
-                                filled: true,
-                                fillColor: const Color(0x14FFFFFF),
-                                contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(22), borderSide: const BorderSide(color: Color(0x59788FFF))),
-                                enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(22), borderSide: const BorderSide(color: Color(0x59788FFF))),
-                                focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(22), borderSide: const BorderSide(color: Color(0xFF5BC8FF))),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          _RoundIcon(
-                            icon: Icons.send_rounded,
-                            color: const Color(0xFF2F5BFF),
-                            tooltip: 'Send',
-                            onTap: s.sending ? null : _send,
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
+                  child: conversation,
                 ),
               ),
             ],
