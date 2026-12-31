@@ -12,7 +12,7 @@ import { createServer } from 'http';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { narrateScene } from './visual-narration';
+import { narrateScene, visualSpokenText } from './visual-narration';
 import { visualSamContext } from './visual-sam-context';
 
 const filler = ' Take a moment to picture it clearly, and notice how each idea connects to the one before it.';
@@ -156,6 +156,26 @@ test('long, comparison and shape-attached labels are drawn instead of failing th
   for (const text of ['<b>bold</b>', '\\theta', 'x'.repeat(81)]) {
     assert.throws(() => readDrawing([{ ...base, shape: 'line', coords: [40, 250, 360, 250], text }], 1, 'math'), /plain words/);
   }
+});
+
+test('partial arcs near an edge are drawn, and a corrected draft drops an unusable stroke instead of failing', () => {
+  const base = { ink: 'chalk', step: 1, text: '' };
+  const line = { ...base, shape: 'line', coords: [40, 250, 360, 250] };
+  // The full circle leaves the board but the drawn angle marker does not.
+  const [marker] = readDrawing([{ ...base, shape: 'arc', coords: [40, 280, 30, 270, 90] }], 1, 'math');
+  assert.deepEqual(marker.coords, [40, 280, 30, 270, 90]);
+  const offBoard = { ...base, shape: 'arc', coords: [40, 280, 200, 0, 90] };
+  assert.throws(() => readDrawing([line, offBoard], 1, 'math'), /arc coordinates/);
+  assert.deepEqual(readDrawing([line, offBoard], 1, 'math', true).map((command) => command.shape), ['line']);
+  const draft = storyboard();
+  draft.scenes[1].drawing.push(offBoard);
+  assert.throws(() => readStoryboard(draft), /arc coordinates/);
+  assert.equal(readStoryboard(draft, undefined, true).scenes[1].drawing.length, 1);
+});
+
+test('a script-style speaker label is never read aloud', () => {
+  assert.equal(visualSpokenText('Sam: The pictures build triangles. sam : Look here. Ask Sam about it.'),
+    'The pictures build triangles. Look here. Ask Sam about it.');
 });
 
 test('highlights the sides, angles and points while the narration names them', () => {

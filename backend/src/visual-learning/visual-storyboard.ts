@@ -156,7 +156,7 @@ function subjectGuide(subject: string) {
 export function storyboardPrompt(unit: { title: string; subject: string; class_name: string }, part: VisualPart = WHOLE_UNIT) {
   return [
     `You are AcademiX's lead learning designer. Write the storyboard for a narrated, animated explainer video that teaches the ${unit.class_name} ${unit.subject} Unit "${unit.title}".`,
-    'Sam, a warm and encouraging tutor, narrates directly to one student. The goal is that an average student understands the core concepts clearly and easily, as if a great teacher were drawing it on a board.',
+    'Sam, a warm and encouraging tutor, narrates directly to one student. Narration is only the words Sam says: never write a speaker label such as "Sam:". The goal is that an average student understands the core concepts clearly and easily, as if a great teacher were drawing it on a board.',
     'SOURCE: Teach ALL distinct concepts, constructions, derivations, illustrated relationships and worked methods in the supplied textbook section, in order. The textbook decides WHAT is taught; follow its terms, notation and formulas. Do not add new topics. You must add the reasoning, intermediate steps and simple analogies needed to understand it, even where the textbook only states a result, using correct school-level knowledge of the subject that agrees with the textbook. Use the descriptions of PDF figures to draw their visible relationships; never invent uncertain details. Avoid duplicating overlapping excerpts and repetitive practice questions. There is no video duration or scene-count target. Add scenes whenever necessary for complete, clear coverage.',
     'EXPLAIN WHY. You are teaching, never reading the textbook aloud or paraphrasing it sentence by sentence. The student must finish knowing why each thing is true or happens, not only what it is. For every concept: say what question it answers, give the idea in everyday words, then show why it works before naming the rule, and say when it applies or a likely mistake. For every derivation and worked step: say why this step is taken and why it is allowed, not just the calculation. For every problem: first say what is asked and what is known, explain how we know which idea to use, solve it step by step with the reason for each step, then check that the answer makes sense and say why. If the textbook gives a problem without a solution and it can be solved from the information given, solve it completely; never narrate that the textbook omits something. Ask "why?" or "what would happen if?" and then answer it on the drawing. Use extra scenes for the reasoning instead of rushing it, but do not pad or repeat.',
     'Every teaching scene cites its supporting excerpt IDs in sourceIds. Every supplied excerpt must be covered by teaching scenes, except entirely duplicated or non-teaching material (identify that excerpt in nonTeaching with its id and a specific reason). Use [] for sources of realworld and gain. A title, quiz or summary alone does not count as teaching a page.',
@@ -235,7 +235,8 @@ const COUNTS: Record<VisualSceneType, [number, number]> = {
   quiz: [4, 4], summary: [3, 5], realworld: [3, 4], gain: [2, 4],
 };
 
-export function readStoryboard(data: Record<string, unknown>, part: VisualPart = WHOLE_UNIT): VisualStoryboard {
+export function readStoryboard(data: Record<string, unknown>, part: VisualPart = WHOLE_UNIT,
+  dropInvalidDrawing = false): VisualStoryboard {
   const title = sceneText(data.title, 120, 'title');
   const subtitle = sceneText(data.subtitle, 200, 'subtitle', false);
   if (!Array.isArray(data.scenes)) bad('scenes must be a list.');
@@ -264,7 +265,7 @@ export function readStoryboard(data: Record<string, unknown>, part: VisualPart =
     const [min, max] = COUNTS[type];
     if (items.length < min || items.length > max) bad(`${at} (${type}) needs ${min} to ${max} items.`);
     if (items.some((item) => !item.title && !item.text && !item.math)) bad(`${at} has an item with nothing to show.`);
-    const drawing = readDrawing(raw.drawing, items.length, at);
+    const drawing = readDrawing(raw.drawing, items.length, at, dropInvalidDrawing);
     if (ILLUSTRATED.includes(type) && !drawing.length) bad(`${at} needs an actual drawing of what is taught. Text cards alone are not sufficient.`);
     if (!ILLUSTRATED.includes(type) && drawing.length) bad(`${at} use an empty drawing for ${type}.`);
     // A paraphrased cue is placed between its neighbours, but most items must be synchronised exactly.
@@ -312,7 +313,8 @@ export function readStoryboard(data: Record<string, unknown>, part: VisualPart =
   return { title, subtitle, scenes };
 }
 
-export function readStoryboardSection(data: Record<string, unknown>, part: VisualPart, excerpts: VisualExcerpt[]) {
+export function readStoryboardSection(data: Record<string, unknown>, part: VisualPart, excerpts: VisualExcerpt[],
+  dropInvalidDrawing = false) {
   if (!Array.isArray(data.scenes) || !Array.isArray(data.nonTeaching)) return bad('Return scenes and nonTeaching lists.');
   const byId = new Map(excerpts.map((excerpt) => [excerpt.id, excerpt]));
   const covered = new Set<number>();
@@ -335,7 +337,7 @@ export function readStoryboardSection(data: Record<string, unknown>, part: Visua
   });
   const missing = excerpts.filter((excerpt) => !covered.has(excerpt.id));
   if (missing.length) bad(`Teach missing excerpt IDs: ${missing.map((row) => row.id).join(', ')}. Add scenes as needed.`);
-  const storyboard = readStoryboard({ ...data, scenes }, part);
+  const storyboard = readStoryboard({ ...data, scenes }, part, dropInvalidDrawing);
   const continuity = sceneText(data.continuity, 3000, 'Continuity note', !part.last && scenes.length > 0);
   return { ...storyboard, nonTeaching, continuity };
 }

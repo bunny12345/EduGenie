@@ -28,9 +28,21 @@ export const drawingGuide = [
 
 const invalid = (message: string): never => { throw new ServiceUnavailableException(message); };
 
-export function readDrawing(input: unknown, itemCount: number, scene: string): DrawingCommand[] {
+// Only the swept curve has to be visible, not the whole circle; players clip anything past the board.
+function mostlyOnBoard([x, y, r, start, sweep]: number[]) {
+  const inside = Array.from({ length: 21 }, (_, i) => (start + sweep * i / 20) * Math.PI / 180)
+    .filter((angle) => {
+      const px = x + r * Math.cos(angle);
+      const py = y + r * Math.sin(angle);
+      return px >= -1 && px <= 401 && py >= -1 && py <= 301;
+    });
+  return inside.length > 10;
+}
+
+// With dropInvalid, an unusable command is left out so one bad stroke cannot fail a paid generation.
+export function readDrawing(input: unknown, itemCount: number, scene: string, dropInvalid = false): DrawingCommand[] {
   if (!Array.isArray(input)) return invalid(`${scene} drawing must be a list.`);
-  const commands = input.flatMap((value, index): DrawingCommand[] => {
+  const read = (value: any, index: number): DrawingCommand[] => {
     const name = `${scene} drawing ${index + 1}`;
     if (!value || !SHAPES.includes(value.shape) || typeof value.ink !== 'string' || !Object.prototype.hasOwnProperty.call(INKS, value.ink)) {
       return invalid(`${name} needs a supported shape and ink.`);
@@ -62,7 +74,7 @@ export function readDrawing(input: unknown, itemCount: number, scene: string): D
           case 'label': return coords.length === 2 && inside(x, y) && text.length > 0;
           case 'circle': return coords.length === 3 && fits(a, a);
           case 'ellipse': return coords.length === 4 && fits(a, b);
-          case 'arc': return coords.length === 5 && fits(a, a) && Math.abs(b) <= 360 && Math.abs(sweep) > 0 && Math.abs(sweep) < 360;
+          case 'arc': return coords.length === 5 && a > 0 && sweep !== 0 && mostlyOnBoard(coords);
           case 'move':
           case 'arrow': return coords.length === 4 && inside(x, y) && inside(a, b) && (a !== x || b !== y);
           case 'line':
@@ -72,6 +84,11 @@ export function readDrawing(input: unknown, itemCount: number, scene: string): D
         }
       })();
       if (!valid) invalid(`${name} has invalid ${shape} coordinates on the 400 by 300 board.`);
+      // A full turn or an angle beyond 360 is still a drawable arc.
+      if (shape === 'arc') {
+        coords[3] = b % 360;
+        coords[4] = Math.max(-359.9, Math.min(359.9, sweep));
+      }
       // Words attached to a shape become a label beside it rather than failing the whole generation.
       if (shape !== 'label' && text) {
         const round = ['circle', 'ellipse', 'arc', 'dot', 'axes'].includes(shape);
@@ -84,6 +101,14 @@ export function readDrawing(input: unknown, itemCount: number, scene: string): D
       }
     }
     return [{ shape, coords, ink, text, step }];
+  };
+  const commands = input.flatMap((value, index) => {
+    try {
+      return read(value, index);
+    } catch (error) {
+      if (!dropInvalid) throw error;
+      return [];
+    }
   });
   if (commands.filter(({ shape }) => shape === 'sector' || shape === 'inscribed').length > 1) {
     invalid(`${scene} use at most one full-board circle construction.`);

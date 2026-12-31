@@ -375,7 +375,7 @@ export class VisualLearningService {
   // ----- Generation -----
 
   private async ask<T>(system: string, input: object, schema: { name: string; schema: Record<string, unknown> },
-    read: (data: Record<string, unknown>) => T, maxOutputTokens: number, signal?: AbortSignal): Promise<T> {
+    read: (data: Record<string, unknown>, corrected: boolean) => T, maxOutputTokens: number, signal?: AbortSignal): Promise<T> {
     const user = { role: 'user', content: JSON.stringify(input) };
     let correction = '';
     let rejected = '';
@@ -406,7 +406,7 @@ export class VisualLearningService {
       let parsed: Record<string, unknown>;
       try {
         parsed = readMasteryJson(raw);
-        return read(parsed);
+        return read(parsed, attempt > 0);
       } catch (error) {
         if (!parsed && schema === storyboardSchema && raw.trimStart().startsWith('{')) {
           throw new IncompleteSection('The model did not finish a textbook section.');
@@ -442,7 +442,7 @@ export class VisualLearningService {
       const part = { first: index === 0, last, needExample: last && !storyboard.scenes.some((scene) => scene.type === 'example') };
       const input = { unit: meta, textbookExcerpts: excerpts, earlierContext: state.earlierContext };
       const prompt = storyboardPrompt(meta, part);
-      const read = (data: Record<string, unknown>) => readStoryboardSection(data, part, excerpts);
+      const read = (data: Record<string, unknown>, corrected: boolean) => readStoryboardSection(data, part, excerpts, corrected);
       const requestDraft = async (instructions: string, data: object) => {
         try {
           return await this.ask(instructions, data, storyboardSchema, read, draftBudget, signal);

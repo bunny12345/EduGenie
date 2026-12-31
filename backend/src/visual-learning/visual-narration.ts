@@ -16,7 +16,9 @@ export function visualVoiceConfig(env: NodeJS.ProcessEnv = process.env): ElevenL
   };
 }
 
-export const visualSpokenText = (narration: string) => elevenLabsSpeechText(narration).replace(/\s+/g, ' ').trim();
+// The model sometimes writes a script-style "Sam:" label, which would be read aloud and captioned.
+export const visualSpokenText = (narration: string) => elevenLabsSpeechText(narration).replace(/\s+/g, ' ')
+  .replace(/(^|[.!?]["'”’]? ?)\s*Sam\s*:\s*/gi, '$1').trim();
 
 export type VisualNarration = { audio: Buffer; alignment: VisualAlignment | null; spoken: string };
 
