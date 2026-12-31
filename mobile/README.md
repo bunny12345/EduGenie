@@ -18,6 +18,11 @@ Existing videos remain unchanged. Updated clients request all parts; older
 installed apps show only part one and need an update to access the rest.
 Rebuild the app to see the new illustrations and parts.
 
+The progress bar can be tapped or dragged to any moment. Turning a phone
+sideways, or tapping the full screen button, shows only the video. A tap shows
+or hides the controls (they also fade after a few seconds of playback) and a
+double tap plays or pauses. An Ask Sam window that is open stays beside it.
+
 Run `flutter test --no-pub test/visual_learning_test.dart`.
 
 ## Student class leaderboard

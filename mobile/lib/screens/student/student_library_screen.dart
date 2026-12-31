@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../models/visual_lesson.dart';
@@ -247,12 +249,58 @@ class _VisualLessonScreenState extends ConsumerState<VisualLessonScreen> {
   final _moment = VisualMomentRef();
   // Set only while the small chat is up, so Sam isn't created just by watching.
   QuickSamNotifier? _sam;
+  final Map<int, GlobalKey> _playerKeys = {};
+  final _samKey = GlobalKey();
+  // Full screen chosen with the button, which also turns the phone sideways.
+  bool _forcedFullscreen = false;
+  // Left full screen by button while the phone may still be sideways.
+  bool _dismissedFullscreen = false;
+  bool _immersive = false;
+  bool _orientationChanged = false;
+  Timer? _rotationTimer;
 
   @override
   void dispose() {
     final sam = _sam;
     if (sam != null) Future.microtask(sam.close);
+    _rotationTimer?.cancel();
+    if (_orientationChanged) SystemChrome.setPreferredOrientations(const []);
+    if (_immersive) SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     super.dispose();
+  }
+
+  void _enterFullscreen() {
+    _rotationTimer?.cancel();
+    _rotationTimer = null;
+    _orientationChanged = true;
+    SystemChrome.setPreferredOrientations(const [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]);
+    setState(() {
+      _forcedFullscreen = true;
+      _dismissedFullscreen = false;
+    });
+  }
+
+  void _exitFullscreen() {
+    _orientationChanged = true;
+    SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp]);
+    setState(() {
+      _forcedFullscreen = false;
+      _dismissedFullscreen = true;
+    });
+    _rotationTimer?.cancel();
+    // Turn upright first, then give rotation back to the phone.
+    _rotationTimer = Timer(const Duration(milliseconds: 600), () {
+      SystemChrome.setPreferredOrientations(const []);
+      _rotationTimer = Timer(const Duration(milliseconds: 900), () {
+        if (mounted) setState(() => _rotationTimer = null);
+      });
+    });
+  }
+
+  void _syncSystemBars(bool fullscreen) {
+    if (fullscreen == _immersive) return;
+    _immersive = fullscreen;
+    SystemChrome.setEnabledSystemUIMode(fullscreen ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge);
   }
 
   Map<String, Object> _video(int scene, int timeMs) => {'lessonId': widget.unit.lessonId, 'scene': scene, 'timeMs': timeMs};
@@ -289,6 +337,67 @@ class _VisualLessonScreenState extends ConsumerState<VisualLessonScreen> {
     final parts = widget.video.parts;
     final part = parts.isEmpty ? VisualVideoPart(title: widget.video.title, start: 0, end: widget.video.scenes.length, durationMs: widget.video.durationMs) : parts[_selected];
     final samOpen = _sam != null && ref.watch(quickSamProvider.select((s) => s.open));
+    final size = MediaQuery.sizeOf(context);
+    final landscape = size.width > size.height;
+    if (!landscape && _rotationTimer == null) _dismissedFullscreen = false;
+    // Turning a phone sideways is enough; tablets use the button.
+    final fullscreen = _forcedFullscreen || (landscape && size.shortestSide < 600 && !_dismissedFullscreen);
+    _syncSystemBars(fullscreen);
+
+    Widget player({double? maxStageHeight}) => VisualLessonPlayer(
+          key: _playerKeys.putIfAbsent(_selected, GlobalKey.new),
+          video: widget.video.forPart(part), title: widget.video.title,
+          subtitle: parts.length > 1 ? 'Part ${_selected + 1} of ${parts.length}' : '',
+          onNextPart: _selected < parts.length - 1 ? () => setState(() => _selected++) : null,
+          initialSpeed: _speed,
+          onSpeed: (speed) => _speed = speed,
+          onProgress: (scene, completed) => _progress(scene, completed, part.start, parts.isEmpty || _selected == parts.length - 1),
+          onAskSam: (scene, timeMs) => _toggleSam(part.start + scene, timeMs),
+          momentRef: _moment,
+          onPlay: () {
+            if (_sam != null) _sam!.stopSpeaking();
+          },
+          maxStageHeight: maxStageHeight,
+          fullscreen: fullscreen,
+          onToggleFullscreen: fullscreen ? _exitFullscreen : _enterFullscreen,
+        );
+    Widget chat() => QuickSamScreen(
+          key: _samKey,
+          compact: true,
+          onClose: _closeSam,
+          beforeAsk: () {
+            final moment = _moment.take?.call();
+            if (moment != null) _sam?.updateVideo(_video(part.start + moment.scene, moment.timeMs));
+          },
+        );
+
+    if (fullscreen) {
+      final chatWidth = math.min(size.width * .4, 340.0);
+      final brand = Theme.of(context).colorScheme.primary;
+      return PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) _exitFullscreen();
+        },
+        child: Theme(
+          data: ThemeData(colorScheme: ColorScheme.fromSeed(seedColor: brand, brightness: Brightness.dark)),
+          child: Scaffold(
+            backgroundColor: Colors.black,
+            // The video reaches every edge of the screen; only Sam's window stays inside the safe area.
+            body: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Expanded(child: Builder(builder: (context) => MediaQuery.removePadding(context: context, removeRight: samOpen, child: player()))),
+              if (samOpen)
+                SafeArea(
+                  left: false,
+                  minimum: const EdgeInsets.all(4),
+                  child: SizedBox(width: chatWidth, child: chat()),
+                ),
+            ]),
+          ),
+        ),
+      );
+    }
+
     return Scaffold(
         appBar: AppBar(title: Text(widget.video.title.isEmpty ? widget.unit.title : widget.video.title, maxLines: 1, overflow: TextOverflow.ellipsis)),
         body: SafeArea(
@@ -310,21 +419,7 @@ class _VisualLessonScreenState extends ConsumerState<VisualLessonScreen> {
                   onChanged: (value) { if (value != null) setState(() => _selected = value); },
                 ),
               if (parts.length > 1) const SizedBox(height: 8),
-              VisualLessonPlayer(
-                key: ValueKey('${widget.video.id}:$_selected'),
-                video: widget.video.forPart(part), title: widget.video.title,
-                subtitle: parts.length > 1 ? 'Part ${_selected + 1} of ${parts.length}' : '',
-                onNextPart: _selected < parts.length - 1 ? () => setState(() => _selected++) : null,
-                initialSpeed: _speed,
-                onSpeed: (speed) => _speed = speed,
-                onProgress: (scene, completed) => _progress(scene, completed, part.start, parts.isEmpty || _selected == parts.length - 1),
-                onAskSam: (scene, timeMs) => _toggleSam(part.start + scene, timeMs),
-                momentRef: _moment,
-                onPlay: () {
-                  if (_sam != null) _sam!.stopSpeaking();
-                },
-                maxStageHeight: samOpen ? math.max(constraints.maxHeight - samHeight - 40, 200) : null,
-              ),
+              player(maxStageHeight: samOpen ? math.max(constraints.maxHeight - samHeight - 40, 200) : null),
             ],
           ),
           if (samOpen)
@@ -333,14 +428,7 @@ class _VisualLessonScreenState extends ConsumerState<VisualLessonScreen> {
               bottom: 10,
               width: math.min(constraints.maxWidth - 20, 340),
               height: samHeight,
-              child: QuickSamScreen(
-                compact: true,
-                onClose: _closeSam,
-                beforeAsk: () {
-                  final moment = _moment.take?.call();
-                  if (moment != null) _sam?.updateVideo(_video(part.start + moment.scene, moment.timeMs));
-                },
-              ),
+              child: chat(),
             ),
           ]);
           }),

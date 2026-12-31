@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -43,6 +46,31 @@ class _VisualApi extends StudentApiService {
   Future<void> saveVisualProgress(String lessonId, {required int scene, bool completed = false}) async {
     saves.add((scene: scene, completed: completed));
   }
+}
+
+class _Audio implements AudioPlayer {
+  final calls = <String>[];
+  final _states = StreamController<PlayerState>.broadcast(sync: true);
+  @override
+  Stream<PlayerState> get onPlayerStateChanged => _states.stream;
+  @override
+  Stream<Duration> get onPositionChanged => const Stream.empty();
+  @override
+  Stream<void> get onPlayerComplete => const Stream.empty();
+  @override
+  Future<void> resume() async {
+    calls.add('resume');
+    _states.add(PlayerState.playing);
+  }
+  @override
+  Future<void> pause() async {
+    calls.add('pause');
+    _states.add(PlayerState.paused);
+  }
+  @override
+  Future<void> stop() async {}
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 Widget _stage(VisualScene scene, int t) => MaterialApp(
@@ -226,12 +254,96 @@ void main() {
     expect(sam.state.video, {'lessonId': 'unit', 'scene': 0, 'timeMs': 0});
     expect(tester.getSize(find.byType(ActionChip).first).height, lessThanOrEqualTo(26));
 
+    // Sideways with the keyboard up, the chat stays beside the full screen video, also on small phones.
+    for (final phone in const [Size(844, 390), Size(667, 375)]) {
+      tester.view.physicalSize = phone;
+      tester.view.viewInsets = const FakeViewPadding(bottom: 200);
+      await tester.pump();
+      expect(find.byType(AppBar), findsNothing);
+      expect(tester.getRect(find.byType(QuickSamScreen)).left, greaterThanOrEqualTo(tester.getRect(find.byType(VisualLessonPlayer)).right));
+    }
+    tester.view.resetViewInsets();
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pump();
+
     await tester.ensureVisible(ask);
     await tester.pump();
     await tester.tap(ask);
     await tester.pump();
     expect(find.byType(QuickSamScreen), findsNothing);
     expect(sam.state.open, isFalse);
+  });
+
+  testWidgets('a sideways phone shows the video full screen and the bar seeks to any moment', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final video = VisualVideo.fromJson(const {'id': 'v1', 'title': 'Video', 'scenes': [
+      {'type': 'concept', 'heading': 'First idea', 'durationMs': 4000, 'items': []},
+      {'type': 'concept', 'heading': 'Second idea', 'durationMs': 6000, 'items': []},
+    ]});
+    final unit = VisualUnit.fromJson(const {'lessonId': 'l1', 'title': 'Unit', 'subject': 'Maths', 'className': 'Class 10'});
+    await tester.pumpWidget(ProviderScope(overrides: [studentApiServiceProvider.overrideWithValue(_VisualApi())],
+      child: MaterialApp(home: VisualLessonScreen(unit: unit, video: video))));
+    await tester.pump();
+    final player = tester.state(find.byType(VisualLessonPlayer));
+
+    tester.view.physicalSize = const Size(844, 390);
+    await tester.pump();
+    expect(find.byType(AppBar), findsNothing);
+    expect(tester.state(find.byType(VisualLessonPlayer)), same(player));
+
+    // Only the video fills the screen until it is tapped.
+    expect(tester.getSize(find.byType(VisualSceneStage)).width, greaterThan(800));
+    expect(find.byTooltip('Exit full screen').hitTestable(), findsNothing);
+    await tester.tapAt(const Offset(422, 150));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byTooltip('Exit full screen').hitTestable(), findsOneWidget);
+    await tester.tapAt(const Offset(422, 150));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byTooltip('Exit full screen').hitTestable(), findsNothing);
+    await tester.tapAt(const Offset(422, 150));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 300));
+
+    final bar = tester.getRect(find.bySemanticsLabel('Video position'));
+    await tester.tapAt(Offset(bar.left + bar.width * .7, bar.center.dy));
+    await tester.pump();
+    expect(find.textContaining('Scene 2 of 2'), findsOneWidget);
+    expect(find.text('0:07'), findsOneWidget);
+    await tester.dragFrom(Offset(bar.left + bar.width * .7, bar.center.dy), Offset(-bar.width * .5, 0));
+    await tester.pump();
+    expect(find.textContaining('Scene 1 of 2'), findsOneWidget);
+    expect(find.text('0:02'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Exit full screen'));
+    await tester.pump();
+    expect(find.byType(AppBar), findsOneWidget);
+    expect(tester.state(find.byType(VisualLessonPlayer)), same(player));
+    await tester.pump(const Duration(seconds: 2));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a double tap on the full screen video plays and pauses it', (tester) async {
+    final audio = _Audio();
+    final video = VisualVideo.fromJson(const {'id': 'v1', 'title': 'Video', 'scenes': [
+      {'type': 'concept', 'heading': 'First idea', 'durationMs': 4000, 'items': []},
+    ]});
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: VisualLessonPlayer(video: video, title: 'Video', player: audio, fullscreen: true))));
+    await tester.pump();
+
+    Future<void> doubleTap() async {
+      await tester.tapAt(const Offset(400, 200));
+      await tester.pump(const Duration(milliseconds: 80));
+      await tester.tapAt(const Offset(400, 200));
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+
+    await doubleTap();
+    expect(audio.calls.last, 'resume');
+    await doubleTap();
+    expect(audio.calls.last, 'pause');
+    expect(find.byTooltip('Play').hitTestable(), findsNothing);
   });
 
   testWidgets('multipart selection uses global progress and completes only on the final part', (tester) async {

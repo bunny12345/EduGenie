@@ -44,8 +44,11 @@ class VisualLessonPlayer extends StatefulWidget {
   final VoidCallback? onPlay;
   /// Shrinks the board, without reflowing it, to leave room for that chat.
   final double? maxStageHeight;
+  /// Fills the screen with the board. A tap shows or hides the controls, a double tap plays or pauses.
+  final bool fullscreen;
+  final VoidCallback? onToggleFullscreen;
 
-  const VisualLessonPlayer({super.key, required this.video, required this.title, this.subtitle = '', this.onProgress, this.player, this.onNextPart, this.initialSpeed = 1, this.onSpeed, this.onAskSam, this.momentRef, this.onPlay, this.maxStageHeight});
+  const VisualLessonPlayer({super.key, required this.video, required this.title, this.subtitle = '', this.onProgress, this.player, this.onNextPart, this.initialSpeed = 1, this.onSpeed, this.onAskSam, this.momentRef, this.onPlay, this.maxStageHeight, this.fullscreen = false, this.onToggleFullscreen});
 
   @override
   State<VisualLessonPlayer> createState() => _VisualLessonPlayerState();
@@ -63,6 +66,12 @@ class _VisualLessonPlayerState extends State<VisualLessonPlayer> with SingleTick
   // Stops narration that is still loading from starting while Sam is open.
   bool _held = false;
   bool _playing = false;
+  // Whether narration should continue after a scene change or seek, even while a clip is still loading.
+  bool _wantsPlay = false;
+  int? _dragMs;
+  // Full screen controls, hidden until the screen is tapped.
+  bool _controlsShown = false;
+  Timer? _hideTimer;
   bool _finished = false;
   bool _captions = true;
   late double _speed = widget.initialSpeed;
@@ -93,6 +102,7 @@ class _VisualLessonPlayerState extends State<VisualLessonPlayer> with SingleTick
         if (mounted && playing != _playing) {
           if (playing) widget.onPlay?.call();
           setState(() => _playing = playing);
+          _scheduleHide();
         }
       }));
     widget.momentRef?.take = _takeMoment;
@@ -106,8 +116,29 @@ class _VisualLessonPlayerState extends State<VisualLessonPlayer> with SingleTick
   }
 
   @override
+  void didUpdateWidget(VisualLessonPlayer old) {
+    super.didUpdateWidget(old);
+    if (widget.fullscreen && !old.fullscreen) _controlsShown = false;
+  }
+
+  /// Controls fade away on their own while the video plays.
+  void _scheduleHide() {
+    _hideTimer?.cancel();
+    if (!_controlsShown || !_playing) return;
+    _hideTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted && _dragMs == null) setState(() => _controlsShown = false);
+    });
+  }
+
+  void _toggleControls() {
+    setState(() => _controlsShown = !_controlsShown);
+    _scheduleHide();
+  }
+
+  @override
   void dispose() {
     _generation++;
+    _hideTimer?.cancel();
     // The next part's player may already have registered itself.
     if (widget.momentRef?.take == _takeMoment) widget.momentRef!.take = null;
     _ticker.dispose();
@@ -132,6 +163,7 @@ class _VisualLessonPlayerState extends State<VisualLessonPlayer> with SingleTick
     final scene = _scene;
     if (scene == null || !mounted) return;
     final generation = ++_generation;
+    _wantsPlay = autoplay;
     setState(() {
       _t = offset;
       _anchorMs = offset;
@@ -146,7 +178,14 @@ class _VisualLessonPlayerState extends State<VisualLessonPlayer> with SingleTick
       await _player.setPlaybackRate(_speed);
       if (offset > 0) await _player.seek(Duration(milliseconds: offset));
       if (generation != _generation) return;
-      if (autoplay && !_held) await _player.resume();
+      // Stopping the previous clip can report position 0 after the new offset was set.
+      if (offset > 0) {
+        setState(() {
+          _t = offset;
+          _anchorMs = offset;
+        });
+      }
+      if (_wantsPlay && !_held) await _player.resume();
     } catch (_) {
       if (generation == _generation && mounted) setState(() => _audioError = 'Narration could not load. Reopen the video to refresh it.');
     }
@@ -159,6 +198,7 @@ class _VisualLessonPlayerState extends State<VisualLessonPlayer> with SingleTick
       setState(() => _index++);
       _load(autoplay: true);
     } else {
+      _wantsPlay = false;
       setState(() {
         _finished = true;
         _playing = false;
@@ -171,6 +211,11 @@ class _VisualLessonPlayerState extends State<VisualLessonPlayer> with SingleTick
     final moment = _takeMoment();
     widget.onAskSam!(moment.scene, moment.timeMs);
   }
+
+  Widget _atLeast({required double height, required Widget child}) => LayoutBuilder(builder: (context, constraints) {
+        final laidOut = math.max(constraints.maxHeight, height);
+        return FittedBox(child: SizedBox(width: constraints.maxWidth * laidOut / math.max(1, constraints.maxHeight), height: laidOut, child: child));
+      });
 
   Widget _boundedStage(Widget stage) {
     final maxHeight = widget.maxStageHeight;
@@ -190,15 +235,35 @@ class _VisualLessonPlayerState extends State<VisualLessonPlayer> with SingleTick
       });
       return _load(autoplay: true);
     }
+    _wantsPlay = true;
     _anchorAt = DateTime.now();
     await _player.resume();
   }
 
-  Future<void> _pause() => _player.pause();
+  Future<void> _pause() {
+    _wantsPlay = false;
+    return _player.pause();
+  }
+
+  /// Jumps to [at] milliseconds from the start of the video.
+  void _seek(int at) {
+    if (_scenes.isEmpty) return;
+    final index = _offsets.lastIndexWhere((start) => start <= at).clamp(0, _scenes.length - 1);
+    // Stop just short of the clip end so playback can still finish the scene.
+    final offset = (at - _offsets[index]).clamp(0, math.max(0, _scenes[index].durationMs - 250)).toInt();
+    final resume = _playing || _wantsPlay;
+    _held = false;
+    setState(() {
+      _dragMs = null;
+      _finished = false;
+      _index = index;
+    });
+    _load(autoplay: resume, offset: offset);
+  }
 
   void _goTo(int next) {
     if (next < 0 || next >= _scenes.length) return;
-    final wasPlaying = _playing;
+    final wasPlaying = _playing || _wantsPlay;
     _held = false;
     setState(() {
       _finished = false;
@@ -247,18 +312,22 @@ class _VisualLessonPlayerState extends State<VisualLessonPlayer> with SingleTick
     final caption = _captionLine(scene.words, _t);
     final thinking = _finished ? null : scene.pauses.where((pause) => _t >= pause.start && _t < pause.end).firstOrNull;
 
-    return Column(
-      children: [
-        _boundedStage(AspectRatio(
-          aspectRatio: _illustrated && MediaQuery.sizeOf(context).width < 620 ? .73 : 4 / 3,
-          child: GestureDetector(
-            onTap: _playing ? _pause : _play,
+    final total = _offsets.last;
+    final shown = _dragMs ?? elapsed;
+    final shownScene = _dragMs == null ? _index : _offsets.lastIndexWhere((start) => start <= _dragMs!).clamp(0, _scenes.length - 1);
+
+    // Full screen runs under the notch and home bar, so keep the lesson itself clear of them.
+    final safe = widget.fullscreen ? MediaQuery.paddingOf(context) : EdgeInsets.zero;
+    final noteBottom = widget.fullscreen && _controlsShown ? safe.bottom + 92 : safe.bottom + 10;
+    final stage = GestureDetector(
+            onTap: widget.fullscreen ? _toggleControls : (_playing ? _pause : _play),
+            onDoubleTap: widget.fullscreen && !_finished ? () => _playing ? _pause() : _play() : null,
             child: Container(
               decoration: BoxDecoration(
                 color: _board,
                 gradient: const RadialGradient(center: Alignment(-.3, -.5), radius: 1.3, colors: [Color(0xFF2C5444), _board]),
-                border: Border.all(color: const Color(0xFF8A5A33), width: 6),
-                borderRadius: BorderRadius.circular(18),
+                border: widget.fullscreen ? null : Border.all(color: const Color(0xFF8A5A33), width: 6),
+                borderRadius: widget.fullscreen ? null : BorderRadius.circular(18),
               ),
               clipBehavior: Clip.antiAlias,
               child: Stack(
@@ -269,7 +338,7 @@ class _VisualLessonPlayerState extends State<VisualLessonPlayer> with SingleTick
                       child: KeyedSubtree(
                         key: ValueKey(_index),
                         child: Padding(
-                          padding: EdgeInsets.fromLTRB(16, 14, 16, scene.diagram.isEmpty ? 44 : 64),
+                          padding: EdgeInsets.fromLTRB(16, 14, 16, scene.diagram.isEmpty ? 44 : 64) + safe,
                           child: VisualSceneStage(scene: scene, t: _t, duration: _duration),
                         ),
                       ),
@@ -277,16 +346,16 @@ class _VisualLessonPlayerState extends State<VisualLessonPlayer> with SingleTick
                   ),
                   if (thinking != null)
                     Positioned(
-                      left: 12,
-                      right: 12,
-                      bottom: 10,
+                      left: safe.left + 12,
+                      right: safe.right + 12,
+                      bottom: noteBottom,
                       child: IgnorePointer(child: _ThinkCard(question: thinking.question, seconds: ((thinking.end - _t) / 1000).ceil())),
                     )
                   else if (_captions && _t > 0 && caption.isNotEmpty)
                     Positioned(
-                      left: 12,
-                      right: 12,
-                      bottom: 10,
+                      left: safe.left + 12,
+                      right: safe.right + 12,
+                      bottom: noteBottom,
                       child: Center(
                         child: Container(
                           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
@@ -295,7 +364,7 @@ class _VisualLessonPlayerState extends State<VisualLessonPlayer> with SingleTick
                         ),
                       ),
                     ),
-                  if (!_playing && !_finished)
+                  if (!_playing && !_finished && !widget.fullscreen)
                     Align(
                       alignment: scene.diagram.isEmpty ? Alignment.center : Alignment.topRight,
                       child: Material(
@@ -312,70 +381,126 @@ class _VisualLessonPlayerState extends State<VisualLessonPlayer> with SingleTick
                   if (_finished) _EndCard(onReplay: _play, onNextPart: widget.onNextPart),
                   if (_audioError.isNotEmpty)
                     Positioned(
-                      top: 8,
-                      left: 8,
-                      right: 8,
+                      top: safe.top + 8,
+                      left: safe.left + 8,
+                      right: safe.right + 8,
                       child: Text(_audioError, textAlign: TextAlign.center, style: const TextStyle(color: Color(0xFFFFB4BC), fontWeight: FontWeight.w700)),
                     ),
                 ],
               ),
             ),
+          );
+
+    final scrubber = Row(
+      children: [
+        Text(formatVisualDuration(shown), style: const TextStyle(fontSize: 12, fontFeatures: [FontFeature.tabularFigures()])),
+        const SizedBox(width: 8),
+        Expanded(
+          child: _Scrubber(
+            offsets: _offsets,
+            position: shown,
+            onDrag: (at) => setState(() => _dragMs = at),
+            onSeek: _seek,
+            onCancel: () => setState(() => _dragMs = null),
           ),
-        )),
-        const SizedBox(height: 12),
-        if (_scenes.length > 48)
-          LayoutBuilder(builder: (context, constraints) => GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTapUp: (tap) {
-              final at = tap.localPosition.dx / constraints.maxWidth * _offsets.last;
-              _goTo(_offsets.lastIndexWhere((start) => start <= at).clamp(0, _scenes.length - 1));
-            },
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 6),
-              child: LinearProgressIndicator(minHeight: 6, value: elapsed / math.max(1, _offsets.last)),
-            ),
-          ))
-        else
-          _Timeline(scenes: _scenes, index: _index, progress: _t / _duration, onTap: _goTo),
-        const SizedBox(height: 6),
-        Row(
-          children: [
-            IconButton(tooltip: 'Previous scene', onPressed: _index == 0 ? null : () => _goTo(_index - 1), icon: const Icon(Icons.skip_previous_rounded)),
-            IconButton.filled(
-              tooltip: _playing ? 'Pause' : 'Play',
-              onPressed: _playing ? _pause : _play,
-              icon: Icon(_playing ? Icons.pause_rounded : Icons.play_arrow_rounded),
-            ),
-            IconButton(
-              tooltip: 'Next scene',
-              onPressed: _index == _scenes.length - 1 ? null : () => _goTo(_index + 1),
-              icon: const Icon(Icons.skip_next_rounded),
-            ),
-            Flexible(
-              child: Text('${formatVisualDuration(elapsed)} / ${formatVisualDuration(_offsets.last)}',
-                  overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, fontFeatures: [FontFeature.tabularFigures()])),
-            ),
-            const Spacer(),
-            IconButton(tooltip: 'Chapters', onPressed: _chapters, icon: const Icon(Icons.list_rounded)),
-            IconButton(
-              tooltip: 'Captions',
-              isSelected: _captions,
-              onPressed: () => setState(() => _captions = !_captions),
-              icon: const Icon(Icons.closed_caption_off_outlined),
-              selectedIcon: const Icon(Icons.closed_caption_rounded),
-            ),
-            PopupMenuButton<double>(
-              tooltip: 'Playback speed',
-              initialValue: _speed,
-              onSelected: _setSpeed,
-              itemBuilder: (_) => [for (final speed in _speeds) PopupMenuItem(value: speed, child: Text('$speed×'))],
-              child: Padding(padding: const EdgeInsets.all(8), child: Text('$_speed×', style: const TextStyle(fontWeight: FontWeight.w800))),
-            ),
-          ],
         ),
+        const SizedBox(width: 8),
+        Text(formatVisualDuration(total), style: const TextStyle(fontSize: 12, fontFeatures: [FontFeature.tabularFigures()])),
+      ],
+    );
+    final sceneLabel = 'Scene ${shownScene + 1} of ${_scenes.length} · ${_scenes[shownScene].heading}';
+    final controls = Row(
+      children: [
+        IconButton(tooltip: 'Previous scene', onPressed: _index == 0 ? null : () => _goTo(_index - 1), icon: const Icon(Icons.skip_previous_rounded)),
+        IconButton.filled(
+          tooltip: _playing ? 'Pause' : 'Play',
+          onPressed: _playing ? _pause : _play,
+          icon: Icon(_playing ? Icons.pause_rounded : Icons.play_arrow_rounded),
+        ),
+        IconButton(
+          tooltip: 'Next scene',
+          onPressed: _index == _scenes.length - 1 ? null : () => _goTo(_index + 1),
+          icon: const Icon(Icons.skip_next_rounded),
+        ),
+        Expanded(
+          child: widget.fullscreen
+              ? Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Text(sceneLabel, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
+                )
+              : const SizedBox.shrink(),
+        ),
+        if (widget.fullscreen && widget.onAskSam != null)
+          IconButton(tooltip: 'Ask Sam', onPressed: _askSam, icon: const Text('🙋', style: TextStyle(fontSize: 20))),
+        IconButton(tooltip: 'Chapters', onPressed: _chapters, icon: const Icon(Icons.list_rounded)),
+        IconButton(
+          tooltip: 'Captions',
+          isSelected: _captions,
+          onPressed: () => setState(() => _captions = !_captions),
+          icon: const Icon(Icons.closed_caption_off_outlined),
+          selectedIcon: const Icon(Icons.closed_caption_rounded),
+        ),
+        PopupMenuButton<double>(
+          tooltip: 'Playback speed',
+          initialValue: _speed,
+          onSelected: _setSpeed,
+          itemBuilder: (_) => [for (final speed in _speeds) PopupMenuItem(value: speed, child: Text('$speed×'))],
+          child: Padding(padding: const EdgeInsets.all(8), child: Text('$_speed×', style: const TextStyle(fontWeight: FontWeight.w800))),
+        ),
+        if (widget.onToggleFullscreen != null)
+          IconButton(
+            tooltip: widget.fullscreen ? 'Exit full screen' : 'Full screen',
+            onPressed: widget.onToggleFullscreen,
+            icon: Icon(widget.fullscreen ? Icons.fullscreen_exit_rounded : Icons.fullscreen_rounded),
+          ),
+      ],
+    );
+
+    if (widget.fullscreen) {
+      // The keyboard or Sam's window can leave very little room, so scale down instead of overflowing.
+      return Stack(fit: StackFit.expand, children: [
+        _atLeast(height: 260, child: stage),
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          child: IgnorePointer(
+            ignoring: !_controlsShown,
+            child: ExcludeSemantics(
+              excluding: !_controlsShown,
+              child: AnimatedOpacity(
+                opacity: _controlsShown ? 1 : 0,
+                duration: const Duration(milliseconds: 200),
+                child: Listener(
+                  onPointerDown: (_) => _hideTimer?.cancel(),
+                  onPointerUp: (_) => _scheduleHide(),
+                  onPointerCancel: (_) => _scheduleHide(),
+                  child: Container(
+                    color: Colors.black.withValues(alpha: .72),
+                    padding: EdgeInsets.fromLTRB(safe.left + 12, 2, safe.right + 12, safe.bottom + 2),
+                    child: Column(mainAxisSize: MainAxisSize.min, children: [
+                      scrubber,
+                      LayoutBuilder(builder: (context, constraints) => constraints.maxWidth >= 430
+                          ? controls
+                          : FittedBox(child: SizedBox(width: 430, child: controls))),
+                    ]),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ]);
+    }
+    return Column(
+      children: [
+        _boundedStage(AspectRatio(aspectRatio: _illustrated && MediaQuery.sizeOf(context).width < 620 ? .73 : 4 / 3, child: stage)),
+        const SizedBox(height: 8),
+        scrubber,
+        controls,
         Align(
           alignment: Alignment.centerLeft,
-          child: Text('Scene ${_index + 1} of ${_scenes.length} · ${scene.heading}', style: Theme.of(context).textTheme.bodySmall),
+          child: Text(sceneLabel, style: Theme.of(context).textTheme.bodySmall),
         ),
         if (widget.onAskSam != null) ...[
           const SizedBox(height: 10),
@@ -426,41 +551,74 @@ class _ThinkCard extends StatelessWidget {
       );
 }
 
-class _Timeline extends StatelessWidget {
-  final List<VisualScene> scenes;
-  final int index;
-  final double progress;
-  final ValueChanged<int> onTap;
-  const _Timeline({required this.scenes, required this.index, required this.progress, required this.onTap});
+/// Progress bar that can be tapped or dragged to any moment, split at scene boundaries.
+class _Scrubber extends StatelessWidget {
+  final List<int> offsets;
+  final int position;
+  final ValueChanged<int> onDrag;
+  final ValueChanged<int> onSeek;
+  final VoidCallback onCancel;
+  const _Scrubber({required this.offsets, required this.position, required this.onDrag, required this.onSeek, required this.onCancel});
 
   @override
   Widget build(BuildContext context) {
     final brand = Theme.of(context).colorScheme.primary;
-    return Row(
-      children: [
-        for (var i = 0; i < scenes.length; i++)
-          Expanded(
-            flex: math.max(scenes[i].durationMs ~/ 100, 1),
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () => onTap(i),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 1.5, vertical: 6),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(4),
-                  child: LinearProgressIndicator(
-                    minHeight: 6,
-                    value: i < index ? 1 : i == index ? progress.clamp(0, 1).toDouble() : 0,
-                    color: brand,
-                    backgroundColor: brand.withValues(alpha: .15),
-                  ),
-                ),
-              ),
-            ),
+    final total = math.max(1, offsets.last);
+    return LayoutBuilder(builder: (context, constraints) {
+      int at(Offset local) => (local.dx / constraints.maxWidth * total).round().clamp(0, total);
+      var dragged = position;
+      return Semantics(
+        slider: true,
+        label: 'Video position',
+        value: formatVisualDuration(position),
+        increasedValue: formatVisualDuration(math.min(total, position + 10000)),
+        decreasedValue: formatVisualDuration(math.max(0, position - 10000)),
+        onIncrease: () => onSeek(math.min(total, position + 10000)),
+        onDecrease: () => onSeek(math.max(0, position - 10000)),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          excludeFromSemantics: true,
+          onTapUp: (tap) => onSeek(at(tap.localPosition)),
+          onHorizontalDragStart: (drag) => onDrag(dragged = at(drag.localPosition)),
+          onHorizontalDragUpdate: (drag) => onDrag(dragged = at(drag.localPosition)),
+          onHorizontalDragEnd: (_) => onSeek(dragged),
+          onHorizontalDragCancel: onCancel,
+          child: CustomPaint(
+            size: Size(constraints.maxWidth, 32),
+            painter: _ScrubberPainter(offsets, position, brand),
           ),
-      ],
-    );
+        ),
+      );
+    });
   }
+}
+
+class _ScrubberPainter extends CustomPainter {
+  final List<int> offsets;
+  final int position;
+  final Color color;
+  _ScrubberPainter(this.offsets, this.position, this.color);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final total = math.max(1, offsets.last);
+    final y = size.height / 2;
+    final played = size.width * (position / total).clamp(0, 1);
+    // Too many scene gaps would hide the bar itself on long videos.
+    final marks = offsets.length > 49 ? [0, total] : offsets;
+    for (var i = 0; i < marks.length - 1; i++) {
+      final left = size.width * marks[i] / total;
+      final right = math.max(left + 1, size.width * marks[i + 1] / total - (i < marks.length - 2 ? 2 : 0));
+      canvas.drawRRect(RRect.fromLTRBR(left, y - 3, right, y + 3, const Radius.circular(3)), Paint()..color = color.withValues(alpha: .2));
+      if (played > left) {
+        canvas.drawRRect(RRect.fromLTRBR(left, y - 3, math.min(right, played), y + 3, const Radius.circular(3)), Paint()..color = color);
+      }
+    }
+    canvas.drawCircle(Offset(played.clamp(7, math.max(7, size.width - 7)).toDouble(), y), 7, Paint()..color = color);
+  }
+
+  @override
+  bool shouldRepaint(_ScrubberPainter old) => old.position != position || old.offsets != offsets || old.color != color;
 }
 
 class _EndCard extends StatelessWidget {
