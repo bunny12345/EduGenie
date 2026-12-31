@@ -9,6 +9,7 @@ import 'package:mobile/models/curriculum_lesson.dart';
 import 'package:mobile/screens/student/unit_mastery_path.dart';
 import 'package:mobile/services/api_client.dart';
 import 'package:mobile/services/chat_api_service.dart';
+import 'package:mobile/state/student_providers.dart';
 import 'package:mobile/state/tutor_providers.dart';
 import 'package:mobile/widgets/circle_angle_pilot.dart';
 
@@ -21,13 +22,14 @@ class _MasteryApi extends ChatApiService {
   final _Path Function(_Path action)? reply;
   final submitted = <_Path>[];
   Completer<_Path?>? preparation;
+  Completer<_Path?>? loading;
 
   @override
   Future<_Path?> unitMasteryPath(String lessonId, {
     Map<String, dynamic>? action, CancelToken? cancelToken,
   }) async {
     expect(lessonId, 'lenses');
-    if (action == null) return path;
+    if (action == null) return loading?.future ?? path;
     submitted.add(action);
     if (action['action'] == 'start' && preparation != null) return path = await preparation!.future;
     return path = reply!(action);
@@ -268,6 +270,23 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('shows a preloaded path immediately while it refreshes', (tester) async {
+    final api = _MasteryApi(ApiClient(), null)..loading = Completer<_Path?>();
+    final container = ProviderContainer(overrides: [chatApiServiceProvider.overrideWithValue(api)]);
+    addTearDown(container.dispose);
+    container.read(masteryPathSnapshotsProvider)['lenses'] = _concept({});
+    await tester.pumpWidget(UncontrolledProviderScope(
+      container: container,
+      child: MaterialApp(home: Scaffold(body: UnitMasteryPath(
+        unit: const CurriculumLesson(id: 'lenses', title: 'Lenses', subject: 'Physics'),
+        onAskSam: () {},
+      ))),
+    ));
+    await tester.pump();
+    expect(find.text('Mirrors bounce light back.'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('a new Unit starts automatically without a separate Start button', (tester) async {
     final api = await _open(tester, null, (_) => _concept({}));

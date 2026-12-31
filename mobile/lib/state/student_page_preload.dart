@@ -39,34 +39,53 @@ Future<void> preloadStudentPages(
   }
 
   final tasks = <(String, Future<void> Function())>[
+    // Every Unit dropdown first: Mastery Path preparation below is much slower.
     (
       'curriculum units',
       () async {
         await warm(dashboardProvider);
         if (!active()) return;
+        for (final subject in container.read(studentSubjectsProvider)) {
+          if (!active()) return;
+          await warm(curriculumLessonsProvider(subject));
+        }
+      },
+    ),
+    ('orchard', () => warm(orchardProvider)),
+    ('visual learning', () => warm(visualLessonsProvider)),
+    (
+      'mastery paths',
+      () async {
+        await warm(dashboardProvider);
+        if (!active()) return;
         final subjects = container.read(studentSubjectsProvider);
-        var masteryAllowed = false;
         try {
           final access = await container.read(studentApiServiceProvider).getExamAccess();
           final exams = access['exams'];
           if (exams is! List) throw StateError('Unable to verify Mastery Path exam access.');
-          masteryAllowed = exams.isEmpty;
+          if (exams.isNotEmpty) return;
         } catch (error) {
           debugPrint('Mastery Path preload skipped: exam access could not be verified (${error.runtimeType}).');
+          return;
         }
         final prepared = <String>{};
         for (final subject in subjects) {
           if (!active()) return;
           await warm(curriculumLessonsProvider(subject));
-          if (!active() || !masteryAllowed) continue;
+          if (!active()) return;
           final units = container.read(curriculumLessonsProvider(subject)).requireValue;
           for (final unit in units) {
             if (!active()) return;
             if (!prepared.add(unit.id)) continue;
             try {
-              await container.read(chatApiServiceProvider).unitMasteryPath(
-                unit.id, action: {'action': 'prepare'}, cancelToken: token,
-              );
+              final api = container.read(chatApiServiceProvider);
+              await api.unitMasteryPath(unit.id, action: {'action': 'prepare'}, cancelToken: token);
+              if (!active()) return;
+              // Reading a saved path never starts one, so it can be ready before the student opens it.
+              final path = await api.unitMasteryPath(unit.id, cancelToken: token);
+              if (path != null && active()) {
+                container.read(masteryPathSnapshotsProvider).putIfAbsent(unit.id, () => path);
+              }
             } catch (error) {
               if (!token.isCancelled) {
                 debugPrint('Mastery Path preload failed (${error.runtimeType}); opening the path will retry.');
@@ -76,7 +95,6 @@ Future<void> preloadStudentPages(
         }
       },
     ),
-    ('orchard', () => warm(orchardProvider)),
     ('learning report', () => warm(learningScoreProvider)),
     ('games', () => warm(gamesCatalogProvider)),
     ('homework', () => warm(homeworkProvider)),
@@ -84,7 +102,6 @@ Future<void> preloadStudentPages(
     ('progress', () => warm(progressProvider)),
     ('calendar', () => warm(calendarEventsProvider)),
     ('library', () => warm(libraryProvider)),
-    ('visual learning', () => warm(visualLessonsProvider)),
     ('rewards', () => warm(rewardsProvider)),
     ('settings', () => warm(settingsProvider)),
     ('report cards', () => warm(reportCardsProvider)),

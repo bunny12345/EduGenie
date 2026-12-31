@@ -46,6 +46,7 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
   Map<String, dynamic>? _path;
   bool _ready = false;
   bool _busy = false;
+  bool _refreshing = false;
   bool _picking = false;
   bool _creditNotified = false;
   Object? _checkPosition;
@@ -67,6 +68,8 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
   @override
   void initState() {
     super.initState();
+    _path = ref.read(masteryPathSnapshotsProvider)[widget.unit.id];
+    _ready = _path != null;
     _run(open: true);
   }
 
@@ -90,8 +93,13 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
   }
 
   Future<void> _run({Map<String, dynamic>? action, bool open = false}) async {
-    if (_request != null) return;
+    // A student may act on the saved path while it is still refreshing; their action replaces the refresh.
+    if (_request != null) {
+      if (action == null || !_refreshing) return;
+      _request!.cancel();
+    }
     final token = _request = CancelToken();
+    _refreshing = open;
     setState(() {
       _error = null;
       _busy = action != null;
@@ -112,6 +120,7 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
         ref.invalidate(orchardProvider);
         ref.invalidate(orchardTreeProvider);
       }
+      if (path != null) ref.read(masteryPathSnapshotsProvider)[widget.unit.id] = path;
       setState(() {
         _ready = true;
         _path = path;
@@ -125,6 +134,7 @@ class _UnitMasteryPathState extends ConsumerState<UnitMasteryPath> {
       if (action?['action'] == 'answer') _showFeedback();
     } on MasteryPathRequestError catch (error) {
       if (!mounted || token.isCancelled) return;
+      if (error.refresh) ref.read(masteryPathSnapshotsProvider).remove(widget.unit.id);
       setState(() {
         _error = error.message;
         if (error.refresh) {

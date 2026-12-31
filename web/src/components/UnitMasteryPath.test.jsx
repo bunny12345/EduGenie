@@ -2,6 +2,7 @@ import React from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { unitMasteryPath } from '../api';
 import UnitMasteryPath from './UnitMasteryPath';
+import { createStudentPageCache, StudentPageCacheContext } from '../studentPageCache';
 
 jest.mock('../api', () => ({ unitMasteryPath: jest.fn() }));
 
@@ -83,6 +84,18 @@ test('queued preparation stays pending beyond three minutes and stops polling wh
     jest.clearAllTimers();
     jest.useRealTimers();
   }
+});
+
+test('shows a preloaded path immediately while it refreshes', async () => {
+  unitMasteryPath.mockReset().mockReturnValue(new Promise(() => {}));
+  const cache = createStudentPageCache();
+  await cache.load('mastery:physics-unit', () => ({ success: true, path: quickPath({}) }));
+  render(<StudentPageCacheContext.Provider value={cache}>
+    <UnitMasteryPath unit={{ id: 'physics-unit', title: 'Circuits' }} />
+  </StudentPageCacheContext.Provider>);
+  expect(screen.getByText('Voltage pushes current.')).toBeInTheDocument();
+  expect(screen.queryByText('Your Mastery Path is being prepared')).not.toBeInTheDocument();
+  await waitFor(() => expect(unitMasteryPath).toHaveBeenCalledTimes(1));
 });
 
 test('resumes the saved check, submits handwritten work, and shows the Unit badge', async () => {

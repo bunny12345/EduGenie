@@ -598,9 +598,12 @@ test.each([false, true])('sign-in preloads pages and prepares Unit Mastery witho
     expect(api.getOrchardTree).toHaveBeenCalledWith('student', 'science');
     expect(api.getLearningScore).toHaveBeenCalledWith('student');
     expect(api.getGamesCatalog).toHaveBeenCalledTimes(1);
-    expect(api.unitMasteryPath.mock.calls.map(([id, , action]) => [id, action])).toEqual(blocked ? [] : [
+    expect(api.unitMasteryPath.mock.calls.filter(([, , action]) => action).map(([id, , action]) => [id, action])).toEqual(blocked ? [] : [
       ['plants', { action: 'prepare' }], ['light', { action: 'prepare' }],
     ]);
+    // Each saved path is then read ahead of time, without starting one.
+    expect(api.unitMasteryPath.mock.calls.filter(([, , action]) => !action).map(([id]) => id)).toEqual(blocked ? [] : ['plants', 'light']);
+    expect(api.visualLessons).toHaveBeenCalledTimes(1);
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Progress', exact: true })); });
     expect(StudentProgress.mock.calls.at(-1)[0].initialData).toBe(report);
   } finally {
@@ -644,9 +647,10 @@ test('sign-in preparation resumes when a background tab becomes visible', async 
     expect(api.unitMasteryPath).not.toHaveBeenCalled();
     visibility.mockReturnValue('visible');
     await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
-    expect(api.unitMasteryPath).toHaveBeenCalledTimes(1);
+    // One preparation followed by one saved-path read.
+    expect(api.unitMasteryPath).toHaveBeenCalledTimes(2);
     await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
-    expect(api.unitMasteryPath).toHaveBeenCalledTimes(1);
+    expect(api.unitMasteryPath).toHaveBeenCalledTimes(2);
   } finally {
     unmount();
     visibility.mockRestore();

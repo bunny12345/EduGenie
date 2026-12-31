@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { unitMasteryPath } from '../api';
+import { useStudentPageData } from '../studentPageCache';
 import MasteryVisual from './MasteryVisual';
 import MasteryQuestionBank from './MasteryQuestionBank';
 import CircleAnglePilot from './CircleAnglePilot';
@@ -35,7 +36,8 @@ function LessonText({ lesson }) {
 }
 
 export default function UnitMasteryPath({ unit, preparePhoto, onAskSam, onOrchardCredit }) {
-  const [path, setPath] = useState();
+  const [snapshot, loadSnapshot] = useStudentPageData(`mastery:${unit.id}`);
+  const [path, setPath] = useState(() => snapshot?.path ?? undefined);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [answer, setAnswer] = useState('');
@@ -54,9 +56,19 @@ export default function UnitMasteryPath({ unit, preparePhoto, onAskSam, onOrchar
   const creditNotified = useRef(false);
   const request = useRef(null);
 
+  const saveSnapshot = useCallback((next) => {
+    loadSnapshot(() => ({ success: true, path: next }), { force: true }).catch(() => {});
+  }, [loadSnapshot]);
+  useEffect(() => { if (path) saveSnapshot(path); }, [path, saveSnapshot]);
+
   const run = useCallback(async (action, open = false) => {
-    if (request.current) return;
+    // A student may act on the saved path while it is still refreshing; their action replaces the refresh.
+    if (request.current) {
+      if (!action || !request.current.refreshing) return;
+      request.current.abort();
+    }
     const controller = new AbortController();
+    controller.refreshing = open;
     request.current = controller;
     setError('');
     if (action) setBusy(true);
@@ -82,6 +94,7 @@ export default function UnitMasteryPath({ unit, preparePhoto, onAskSam, onOrchar
       if (!controller.signal.aborted) {
         if (e.status === 409) {
           setPath(undefined);
+          saveSnapshot(null);
           setAnswer('');
           setPhoto(null);
         }
@@ -93,7 +106,7 @@ export default function UnitMasteryPath({ unit, preparePhoto, onAskSam, onOrchar
         setBusy(false);
       }
     }
-  }, [unit.id]);
+  }, [unit.id, saveSnapshot]);
 
   const cancel = useCallback(() => {
     request.current?.abort();

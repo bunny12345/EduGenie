@@ -44,7 +44,8 @@ import {
   submitQuizRush,
   getDueReviewNudge,
   getStudentReportCards,
-  unitMasteryPath
+  unitMasteryPath,
+  visualLessons
 } from '../api';
 import { getStudentAttendance, getStudentLeaveRequests, getStudentTimetable, listSupportTickets, getFlashcardOverview, getQuizRushOverview } from '../api';
 import { createStudentPageCache, preloadStudentPages, StudentPageCacheContext } from '../studentPageCache';
@@ -1322,28 +1323,19 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
       if (!active || running || !scheduled || document.visibilityState === 'hidden') return;
       running = true;
       const read = (key, loader) => cache.peek(key) === undefined ? cache.load(key, loader) : cache.peek(key);
+      const eachSubjectUnits = async (visit) => {
+        const dashboardSnapshot = await read('dashboard', () => getDashboard(studentId));
+        const className = preloadLatest.current.className || dashboardSnapshot?.className;
+        if (!className) return;
+        for (const subject of dashboardSubjects(dashboardSnapshot)) {
+          if (!active || document.visibilityState === 'hidden') break;
+          const result = await read(`units:${className}:${subject}:`, () => listCurriculumLessons({ className, subject }));
+          await visit(safeArray(result?.lessons));
+        }
+      };
       const panels = [
-        ['units', async () => {
-          const dashboardSnapshot = await read('dashboard', () => getDashboard(studentId));
-          const className = preloadLatest.current.className || dashboardSnapshot?.className;
-          if (!className) return undefined;
-          for (const subject of dashboardSubjects(dashboardSnapshot)) {
-            if (!active || document.visibilityState === 'hidden') break;
-            const result = await read(`units:${className}:${subject}:`, () => listCurriculumLessons({ className, subject }));
-            for (const unit of safeArray(result?.lessons)) {
-              if (!active || document.visibilityState === 'hidden' || preloadLatest.current.masteryBlocked) break;
-              if (!unit.id || prepared.has(unit.id)) continue;
-              prepared.add(unit.id);
-              try {
-                await unitMasteryPath(unit.id, masteryController.signal, { action: 'prepare' });
-              } catch {
-                prepared.delete(unit.id);
-                if (!masteryController.signal.aborted) console.warn('Mastery Path preload failed; opening the path will retry.');
-              }
-            }
-          }
-          return undefined;
-        }],
+        // Every Unit dropdown first: Mastery Path preparation below is much slower.
+        ['units', () => eachSubjectUnits(() => {})],
         ['orchard', async () => {
           if (preloadLatest.current.orchardData || preloadLatest.current.activeSidebarTab === 'My Orchard') return;
           const res = await cache.load(`orchard:${studentId}`, () => getOrchard(studentId));
@@ -1354,6 +1346,24 @@ function StudentDashboardContent({ studentId, onLogout, cache }) {
             if (active) cacheOrchardDetail(detail);
           }
         }],
+        ['visualLearning', () => read('visual-lessons', () => visualLessons())],
+        ['masteryPaths', () => eachSubjectUnits(async (units) => {
+          for (const unit of units) {
+            if (!active || document.visibilityState === 'hidden' || preloadLatest.current.masteryBlocked) break;
+            if (!unit.id || prepared.has(unit.id)) continue;
+            prepared.add(unit.id);
+            try {
+              await unitMasteryPath(unit.id, masteryController.signal, { action: 'prepare' });
+              // Reading a saved path never starts one, so it can be ready before the student opens it.
+              if (!masteryController.signal.aborted) {
+                await cache.load(`mastery:${unit.id}`, () => unitMasteryPath(unit.id, masteryController.signal));
+              }
+            } catch {
+              prepared.delete(unit.id);
+              if (!masteryController.signal.aborted) console.warn('Mastery Path preload failed; opening the path will retry.');
+            }
+          }
+        })],
         ['learningScore', async () => {
           if (preloadLatest.current.learningScoreData || preloadLatest.current.activeSidebarTab === 'Progress') return;
           const res = await cache.load(`learningScore:${studentId}`, () => getLearningScore(studentId));

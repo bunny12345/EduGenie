@@ -14,7 +14,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { narrateScene, visualSpokenText } from './visual-narration';
 import { visualSamContext } from './visual-sam-context';
-import { insertSilences, planPauses } from './visual-pauses';
+import { decodeAudio, insertSilences, planPauses, quietCut } from './visual-pauses';
 
 const filler = ' Take a moment to picture it clearly, and notice how each idea connects to the one before it.';
 const scene = (type: string, narration: string, items: Array<Partial<Record<string, string>>>, extra: Record<string, unknown> = {}) => ({
@@ -131,9 +131,15 @@ test('adds thinking time after questions and breaths before new steps, moving th
     const input = path.join(directory, 'in.mp3');
     const output = path.join(directory, 'out.mp3');
     execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440', '-t', '3.1', input]);
-    await insertSilences(input, output, plan.cuts);
+    await insertSilences(await decodeAudio(input), output, plan.cuts);
     const seconds = Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', output]).toString());
     assert.ok(Math.abs(seconds - 6.9) < 0.2, `unexpected duration ${seconds}`);
+
+    // A word reported as starting at 1.45s is really audible from 1.3s, so the pause must go in the gap before it.
+    execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=440', '-t', '2',
+      '-af', "volume=enable='between(t,1,1.3)':volume=0", input]);
+    const cut = quietCut(await decodeAudio(input), 1.45);
+    assert.ok(cut > 1.05 && cut < 1.28, `pause would cut a word at ${cut}`);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
@@ -489,7 +495,7 @@ test('stopping aborts in-flight generation and wins a race against the final sav
   }
 });
 
-test('resume reuses the saved draft and narration instead of paying for them again', async () => {
+test('generation retries on its own, then resume reuses saved work after an error only the owner can fix', async () => {
   const mp3 = execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=mono', '-t', '1', '-f', 'mp3', 'pipe:1']);
   let narrations = 0;
   let failNarration = 2;
@@ -546,6 +552,7 @@ test('resume reuses the saved draft and narration instead of paying for them aga
     });
   } } as unknown as LlmService;
   const service = new VisualLearningService(db, llm, null, curriculum);
+  Reflect.set(service, 'retryDelayMs', 0);
   const directory = path.join(visualMediaRoot(), id);
   const target = {} as ReturnType<CurriculumService['ownerTarget']>;
   const finished = async () => {
@@ -554,16 +561,13 @@ test('resume reuses the saved draft and narration instead of paying for them aga
   };
   try {
     await Reflect.get(service, 'runJob').call(service, id, unit, chunks, new AbortController().signal);
+    // The refused review was retried without help; the rejected narration request was not.
     assert.equal(row.status, 'failed');
-    assert.deepEqual([drafts, reviews, narrations], [1, 1, 0]);
-
-    assert.equal((await service.resume(target, id)).status, 'generating');
-    await finished();
-    assert.equal(row.status, 'failed');
+    assert.match(String(row.error_message), /ElevenLabs narration failed: 400/);
     assert.deepEqual([drafts, reviews, narrations], [1, 2, 2]);
 
     failNarration = 0;
-    await service.resume(target, id);
+    assert.equal((await service.resume(target, id)).status, 'generating');
     await finished();
     assert.equal(row.status, 'review');
     // Scene one was kept; only the failed and remaining scenes were narrated again.
@@ -576,6 +580,15 @@ test('resume reuses the saved draft and narration instead of paying for them aga
     fs.writeFileSync(path.join(directory, 'checkpoint.json'), '{"voiced":[]}');
     chunks[0].chunk_text = 'Replaced textbook material.';
     await assert.rejects(service.resume(target, id), /material changed/);
+
+    // A failure that never clears is not retried forever.
+    let attempts = 0;
+    service.writeStoryboard = async () => { attempts++; throw new Error('Provider unavailable.'); };
+    row.status = 'generating';
+    await Reflect.get(service, 'runJob').call(service, id, unit, chunks, new AbortController().signal);
+    assert.equal(attempts, 10);
+    assert.equal(row.status, 'failed');
+    assert.match(String(row.error_message), /10 failed attempts.*Provider unavailable/);
   } finally {
     if (previous.key === undefined) delete process.env.ELEVENLABS_API_KEY; else process.env.ELEVENLABS_API_KEY = previous.key;
     if (previous.base === undefined) delete process.env.ELEVENLABS_BASE_URL; else process.env.ELEVENLABS_BASE_URL = previous.base;

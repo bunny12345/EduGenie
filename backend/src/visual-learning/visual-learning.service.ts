@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
+import { setTimeout as delay } from 'timers/promises';
 import { SupabaseService } from '../supabase.service';
 import { LlmIncompleteResponseError, LlmService } from '../llm/llm.service';
 import { StudentAuthService } from '../auth/student-auth.service';
@@ -17,7 +18,7 @@ import {
 } from './visual-storyboard';
 import { compileDrawing } from './visual-drawing';
 import { narrateScene, visualSpokenText, visualVoiceConfig } from './visual-narration';
-import { insertSilences, planPauses } from './visual-pauses';
+import { decodeAudio, insertSilences, planPauses, quietCut } from './visual-pauses';
 
 type Unit = ManagedUnit & { teacher_id?: string | null };
 type Target = ReturnType<CurriculumService['ownerTarget']>;
@@ -33,6 +34,12 @@ const SUMMARY_COLUMNS = 'id,lesson_id,version,status,review_notes,duration_ms,er
 const STALE_MS = 30 * 60 * 1000;
 const MEDIA_TTL_MS = 6 * 60 * 60 * 1000;
 const ID = /^[0-9a-f-]{36}$/i;
+// Failures in a row with no new section or scene saved, before generation gives up.
+const MAX_STALLED_ATTEMPTS = 10;
+const MAX_RETRY_DELAY_MS = 2 * 60 * 1000;
+// Rejected keys, exhausted credits and missing material fail the same way every time.
+const needsOwner = (error: unknown) => error instanceof BadRequestException
+  || /ElevenLabs narration failed: (400|401|402|403|404|422)\b|ElevenLabs is not configured|quota_exceeded/.test(String((error as Error)?.message));
 class IncompleteSection extends ServiceUnavailableException {}
 const execFileAsync = promisify(execFile);
 
@@ -78,6 +85,7 @@ const effectiveStatus = (row: Pick<VisualRow, 'status' | 'updated_at'>, now = Da
 export class VisualLearningService {
   private readonly running = new Set<string>();
   private readonly jobs = new Map<string, AbortController>();
+  private retryDelayMs = 5000;
 
   constructor(
     private readonly db: SupabaseService,
@@ -541,13 +549,15 @@ export class VisualLearningService {
       });
       signal?.throwIfAborted();
       const file = `scene-${index}.mp3`;
-      const { alignment, cuts, pauses } = planPauses(scene, narration.spoken, narration.alignment);
+      const recording = path.join(directory, `recording-${index}.mp3`);
+      fs.writeFileSync(recording, narration.audio);
+      const pcm = await decodeAudio(recording, signal);
+      const { alignment, cuts, pauses } = planPauses(scene, narration.spoken, narration.alignment,
+        (at, min) => quietCut(pcm, at, min));
       if (cuts.length) {
-        const recording = path.join(directory, `recording-${index}.mp3`);
-        fs.writeFileSync(recording, narration.audio);
-        await insertSilences(recording, path.join(directory, file), cuts, signal);
+        await insertSilences(pcm, path.join(directory, file), cuts, signal);
         fs.rmSync(recording);
-      } else fs.writeFileSync(path.join(directory, file), narration.audio);
+      } else fs.renameSync(recording, path.join(directory, file));
       const { stdout } = await execFileAsync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration',
         '-of', 'default=noprint_wrappers=1:nokey=1', path.join(directory, file)], { signal });
       const actualMs = Math.ceil(Number(stdout.trim()) * 1000);
@@ -562,7 +572,9 @@ export class VisualLearningService {
 
   private async runJob(id: string, unit: Unit, chunks: VisualSourceChunk[], signal: AbortSignal) {
     const directory = path.join(visualMediaRoot(), id);
+    let latest: GenerationProgress = { stage: 'Starting', current: 1, total: 1 };
     const progress = async (value: GenerationProgress) => {
+      latest = value;
       signal.throwIfAborted();
       const updated = this.rows(await this.db.client.from('unit_visual_lessons')
         .update({ storyboard: { progress: value }, updated_at: new Date().toISOString() })
@@ -581,20 +593,40 @@ export class VisualLearningService {
       }
     }, 10_000);
     try {
-      const checkpoint = readCheckpoint(id);
-      const save = () => writeCheckpoint(id, checkpoint);
-      const { storyboard, issues } = await this.writeStoryboard(unit, chunks, signal, progress, checkpoint, save);
-      const voiced = await this.voiceStoryboard(storyboard, directory, signal, progress, checkpoint.voiced, save);
-      const durationMs = voiced.scenes.reduce((total, scene) => total + (scene.durationMs ?? 0), 0);
-      signal.throwIfAborted();
-      const saved = this.rows(await this.db.client.from('unit_visual_lessons').update({
-        status: 'review', storyboard: voiced, review_notes: issues, duration_ms: durationMs, error_message: null, updated_at: new Date().toISOString(),
-      }).eq('id', id).eq('status', 'generating').select('id'), 'save the video');
-      if (!saved.length) throw new Error('Generation was stopped or interrupted.');
-      fs.rmSync(checkpointFile(id), { force: true });
+      let furthest = 0;
+      let stalled = 0;
+      for (;;) {
+        let checkpoint: VisualCheckpoint = { voiced: [] };
+        try {
+          // Every attempt continues from the saved work, exactly like Resume.
+          checkpoint = readCheckpoint(id);
+          const save = () => writeCheckpoint(id, checkpoint);
+          const { storyboard, issues } = await this.writeStoryboard(unit, chunks, signal, progress, checkpoint, save);
+          const voiced = await this.voiceStoryboard(storyboard, directory, signal, progress, checkpoint.voiced, save);
+          const durationMs = voiced.scenes.reduce((total, scene) => total + (scene.durationMs ?? 0), 0);
+          signal.throwIfAborted();
+          const saved = this.rows(await this.db.client.from('unit_visual_lessons').update({
+            status: 'review', storyboard: voiced, review_notes: issues, duration_ms: durationMs, error_message: null, updated_at: new Date().toISOString(),
+          }).eq('id', id).eq('status', 'generating').select('id'), 'save the video');
+          if (!saved.length) throw new Error('Generation was stopped or interrupted.');
+          fs.rmSync(checkpointFile(id), { force: true });
+          return;
+        } catch (error) {
+          signal.throwIfAborted();
+          console.error('Visual Learning generation failed', (error as Error)?.message);
+          const reached = (checkpoint.writing?.next ?? 0) + checkpoint.voiced.filter(Boolean).length;
+          stalled = reached > furthest ? 1 : stalled + 1;
+          furthest = Math.max(furthest, reached);
+          if (needsOwner(error)) throw error;
+          if (stalled >= MAX_STALLED_ATTEMPTS) {
+            throw new Error(`Stopped after ${stalled} failed attempts in a row. ${(error as Error)?.message}`);
+          }
+          await progress({ ...latest, stage: `Retrying automatically (${stalled} of ${MAX_STALLED_ATTEMPTS - 1})` });
+          await delay(Math.min(MAX_RETRY_DELAY_MS, this.retryDelayMs * 2 ** (stalled - 1)), undefined, { signal });
+        }
+      }
     } catch (error) {
       // Saved sections and audio stay on disk so the owner can resume without paying for them again.
-      console.error('Visual Learning generation failed', (error as Error)?.message);
       this.rows(await this.db.client.from('unit_visual_lessons').update({
         status: 'failed', error_message: String((error as Error)?.message || 'Generation failed').slice(0, 500), updated_at: new Date().toISOString(),
       }).eq('id', id).eq('status', 'generating').select('id'), 'save generation failure');

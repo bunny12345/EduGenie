@@ -53,6 +53,15 @@ Future<T> retainStudentPage<T>(Ref ref, Future<T> Function() load) async {
   }
 }
 
+/// Last opened or preloaded Mastery Path per Unit, emptied when the signed-in identity changes.
+final masteryPathSnapshotsProvider = Provider<Map<String, Map<String, dynamic>>>((ref) {
+  ref.watch(sessionProvider.select((session) {
+    final value = session.value;
+    return (value?.role, value?.schoolId, value?.userId);
+  }));
+  return {};
+});
+
 final dashboardProvider = FutureProvider.autoDispose<DashboardData>((ref) {
   final id = _requireStudentId(ref);
   return retainStudentPage(ref, () => ref.watch(studentApiServiceProvider).getDashboard(id));

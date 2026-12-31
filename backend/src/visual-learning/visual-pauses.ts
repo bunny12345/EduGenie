@@ -1,9 +1,13 @@
 import { execFile } from 'child_process';
+import * as fs from 'fs';
 import { promisify } from 'util';
 import { cuePositions, VisualAlignment, VisualScene } from './visual-storyboard';
 
 export const THINK_MS = 3000;
 export const BREATH_MS = 800;
+const RATE = 44_100;
+// Peak level (of 32767) below which the narration is between words.
+const QUIET = 600;
 const execFileAsync = promisify(execFile);
 
 // "at" is the second in the recorded clip where silence goes in; Infinity means after the last word.
@@ -13,7 +17,8 @@ export type VisualCut = { at: number; ms: number };
  * A real teacher waits: after a question so the student can think, before the next step so they can look,
  * and before giving the quiz answer. The voice model has no exact pause control, so silence is cut into its audio.
  */
-export function planPauses(scene: VisualScene, spoken: string, alignment: VisualAlignment | null) {
+export function planPauses(scene: VisualScene, spoken: string, alignment: VisualAlignment | null,
+  snap: (at: number, min: number) => number = (at) => at) {
   const starts = alignment?.character_start_times_seconds ?? [];
   const ends = alignment?.character_end_times_seconds ?? [];
   if (!spoken || alignment?.characters?.join('') !== spoken || starts.length !== spoken.length || ends.length !== spoken.length) {
@@ -54,7 +59,7 @@ export function planPauses(scene: VisualScene, spoken: string, alignment: Visual
   for (const [position, { ms, question }] of [...planned].sort(([a], [b]) => a - b)) {
     const before = ends[spoken.slice(0, position).trimEnd().length - 1];
     const atEnd = position >= spoken.length;
-    const at = atEnd ? Infinity : Math.max(previous, (before + Math.max(before, starts[position])) / 2);
+    const at = atEnd ? Infinity : snap(Math.max(previous, (before + Math.max(before, starts[position])) / 2), previous);
     const from = Math.round(((atEnd ? before : at) + shift) * 1000);
     if (question !== undefined) pauses.push([from, from + ms, question]);
     cuts.push({ at, ms });
@@ -72,20 +77,54 @@ export function planPauses(scene: VisualScene, spoken: string, alignment: Visual
   };
 }
 
-export async function insertSilences(input: string, output: string, cuts: VisualCut[], signal?: AbortSignal) {
+export async function decodeAudio(file: string, signal?: AbortSignal) {
+  const { stdout } = await execFileAsync('ffmpeg', ['-v', 'error', '-i', file, '-ac', '1', '-ar', String(RATE), '-f', 's16le', 'pipe:1'],
+    { signal, encoding: 'buffer', maxBuffer: 256 * 1024 * 1024 });
+  return new Int16Array(stdout.buffer.slice(stdout.byteOffset, stdout.byteOffset + stdout.length));
+}
+
+/**
+ * The voice service can report a word as starting after it is already audible, and cutting there leaves a blip
+ * before the pause. Returns the middle of the longest real quiet gap around "at" (both in seconds).
+ */
+export function quietCut(pcm: Int16Array, at: number, min = 0) {
+  const frame = RATE / 100;
+  const last = Math.floor(pcm.length / frame);
+  let quietest = { index: -1, peak: Infinity };
+  let best = { from: 0, length: 0 };
+  let run = 0;
+  for (let index = Math.floor(Math.max(min, at - 0.45) * 100); index < Math.min(last, Math.ceil((at + 0.2) * 100)); index++) {
+    let peak = 0;
+    for (let sample = index * frame; sample < (index + 1) * frame; sample++) peak = Math.max(peak, Math.abs(pcm[sample]));
+    if (peak < quietest.peak) quietest = { index, peak };
+    run = peak < QUIET ? run + 1 : 0;
+    if (run > best.length) best = { from: index - run + 1, length: run };
+  }
+  if (best.length) return Math.max(min, (best.from + best.length / 2) / 100);
+  return quietest.index < 0 ? at : Math.max(min, (quietest.index + 0.5) / 100);
+}
+
+export async function insertSilences(pcm: Int16Array, output: string, cuts: VisualCut[], signal?: AbortSignal) {
+  const pieces: Int16Array[] = [];
+  const fade = RATE / 125;
   let from = 0;
-  const pieces = cuts.map(({ at, ms }) => {
-    const piece = `atrim=start=${from}${Number.isFinite(at) ? `:end=${at}` : ''},asetpts=PTS-STARTPTS,apad=pad_dur=${ms / 1000}`;
-    from = at;
-    return piece;
-  });
-  if (Number.isFinite(from)) pieces.push(`atrim=start=${from},asetpts=PTS-STARTPTS`);
-  const names = pieces.map((_, index) => index);
-  const graph = [
-    `[0:a]asplit=${pieces.length}${names.map((index) => `[i${index}]`).join('')}`,
-    ...pieces.map((piece, index) => `[i${index}]${piece}[o${index}]`),
-    `${names.map((index) => `[o${index}]`).join('')}concat=n=${pieces.length}:v=0:a=1[out]`,
-  ].join(';');
-  await execFileAsync('ffmpeg', ['-v', 'error', '-y', '-i', input, '-filter_complex', graph, '-map', '[out]',
-    '-c:a', 'libmp3lame', '-b:a', '128k', output], { signal });
+  for (const { at, ms } of [...cuts, { at: Infinity, ms: 0 }]) {
+    const to = Math.min(pcm.length, Number.isFinite(at) ? Math.round(at * RATE) : pcm.length);
+    const piece = pcm.slice(from, to);
+    // Fades stop the joins from clicking.
+    for (let sample = 0; sample < Math.min(fade, piece.length); sample++) {
+      if (from > 0) piece[sample] *= sample / fade;
+      if (to < pcm.length) piece[piece.length - 1 - sample] *= sample / fade;
+    }
+    pieces.push(piece, new Int16Array(Math.round((ms / 1000) * RATE)));
+    from = to;
+  }
+  const raw = `${output}.pcm`;
+  fs.writeFileSync(raw, Buffer.concat(pieces.map((piece) => Buffer.from(piece.buffer, piece.byteOffset, piece.byteLength))));
+  try {
+    await execFileAsync('ffmpeg', ['-v', 'error', '-y', '-f', 's16le', '-ar', String(RATE), '-ac', '1', '-i', raw,
+      '-c:a', 'libmp3lame', '-b:a', '128k', output], { signal });
+  } finally {
+    fs.rmSync(raw, { force: true });
+  }
 }
