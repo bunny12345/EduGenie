@@ -252,6 +252,16 @@ export function SceneStage({ scene, t, duration }) {
   );
 }
 
+function ThinkCard({ pause, t }) {
+  const [, end, question] = pause;
+  return (
+    <div className="eg-vl-thinkcard" role="status">
+      <span className="eg-vl-countdown" aria-hidden="true">{Math.ceil((end - t) / 1000)}</span>
+      <div><strong>🤔 Your turn — think!</strong><p>{question || 'Which one is right?'}</p></div>
+    </div>
+  );
+}
+
 function captionLine(words, t) {
   if (!words?.length) return null;
   let current = words.findIndex(([, start, end]) => t >= start && t < end + 120);
@@ -394,6 +404,7 @@ export function VisualPlayer({ video, onProgress, onClose, onNextPart, title, su
 
   if (!scene) return <p className="eg-loading">This video has no scenes yet.</p>;
   const elapsed = offsets[index] + Math.min(t, duration);
+  const thinking = finished ? null : scene.pauses?.find(([start, end]) => t >= start && t < end);
 
   return (
     <div className="eg-vl-player" ref={wrap} tabIndex={-1} onKeyDown={onKey}>
@@ -409,7 +420,8 @@ export function VisualPlayer({ video, onProgress, onClose, onNextPart, title, su
         <div className="eg-vl-board" key={index}>
           <SceneStage scene={scene} t={t} duration={duration} />
         </div>
-        {captions && t > 0 ? <p className="eg-vl-caption" aria-live="off">{captionLine(scene.words, t)}</p> : null}
+        {thinking ? <ThinkCard pause={thinking} t={t} />
+          : captions && t > 0 ? <p className="eg-vl-caption" aria-live="off">{captionLine(scene.words, t)}</p> : null}
         {!playing && !finished ? (
           <button type="button" className="eg-vl-bigplay" aria-label="Play video" onClick={(event) => { event.stopPropagation(); play(); }}>▶</button>
         ) : null}

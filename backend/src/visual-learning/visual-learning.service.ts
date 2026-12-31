@@ -17,6 +17,7 @@ import {
 } from './visual-storyboard';
 import { compileDrawing } from './visual-drawing';
 import { narrateScene, visualSpokenText, visualVoiceConfig } from './visual-narration';
+import { insertSilences, planPauses } from './visual-pauses';
 
 type Unit = ManagedUnit & { teacher_id?: string | null };
 type Target = ReturnType<CurriculumService['ownerTarget']>;
@@ -540,13 +541,19 @@ export class VisualLearningService {
       });
       signal?.throwIfAborted();
       const file = `scene-${index}.mp3`;
-      fs.writeFileSync(path.join(directory, file), narration.audio);
+      const { alignment, cuts, pauses } = planPauses(scene, narration.spoken, narration.alignment);
+      if (cuts.length) {
+        const recording = path.join(directory, `recording-${index}.mp3`);
+        fs.writeFileSync(recording, narration.audio);
+        await insertSilences(recording, path.join(directory, file), cuts, signal);
+        fs.rmSync(recording);
+      } else fs.writeFileSync(path.join(directory, file), narration.audio);
       const { stdout } = await execFileAsync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration',
         '-of', 'default=noprint_wrappers=1:nokey=1', path.join(directory, file)], { signal });
       const actualMs = Math.ceil(Number(stdout.trim()) * 1000);
       if (!Number.isFinite(actualMs) || actualMs <= 0) throw new ServiceUnavailableException(`Could not measure narration for scene ${index + 1}.`);
-      const timed = timeScene(scene, narration.spoken, narration.alignment, actualMs + 600);
-      scenes[index] = { ...timed, durationMs: Math.max(timed.durationMs ?? 0, actualMs), narration: visualSpokenText(scene.narration), audio: file };
+      const timed = timeScene(scene, narration.spoken, alignment, actualMs + 600);
+      scenes[index] = { ...timed, pauses, durationMs: Math.max(timed.durationMs ?? 0, actualMs), narration: visualSpokenText(scene.narration), audio: file };
       save();
     }
     const parts = splitVisualParts(scenes, storyboard.sectionStarts);

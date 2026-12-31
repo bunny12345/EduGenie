@@ -129,6 +129,8 @@ class VisualScene {
   final String audioUrl;
   final List<VisualWord> words;
   final List<DiagramMark> diagram;
+  /// Thinking time; the question is empty for the quiz.
+  final List<({int start, int end, String question})> pauses;
 
   const VisualScene({
     required this.type,
@@ -141,6 +143,7 @@ class VisualScene {
     this.audioUrl = '',
     this.words = const [],
     this.diagram = const [],
+    this.pauses = const [],
   });
 
   factory VisualScene.fromJson(Map<String, dynamic> json) => VisualScene(
@@ -157,6 +160,10 @@ class VisualScene {
         audioUrl: _str(json['audioUrl']),
         diagram: [
           for (final mark in json['diagram'] as List? ?? const []) DiagramMark.fromJson(Map<String, dynamic>.from(mark as Map)),
+        ],
+        pauses: [
+          for (final pause in json['pauses'] as List? ?? const [])
+            if (pause is List && pause.length >= 3) (start: _int(pause[0]), end: _int(pause[1]), question: _str(pause[2])),
         ],
         words: [
           for (final word in json['words'] as List? ?? const [])

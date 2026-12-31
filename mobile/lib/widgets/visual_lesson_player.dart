@@ -245,6 +245,7 @@ class _VisualLessonPlayerState extends State<VisualLessonPlayer> with SingleTick
     if (scene == null) return const Center(child: Text('This video has no scenes yet.'));
     final elapsed = _offsets[_index] + math.min<int>(_t, _duration);
     final caption = _captionLine(scene.words, _t);
+    final thinking = _finished ? null : scene.pauses.where((pause) => _t >= pause.start && _t < pause.end).firstOrNull;
 
     return Column(
       children: [
@@ -274,7 +275,14 @@ class _VisualLessonPlayerState extends State<VisualLessonPlayer> with SingleTick
                       ),
                     ),
                   ),
-                  if (_captions && _t > 0 && caption.isNotEmpty)
+                  if (thinking != null)
+                    Positioned(
+                      left: 12,
+                      right: 12,
+                      bottom: 10,
+                      child: IgnorePointer(child: _ThinkCard(question: thinking.question, seconds: ((thinking.end - _t) / 1000).ceil())),
+                    )
+                  else if (_captions && _t > 0 && caption.isNotEmpty)
                     Positioned(
                       left: 12,
                       right: 12,
@@ -387,6 +395,35 @@ String _captionLine(List<VisualWord> words, int t) {
   if (current < 0) current = 0;
   final start = (current ~/ 12) * 12;
   return words.sublist(start, math.min(start + 12, words.length)).map((word) => word.word).join(' ');
+}
+
+class _ThinkCard extends StatelessWidget {
+  final String question;
+  final int seconds;
+  const _ThinkCard({required this.question, required this.seconds});
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(color: Colors.black.withValues(alpha: .85), border: Border.all(color: _accent, width: 2), borderRadius: BorderRadius.circular(12)),
+        child: Row(
+          children: [
+            CircleAvatar(radius: 15, backgroundColor: _accent, child: Text('$seconds', style: const TextStyle(color: _board, fontWeight: FontWeight.w900))),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('🤔 Your turn — think!', style: TextStyle(color: _accent, fontWeight: FontWeight.w900, fontSize: 12.5)),
+                  Text(question.isEmpty ? 'Which one is right?' : question,
+                      maxLines: 4, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 12.5, height: 1.3)),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
 }
 
 class _Timeline extends StatelessWidget {

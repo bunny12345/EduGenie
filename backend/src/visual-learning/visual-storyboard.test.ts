@@ -14,6 +14,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { narrateScene, visualSpokenText } from './visual-narration';
 import { visualSamContext } from './visual-sam-context';
+import { insertSilences, planPauses } from './visual-pauses';
 
 const filler = ' Take a moment to picture it clearly, and notice how each idea connects to the one before it.';
 const scene = (type: string, narration: string, items: Array<Partial<Record<string, string>>>, extra: Record<string, unknown> = {}) => ({
@@ -100,6 +101,42 @@ test('places a paraphrased cue between its matched neighbours', () => {
     { cue: 'alpha', title: '', text: 'a', math: '', emoji: '' }, { cue: 'not spoken', title: '', text: 'b', math: '', emoji: '' },
     { cue: 'delta', title: '', text: 'c', math: '', emoji: '' }] }, spoken, null, 2200);
   assert.deepEqual(timed.items.map((item) => item.at), [0, 900, 1700]);
+});
+
+test('adds thinking time after questions and breaths before new steps, moving the timings with the audio', async () => {
+  const spoken = 'Look at the ramp. Why is it steeper? Now compare the heights.';
+  const characters = [...spoken];
+  const starts = characters.map((_, index) => index * 0.05);
+  const alignment = { characters, character_start_times_seconds: starts, character_end_times_seconds: starts.map((s) => s + 0.05) };
+  const item = (cue: string) => ({ cue, title: '', text: cue, math: '', emoji: '' });
+  const base = { ...(storyboard().scenes[1] as unknown as VisualScene), items: [item('Look at the ramp'), item('compare the heights')] };
+  const plan = planPauses(base, spoken, alignment);
+  assert.deepEqual(plan.cuts.map((cut) => cut.ms), [3000, 800]);
+  assert.equal(plan.pauses.length, 1);
+  const [[from, to, question]] = plan.pauses;
+  assert.equal(question, 'Why is it steeper?');
+  assert.equal(to - from, 3000);
+  const timed = timeScene(base, spoken, plan.alignment, 0);
+  assert.ok(timed.items[1].at! >= to);
+  assert.equal(planPauses(base, spoken, null).cuts.length, 0);
+
+  const answer = [...'Which? Think. So the answer is B.'];
+  const times = answer.map((_, index) => index * 0.05);
+  const quiz = planPauses({ ...base, type: 'quiz', items: [], reveal: 'the answer is B' }, answer.join(''),
+    { characters: answer, character_start_times_seconds: times, character_end_times_seconds: times });
+  assert.deepEqual(quiz.pauses.map(([, , text]) => text), ['']);
+
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'academix-pause-test-'));
+  try {
+    const input = path.join(directory, 'in.mp3');
+    const output = path.join(directory, 'out.mp3');
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440', '-t', '3.1', input]);
+    await insertSilences(input, output, plan.cuts);
+    const seconds = Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', output]).toString());
+    assert.ok(Math.abs(seconds - 6.9) < 0.2, `unexpected duration ${seconds}`);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test('falls back to proportional timing when alignment is unavailable', () => {

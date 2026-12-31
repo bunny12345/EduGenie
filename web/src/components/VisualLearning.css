@@ -181,6 +181,13 @@
   border-radius: 10px; background: #000000b3; color: #ffffffa6; font-size: clamp(12px, 1.6vw, 17px); line-height: 1.45; text-align: center; pointer-events: none;
 }
 .eg-vl-caption .is-said { color: #fff; }
+.eg-vl-thinkcard {
+  position: absolute; left: 50%; bottom: clamp(14px, 3%, 26px); display: flex; align-items: center; gap: 12px; width: max-content; max-width: 90%; padding: 8px 16px;
+  transform: translateX(-50%); border: 2px solid #ffd56b; border-radius: 14px; background: #000000d9; color: #fff; pointer-events: none;
+}
+.eg-vl-thinkcard strong { color: #ffd56b; font-size: clamp(12px, 1.6vw, 17px); }
+.eg-vl-thinkcard p { margin: 2px 0 0; font-size: clamp(12px, 1.6vw, 18px); line-height: 1.35; }
+.eg-vl-countdown { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: #ffd56b; color: #3a2a00; font-size: 19px; font-weight: 800; }
 .eg-vl-bigplay {
   position: absolute; top: 50%; left: 50%; display: grid; place-items: center; width: 78px; height: 78px; padding-left: 6px; transform: translate(-50%, -50%);
   border: 0; border-radius: 50%; background: #ffd56b; color: #3a2a00; font-size: 30px; cursor: pointer; box-shadow: 0 0 0 10px #ffd56b40, 0 12px 30px #0006;

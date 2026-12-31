@@ -51,6 +51,12 @@ test('lists ready and upcoming Units and opens a ready video', async () => {
   await waitFor(() => expect(visualLessons).toHaveBeenCalledWith('l1/progress', { scene: 1, completed: false }));
 });
 
+test('shows the question and a countdown during a thinking pause', () => {
+  const paused = { ...video, scenes: [{ ...video.scenes[0], pauses: [[0, 3000, 'Why are the steps equal?']] }] };
+  render(<VisualPlayer video={paused} title="Patterns" />);
+  expect(screen.getByRole('status')).toHaveTextContent('3🤔 Your turn — think!Why are the steps equal?');
+});
+
 test('Ask Sam pauses the video and hands Sam the paused scene', async () => {
   visualLessons.mockImplementation((path) => Promise.resolve(path
     ? { lessonId: 'l1', subject: 'Mathematics', className: 'Class 10', video: { ...video, lastScene: 1 } }
