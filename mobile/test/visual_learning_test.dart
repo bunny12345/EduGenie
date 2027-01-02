@@ -39,8 +39,12 @@ class _Session extends SessionNotifier {
 }
 
 class _VisualApi extends StudentApiService {
-  _VisualApi() : super(ApiClient());
+  _VisualApi([this.questions = const {'groups': []}]) : super(ApiClient());
   final saves = <({int scene, bool completed})>[];
+  final Map<String, dynamic> questions;
+
+  @override
+  Future<VisualQuestions> getVisualQuestions(String lessonId) async => VisualQuestions.fromJson(questions);
 
   @override
   Future<void> saveVisualProgress(String lessonId, {required int scene, bool completed = false}) async {
@@ -374,5 +378,56 @@ void main() {
     tester.widget<VisualLessonPlayer>(find.byType(VisualLessonPlayer)).onProgress!(0, true);
     await tester.pump();
     expect(api.saves.last, (scene: 1, completed: true));
+  });
+
+  testWidgets('exam questions from the Mastery Path appear under the scene that teaches them', (tester) async {
+    tester.view.physicalSize = const Size(900, 1800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final api = _VisualApi(const {'preparing': false, 'groups': [
+      {'scene': 1, 'concept': 'Finding any term', 'items': [
+        {'id': 'q1', 'question': 'Find the 10th term of 3, 7, 11, …', 'marks': 2, 'steps': ['d = 4'], 'answer': '39'},
+      ]},
+    ]});
+    final video = VisualVideo.fromJson({
+      'id': 'v1', 'title': 'Patterns', 'lastScene': 1,
+      'scenes': [
+        {'type': 'concept', 'heading': 'First concept', 'durationMs': 4000, 'items': []},
+        {'type': 'concept', 'heading': 'Second concept', 'durationMs': 6000, 'items': []},
+      ],
+      'parts': [
+        {'title': 'First concept', 'start': 0, 'end': 1, 'durationMs': 4000},
+        {'title': 'Second concept', 'start': 1, 'end': 2, 'durationMs': 6000},
+      ],
+    });
+    final unit = VisualUnit.fromJson({'lessonId': 'l1', 'title': 'Patterns', 'subject': 'Maths', 'className': 'Class 10'});
+    await tester.pumpWidget(ProviderScope(overrides: [studentApiServiceProvider.overrideWithValue(api)],
+      child: MaterialApp(home: VisualLessonScreen(unit: unit, video: video))));
+    await tester.pump();
+
+    // Part 2 starts at scene 1, so the group lands on its first scene.
+    expect(tester.widget<VisualLessonPlayer>(find.byType(VisualLessonPlayer)).questions.single.scene, 0);
+    await tester.tap(find.text('📝 Practise this concept'));
+    await tester.pumpAndSettle();
+    expect(find.text('Finding any term'), findsOneWidget);
+    expect(find.text('Find the 10th term of 3, 7, 11, …'), findsOneWidget);
+    expect(find.text('Teach me as a story'), findsNothing);
+    await tester.tap(find.text('Show everything'));
+    await tester.pumpAndSettle();
+    expect(find.text('Exam-ready answer'), findsOneWidget);
+    await tester.tap(find.text('Back to the video'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Chapters'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 question'), findsOneWidget);
+
+    Navigator.of(tester.element(find.text('1 question'))).pop();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(DropdownButtonFormField<int>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('Part 1: First concept').last);
+    await tester.pumpAndSettle();
+    expect(find.text('📝 Practise this concept'), findsNothing);
   });
 }

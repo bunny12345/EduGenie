@@ -168,8 +168,13 @@ Question-bank material is generated per Unit and bank, after the Unit's shared
 Mastery Path template exists, then cached insert-only; in-progress student
 paths are never reset. The model assigns the bank's questions to each concept
 and, for each question, writes plain-language steps, a memory hook, an
-exam-ready answer and keywords. When the PDF printed no answer, the model
-writes one from the Unit text, or marks the question not answerable. Generation
+exam-ready answer and keywords. A whole-subject bank drops questions the Unit
+does not teach; a bank linked to this Unit keeps every question, under the
+closest concept. When the PDF printed no answer, the model works one out from
+the Unit text (with reasoning). For a question whose values appear only in an
+unseen figure, the answer is the exam method and which values to read from the
+figure; only unclear questions are marked not answerable. Changing these rules
+bumps the overlay revision, so every Unit is prepared again once. Generation
 runs at most two jobs per process, never blocks a request, and a failed job
 waits 60 seconds before it is retried. Language subjects are checked for the
 Unit's language, and a wrong-language result is discarded.
@@ -254,6 +259,7 @@ Owners generate one narrated, animated video per Unit from **Owner portal → Vi
 - Student routes are under `/chat/visual-lessons`, so the strict-exam restriction on `/chat` also applies to them.
 - `POST /auth/owner/visual-learning/versions/:id/delete` permanently removes a version, its saved audio and students' progress on it. A running generation must be stopped first.
 - Home Sam is also on the Visual Learning page. "Ask Sam" pauses the video and sends `video: { lessonId, scene, timeMs }` to `/chat/quick` or `/chat/quick-stream`. The server checks the student's access to that Unit and reads the approved storyboard (narration, on-screen text and diagram labels around the paused scene); clients never send video text. Locked-homework rules still apply.
+- `GET /chat/visual-lessons/:lessonId/questions` mirrors the Mastery Path question bank onto the video: `{ groups: [{ scene, concept, items }], preparing, message? }`. Each concept's saved `unit_question_bank_plans` questions are placed on the teaching scene that best matches it (word overlap within the concept's in-order share of scenes, `visual-learning/visual-questions.ts`); no model writes or re-words questions. `scene` counts from the start of the whole video. A Unit with no question bank returns no groups. If the current concepts have no saved assignment yet, the shared Mastery Path job is started and `preparing` is true. Locked-homework rules withhold every question with `message`.
 - Requires `ELEVENLABS_API_KEY` regardless of `SAM_TTS_PROVIDER`. Optional overrides: `VISUAL_LEARNING_VOICE_ID`, `VISUAL_LEARNING_MODEL_ID`.
 
 ## Legacy curriculum PDF uploads

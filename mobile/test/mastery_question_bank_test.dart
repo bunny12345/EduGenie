@@ -119,11 +119,13 @@ Future<void> _pumpPanel(WidgetTester tester, {
   VoidCallback? onCheckAgain,
   Size size = const Size(400, 3000),
   double textScale = 1,
+  Brightness brightness = Brightness.light,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   await tester.pumpWidget(MaterialApp(
+    theme: ThemeData(brightness: brightness),
     builder: (context, child) => MediaQuery(
       data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(textScale)),
       child: child!,
@@ -139,6 +141,34 @@ Future<void> _pumpPanel(WidgetTester tester, {
 QuestionBank _ready([List<Object?>? items]) => QuestionBank.tryParse(_rawBank(items: items))!;
 
 void main() {
+  for (final brightness in Brightness.values) {
+    testWidgets('question and worked solution meet text contrast in ${brightness.name} mode', (tester) async {
+      final bank = _ready();
+      await _pumpPanel(tester, bank: bank, brightness: brightness);
+      await tester.tap(find.text('Show everything').first);
+      await tester.pumpAndSettle();
+
+      final item = bank.items.first;
+      for (final text in [item.question, ...item.steps, item.answer, item.remember]) {
+        final finder = find.widgetWithText(SelectableText, text).first;
+        final foreground = tester.widget<SelectableText>(finder).style!.color!;
+        final context = tester.element(finder);
+        final fills = <Color>[];
+        context.visitAncestorElements((element) {
+          final widget = element.widget;
+          if (widget case Container(decoration: BoxDecoration(color: final Color fill))) {
+            fills.add(fill);
+            if (fill.a == 1) return false;
+          }
+          return true;
+        });
+        final background = fills.reversed.reduce((base, overlay) => Color.alphaBlend(overlay, base));
+        expect((foreground.computeLuminance() + .05) / (background.computeLuminance() + .05),
+            greaterThanOrEqualTo(4.5), reason: text);
+      }
+    });
+  }
+
   group('Question Bank parsing', () {
     test('an omitted, unreadable or unknown field produces no panel', () {
       expect(QuestionBank.tryParse(null), isNull);

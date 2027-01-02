@@ -4,7 +4,7 @@ import MathText from './MathText';
 
 const marksLabel = (marks) => `${marks} ${marks === 1 ? 'mark' : 'marks'}`;
 
-function BankQuestion({ unitId, item }) {
+export function BankQuestion({ unitId, item, allowStory = true }) {
   const [revealed, setRevealed] = useState(0);
   const [everything, setEverything] = useState(false);
   const [story, setStory] = useState({ status: 'idle' });
@@ -65,7 +65,7 @@ function BankQuestion({ unitId, item }) {
       <p className="eg-mastery-bank-takeaway"><strong>Remember:</strong> <MathText text={story.data.takeaway} /></p>
       <button type="button" onClick={() => setStory({ status: 'idle', data: story.data })}>Hide story</button>
     </section>}
-    {story.status !== 'loading' && story.status !== 'ready' && <button type="button" className="eg-mastery-bank-story-button" onClick={loadStory}>
+    {allowStory && story.status !== 'loading' && story.status !== 'ready' && <button type="button" className="eg-mastery-bank-story-button" onClick={loadStory}>
       {story.status === 'error' ? 'Try the story again' : 'Teach me as a story'}</button>}
   </article>;
 }

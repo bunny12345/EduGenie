@@ -837,6 +837,42 @@ test('locked homework withholds the exam questions and their stories, including 
   }
 });
 
+test('video chapters mirror each concept\'s prepared exam questions onto the scene that teaches it, without new model work', async () => {
+  const video = async (locked = false, options: Parameters<typeof fixture>[0] = {}) => {
+    const { f } = questionBankFixture(options, locked);
+    const unit = { id: 'lesson', title: 'Plants', subject: 'Science', class_name: 'Class 8' };
+    await cachedMasteryTemplate(f.db, unit, true);
+    const revision = f.filters.find(({ table, key }) => table === 'unit_mastery_templates' && key === 'revision')!.value;
+    f.tables.unit_mastery_templates = [{ lesson_id: 'lesson', revision, plan: f.tables.unit_mastery_paths[0].plan }];
+    const scene = (type: string, heading: string, narration = '') => ({ type, heading, narration, items: [] });
+    f.tables.unit_visual_lessons = [{ id: randomUUID(), lesson_id: 'lesson', status: 'approved', storyboard: { title: 'Plants', subtitle: '', scenes: [
+      scene('title', 'Plants'), scene('concept', 'Roots drink water', 'Roots absorb water from the soil.'),
+      scene('concept', 'Leaves catch sunlight', 'Leaves use sunlight to make food.'), scene('concept', 'Tiny pores', 'Stomata let air in.'), scene('summary', 'Recap'),
+    ] } }];
+    return { f, load: () => f.chat.visualQuestions(f.studentId, 'lesson') };
+  };
+  const { f, load } = await video();
+  assert.deepEqual(await load(), { success: true, groups: [], preparing: true }, 'a new bank is sorted into concepts by the shared Mastery job');
+  await questionBankIdle();
+  const ready = await load();
+  assert.deepEqual(ready.groups.map(({ scene, concept, items }) => [scene, concept, items.map((item) => item.id)]),
+    [[1, 'Roots', ['q2']], [2, 'Sunlight', ['q1']]]);
+  assert.equal(ready.preparing, false);
+  const prompts = f.prompts.length;
+  await load();
+  assert.equal(f.prompts.length, prompts, 'mirrored questions never call the model again');
+
+  f.tables.curriculum_question_banks = [];
+  assert.deepEqual((await load()).groups, [], 'a Unit without a question bank shows only the video');
+
+  const held = await video(true, { unsafeReply: true });
+  await held.load();
+  await questionBankIdle();
+  const withheld = await held.load();
+  assert.deepEqual(withheld.groups, []);
+  assert.match(String((withheld as { message?: string }).message), /holding these exam questions back/);
+});
+
 test('an unlocked student with open homework that does not match sees the exam questions', async () => {
   const { f, read } = questionBankFixture({}, true);
   f.tables.homework = [{ id: randomUUID(), subject: 'Science', title: 'Another sheet', note: 'Draw a leaf' }];
@@ -882,6 +918,30 @@ test('owner text upload becomes available to Home and Unit Sam without a teacher
   f.tables.school_curriculum_hidden_units = [{ school_id: f.studentId, lesson_id: id }];
   await assert.rejects(f.chat.handleMessage(f.studentId, 'Explain sunlight', { lessonId: id }), /not available/);
   assert.equal((await f.chat['loadQuickClassContext'](f.studentId, 'Class 8')).chunks.length, 0);
+});
+
+test('a video question reads only its Unit text and repeat questions reuse it', async () => {
+  const f = fixture();
+  f.tables.homework = [];
+  f.tables.lessons.push({ id: 'other', title: 'Magnets', subject: 'Science', teacher_id: f.studentId });
+  f.tables.lesson_class_visibility.push({ lesson_id: 'other', class_name: 'Class 8', is_visible: true });
+  f.auth.listClassTeachers = async () => [{ subject: 'Science' }] as never;
+  f.chat['openVisualVideo'] = async () => ({
+    lessonId: 'lesson', title: 'Plants', subject: 'Science', heading: 'Leaves', narration: 'Leaves make food.', text: 'Scene 1: Leaves',
+  });
+  const chunkReads: unknown[] = [];
+  const client = (f.chat['db'] as SupabaseService).client;
+  const from = client.from.bind(client);
+  client.from = (table: string) => {
+    const query = from(table);
+    if (table === 'lesson_chunks') query.in = (_key: string, ids: unknown) => { chunkReads.push(ids); return query; };
+    return query;
+  };
+  f.chat.invalidateCurriculumCache();
+  const video = { lessonId: 'lesson', scene: 0, timeMs: 0 };
+  await f.chat.handleQuickMessage(f.studentId, 'Explain this part', { video });
+  await f.chat.handleQuickMessage(f.studentId, 'Why is it like this?', { video });
+  assert.deepEqual(chunkReads, [['lesson']]);
 });
 
 test('only reviewed or unlocked homework can reach a streaming client', async () => {

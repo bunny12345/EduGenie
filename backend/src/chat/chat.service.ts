@@ -23,11 +23,16 @@ import { ElevenLabsVoiceConfig, elevenLabsLanguage, elevenLabsSpeechText, eleven
 import { ADAPTIVE_MASTERY_SCHEMA, allMasteryContent, cachedMasteryTemplate, gradeQuickCheck, isQuickCheck, masteryAdvance, masteryNeedsLanguageRepair, masteryPosition, masteryRedirect, masterySafety, masteryStyle, masteryText, masteryUntouchedLegacy, masteryView, MasteryPlan, MasteryRow, prepareMasteryTemplate, prioritizeMasteryTemplate, readMasteryVerdict } from './mastery-path';
 import { masteryLanguage } from './mastery-language';
 import { scopedQuestionBanks } from '../curriculum/question-bank';
-import { questionBankEntry, questionBankStory, questionBankView, questionBankWithheld, QuestionBankView, warmQuestionBanks } from './mastery-question-bank';
+import { QuestionBankEntry, questionBankEntry, questionBankStory, questionBankView, questionBankWithheld, QuestionBankView, savedQuestionBankConcepts, warmQuestionBanks } from './mastery-question-bank';
+import { conceptScenes } from '../visual-learning/visual-questions';
+
+type VisualQuestionGroup = { scene: number; concept: string; items: QuestionBankEntry[] };
 
 type QuickClassContext = {
   expiresAt: number;
   revision: number;
+  signature: string;
+  shared: boolean;
   subjects: string[];
   lessons: Array<{ id: string; title: string; subject: string }>;
   chunks: Array<{ lesson_id: string; chunk_text: string; embedding: number[] | null; page_number?: number | null }>;
@@ -612,6 +617,56 @@ export class ChatService {
     catch { signal.throwIfAborted(); }
     if (!safe) throw new ServiceUnavailableException(questionBankWithheld);
     return { success: true, story };
+  }
+
+  private static visualQuestionCache = new Map<string, { at: number; groups: VisualQuestionGroup[] }>();
+
+  // Mirrors the Mastery Path's prepared exam questions onto the video scene that teaches each concept. No model writes anything here.
+  async visualQuestions(studentId: string, lessonId: string, signal?: AbortSignal) {
+    const { unit, className, schoolId } = await this.masteryUnit(studentId, lessonId);
+    const input = { id: unit.id, title: String(unit.title || ''), subject: String(unit.subject || ''), class_name: unit.class_name || className };
+    const banks = await scopedQuestionBanks(this.db, { schoolId, className: input.class_name, subject: input.subject, lessonId: input.id });
+    if (!banks.length) return { success: true, groups: [] as VisualQuestionGroup[], preparing: false };
+    const key = `${input.id}:${banks.map((bank) => bank.id).join()}`;
+    let groups = ChatService.visualQuestionCache.get(key);
+    let preparing = false;
+    if (!groups || Date.now() - groups.at > 5 * 60_000) {
+      const plan = await cachedMasteryTemplate(this.db, input, true).catch(() => undefined);
+      if (!plan?.concepts?.length) return { success: true, groups: [] as VisualQuestionGroup[], preparing: false };
+      const saved = await savedQuestionBankConcepts(this.db, input, plan.concepts, banks);
+      // A newly uploaded bank is sorted into concepts by the same shared job the Mastery Path runs.
+      if (saved.missing) {
+        preparing = true;
+        void warmQuestionBanks(this.db, this.llm, input, plan.concepts, banks);
+      }
+      let found: VisualQuestionGroup[] = [];
+      if (saved.concepts.some((items) => items.length)) {
+        const video = await this.db.client.from('unit_visual_lessons').select('scenes:storyboard->scenes')
+          .eq('lesson_id', input.id).eq('status', 'approved').limit(1);
+        if (video.error) throw new ServiceUnavailableException('Video questions could not be read. Please try again.');
+        const row = (video.data as Array<{ scenes?: VisualStoryboard['scenes']; storyboard?: VisualStoryboard }> | null)?.[0];
+        // The local DB mock returns whole rows instead of the selected path.
+        const scenes = row?.scenes ?? row?.storyboard?.scenes ?? [];
+        const anchors = conceptScenes(plan.concepts, scenes);
+        found = plan.concepts
+          .map((concept, index) => ({ scene: anchors[index], concept: concept.title, items: saved.concepts[index] }))
+          .filter((group) => group.scene >= 0 && group.items.length)
+          .sort((a, b) => a.scene - b.scene);
+      }
+      groups = { at: Date.now(), groups: found };
+      if (!preparing) {
+        for (const [stale, entry] of ChatService.visualQuestionCache) if (Date.now() - entry.at > 5 * 60_000) ChatService.visualQuestionCache.delete(stale);
+        ChatService.visualQuestionCache.set(key, groups);
+      }
+    }
+    if (!groups.groups.length) return { success: true, groups: [] as VisualQuestionGroup[], preparing };
+    const material = groups.groups.flatMap((group) => group.items)
+      .map((item) => [item.question, ...item.steps, item.answer, item.remember].join('\n')).join('\n\n');
+    let safe = false;
+    try { safe = await this.questionBankSafe(studentId, input.title, material, signal); }
+    catch { signal?.throwIfAborted(); }
+    if (!safe) return { success: true, groups: [] as VisualQuestionGroup[], preparing: false, message: questionBankWithheld };
+    return { success: true, groups: groups.groups, preparing };
   }
 
   async getMasteryPath(studentId: string, lessonId: string, adaptive = false) {
@@ -2093,12 +2148,17 @@ Pass only when the student's own submission clearly satisfies the check and rubr
   private static quickContextCache = new Map<string, QuickClassContext>();
   private static readonly QUICK_CONTEXT_TTL_MS = 5 * 60_000;
 
-  private async loadQuickClassContext(schoolId: string, className: string): Promise<QuickClassContext> {
+  /** `only` limits the chunks that are read (a video question needs just its Unit); the lesson list stays complete. */
+  private async loadQuickClassContext(
+    schoolId: string, className: string, only?: (lesson: { id: string; title: string }) => boolean,
+  ): Promise<QuickClassContext> {
     const inherited = (await managedSchoolUnits(this.db, schoolId))
       .filter((unit) => curriculumKey(unit.class_name) === curriculumKey(className));
     const key = `${schoolId}::${className.toLowerCase()}`;
-    const cached = inherited.length ? undefined : ChatService.quickContextCache.get(key);
-    if (cached && cached.expiresAt > Date.now() && cached.revision === this.materials.revision) return cached;
+    const whole = ChatService.quickContextCache.get(key);
+    const fresh = (entry?: QuickClassContext) => !!entry && entry.expiresAt > Date.now() && entry.revision === this.materials.revision;
+    // Shared Units can be hidden at any time, so their lesson list is always re-read before reusing chunks.
+    if (!inherited.length && fresh(whole) && !whole!.shared) return whole!;
     const revision = this.materials.revision;
 
     const teachers = schoolId ? await this.studentAuth.listClassTeachers(schoolId, className) : [];
@@ -2137,27 +2197,41 @@ Pass only when the student's own submission clearly satisfies the check and rubr
           .map((l: any) => ({ id: String(l.id), title: String(l.title || 'Untitled lesson'), subject: String(l.subject || '').trim() }));
       }
       lessons.push(...inherited.map(({ id, title, subject }) => ({ id, title, subject })));
-      const lessonIds = lessons.map((l) => l.id);
-      const PAGE = 1000;
-      for (let from = 0; lessonIds.length && from < 8000; from += PAGE) {
-        const cRes = await this.db.client
-          .from('lesson_chunks')
-          .select('lesson_id,chunk_text,embedding,page_number')
-          .in('lesson_id', lessonIds)
-          .order('created_at', { ascending: true })
-          .range(from, from + PAGE - 1);
-        const rows = Array.isArray((cRes as any)?.data) ? (cRes as any).data : [];
-        rows.forEach((c: any) => {
-          const text = String(c?.chunk_text || '').trim();
-          if (text) chunks.push({ lesson_id: String(c.lesson_id || ''), chunk_text: text, embedding: Array.isArray(c?.embedding) ? c.embedding : null, page_number: c?.page_number ?? null });
-        });
-        if (rows.length < PAGE) break;
-      }
     }
 
-    if (revision !== this.materials.revision) return this.loadQuickClassContext(schoolId, className);
-    const entry = { expiresAt: Date.now() + ChatService.QUICK_CONTEXT_TTL_MS, revision, subjects, lessons, chunks };
-    if (!inherited.length) ChatService.quickContextCache.set(key, entry);
+    const lessonIds = (only ? lessons.filter(only) : lessons).map((l) => l.id);
+    const signature = [...lessonIds].sort().join();
+    const cacheKey = only ? `${key}::${signature}` : key;
+    const cached = [whole, ChatService.quickContextCache.get(cacheKey)]
+      .find((entry) => fresh(entry) && entry!.signature === signature);
+    if (cached) return { ...cached, subjects, lessons };
+
+    // pgvector embeddings arrive from Supabase as text, which ranking cannot use; only the local mock holds arrays.
+    const columns = (this.db.client as any).isMock ? 'lesson_id,chunk_text,embedding,page_number' : 'lesson_id,chunk_text,page_number';
+    const PAGE = 1000;
+    const readPage = async (from: number): Promise<any[]> => {
+      const cRes = await this.db.client
+        .from('lesson_chunks')
+        .select(columns)
+        .in('lesson_id', lessonIds)
+        .order('created_at', { ascending: true })
+        .range(from, from + PAGE - 1);
+      return Array.isArray((cRes as any)?.data) ? (cRes as any).data : [];
+    };
+    let pages = lessonIds.length ? [await readPage(0)] : [];
+    for (let from = PAGE; pages.length && pages[pages.length - 1].length >= PAGE && from < 8000; from += PAGE * 4) {
+      const batch = await Promise.all([0, 1, 2, 3].map((page) => from + page * PAGE).filter((start) => start < 8000).map(readPage));
+      const end = batch.findIndex((rows) => rows.length < PAGE);
+      pages = pages.concat(end < 0 ? batch : batch.slice(0, end + 1));
+    }
+    pages.flat().forEach((c: any) => {
+      const text = String(c?.chunk_text || '').trim();
+      if (text) chunks.push({ lesson_id: String(c.lesson_id || ''), chunk_text: text, embedding: Array.isArray(c?.embedding) ? c.embedding : null, page_number: c?.page_number ?? null });
+    });
+
+    if (revision !== this.materials.revision) return this.loadQuickClassContext(schoolId, className, only);
+    const entry = { expiresAt: Date.now() + ChatService.QUICK_CONTEXT_TTL_MS, revision, signature, shared: inherited.length > 0, subjects, lessons, chunks };
+    ChatService.quickContextCache.set(cacheKey, entry);
     return entry;
   }
 
@@ -2211,8 +2285,10 @@ Pass only when the student's own submission clearly satisfies the check and rubr
     const statusRequest = !homeworkId && !analysis ? schoolworkStatusRequest(text) : null;
     if (statusRequest && this.schoolwork) return this.schoolwork.reply(studentId, statusRequest);
     const personal = !homeworkId && personalRecordRequest(text);
+    // A question about the paused video does not wait for the student's record unless it asks about their own work.
+    const videoOnly = !!opts?.video?.lessonId && !personal && !analysis && !samTrainingRequest(text);
     // Started early so the student's record loads alongside the class context and embedding.
-    const recordPromise: Promise<StudentRecord | null> = !homeworkId && this.insights
+    const recordPromise: Promise<StudentRecord | null> = !homeworkId && !videoOnly && this.insights
       ? this.insights.studentRecordWithin(studentId, personal ? 12_000 : 3_500) : Promise.resolve(null);
     const homeworkHelp = homeworkId ? await this.loadHomeworkHelpContext(studentId, homeworkId) : null;
     const video = !homeworkId && opts?.video?.lessonId ? await this.openVisualVideo(studentId, opts.video, text) : null;
@@ -2229,8 +2305,19 @@ Pass only when the student's own submission clearly satisfies the check and rubr
     opts?.signal?.throwIfAborted();
 
     let ctx: Awaited<ReturnType<ChatService['loadQuickClassContext']>> | null = null;
+    // The paused Unit (plus any Unit named in the question) fills the excerpts, so the rest of the class is not read.
+    const asked = ` ${this.normalizeForMatch(`${text} ${opts?.recentMessages?.slice(-4).map((m) => m?.content).join(' ') || ''}`)} `;
+    const videoUnits = video && !samTrainingRequest(text)
+      ? (lesson: { id: string; title: string }) => {
+        const title = this.normalizeForMatch(lesson.title);
+        return lesson.id === video.lessonId || (title.length >= 5 && asked.includes(` ${title} `));
+      } : undefined;
     try {
-      if (className) ctx = await this.loadQuickClassContext(schoolId, className);
+      if (className) ctx = await this.loadQuickClassContext(schoolId, className, videoUnits);
+      // A Unit without indexed text still answers from the rest of the class material.
+      if (ctx && videoUnits && !ctx.chunks.some((chunk) => chunk.lesson_id === video!.lessonId)) {
+        ctx = await this.loadQuickClassContext(schoolId, className);
+      }
     } catch (e) {
       console.warn('quick sam context lookup failed', (e as any)?.message || e);
     }
@@ -2279,7 +2366,7 @@ Pass only when the student's own submission clearly satisfies the check and rubr
     ].filter(Boolean).join('\n');
     // Keep the homework check mandatory, but overlap its database reads with embedding.
     const homeworkEntriesPromise = Promise.allSettled([this.getHomeworkGuardrailEntries(studentId)]);
-    const emb = await this.embeddings.embed(retrievalText);
+    const emb = ctx.chunks.some((chunk) => chunk.embedding) ? await this.embeddings.embed(retrievalText) : [];
     const tokens = (t: string) => this.normalizeForMatch(t).split(' ').map((w) => w.replace(/^[./-]+|[./-]+$/g, ''));
     const queryTokens = new Set(tokens(retrievalText).filter((w) => w.length > 3));
     const lessonById = new Map(ctx.lessons.map((l) => [l.id, l]));

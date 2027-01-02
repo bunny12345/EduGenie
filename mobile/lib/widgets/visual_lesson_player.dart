@@ -7,7 +7,9 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
 
 import '../../config/env.dart';
+import '../../models/question_bank.dart';
 import '../../models/visual_lesson.dart';
+import 'question_bank_panel.dart';
 
 const visualSceneLabels = {
   'title': 'Intro', 'concept': 'Idea', 'sequence': 'Pattern', 'steps': 'Steps', 'graph': 'Graph', 'example': 'Worked example',
@@ -47,8 +49,12 @@ class VisualLessonPlayer extends StatefulWidget {
   /// Fills the screen with the board. A tap shows or hides the controls, a double tap plays or pauses.
   final bool fullscreen;
   final VoidCallback? onToggleFullscreen;
+  /// Mastery Path exam questions, numbered by this video's scenes.
+  final List<VisualQuestionGroup> questions;
+  /// Why questions are hidden, shown above the chapters.
+  final String questionsMessage;
 
-  const VisualLessonPlayer({super.key, required this.video, required this.title, this.subtitle = '', this.onProgress, this.player, this.onNextPart, this.initialSpeed = 1, this.onSpeed, this.onAskSam, this.momentRef, this.onPlay, this.maxStageHeight, this.fullscreen = false, this.onToggleFullscreen});
+  const VisualLessonPlayer({super.key, required this.video, required this.title, this.subtitle = '', this.onProgress, this.player, this.onNextPart, this.initialSpeed = 1, this.onSpeed, this.onAskSam, this.momentRef, this.onPlay, this.maxStageHeight, this.fullscreen = false, this.onToggleFullscreen, this.questions = const [], this.questionsMessage = ''});
 
   @override
   State<VisualLessonPlayer> createState() => _VisualLessonPlayerState();
@@ -278,20 +284,94 @@ class _VisualLessonPlayerState extends State<VisualLessonPlayer> with SingleTick
     widget.onSpeed?.call(speed);
   }
 
+  VisualQuestionGroup? _practiceFor(int scene) {
+    for (final group in widget.questions) {
+      if (group.scene == scene) return group;
+    }
+    return null;
+  }
+
+  /// Pauses the video and shows the exam questions for the concept taught in [scene].
+  void _practice(VisualQuestionGroup group) {
+    _pause();
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      backgroundColor: const Color(0xff101a46),
+      builder: (sheetContext) => DraggableScrollableSheet(
+        expand: false,
+        initialChildSize: .8,
+        minChildSize: .4,
+        maxChildSize: .95,
+        builder: (context, controller) => SafeArea(
+          child: ListView(
+            controller: controller,
+            padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+            children: [
+              const Text('FROM YOUR MASTERY PATH QUESTION BANK',
+                  style: TextStyle(color: Color(0xffc7bfff), fontSize: 11, fontWeight: FontWeight.w800, letterSpacing: .6)),
+              const SizedBox(height: 4),
+              Text(group.concept.isEmpty ? _scenes[group.scene].heading : group.concept,
+                  style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w800)),
+              const SizedBox(height: 4),
+              const Text('You just learned this idea. Try the question first, then reveal the steps.',
+                  style: TextStyle(color: Colors.white70)),
+              const SizedBox(height: 12),
+              QuestionBankPanel(
+                bank: QuestionBank(status: QuestionBankStatus.ready, concept: group.concept, items: group.items),
+                scopeKey: 'visual-${group.scene}',
+                title: group.items.length == 1 ? 'Exam question on this concept' : 'Exam questions on this concept',
+              ),
+              FilledButton.icon(
+                onPressed: () {
+                  Navigator.of(sheetContext).pop();
+                  _play();
+                },
+                icon: const Icon(Icons.play_arrow_rounded),
+                label: const Text('Back to the video'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   void _chapters() {
     showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
+      isScrollControlled: widget.questions.isNotEmpty,
       builder: (sheetContext) => SafeArea(
         child: ListView(
           shrinkWrap: true,
           children: [
+            if (widget.questionsMessage.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: Text(widget.questionsMessage, style: Theme.of(sheetContext).textTheme.bodySmall),
+              ),
             for (var i = 0; i < _scenes.length; i++)
               ListTile(
                 selected: i == _index,
                 leading: Text('${i + 1}', style: const TextStyle(fontWeight: FontWeight.w800)),
                 title: Text(_scenes[i].heading),
-                subtitle: Text(visualSceneLabels[_scenes[i].type] ?? 'Scene'),
+                subtitle: _practiceFor(i) == null
+                    ? Text(visualSceneLabels[_scenes[i].type] ?? 'Scene')
+                    : Wrap(spacing: 8, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                        Text(visualSceneLabels[_scenes[i].type] ?? 'Scene'),
+                        ActionChip(
+                          visualDensity: VisualDensity.compact,
+                          materialTapTargetSize: MaterialTapTargetSize.padded,
+                          avatar: const Text('📝'),
+                          label: Text('${_practiceFor(i)!.items.length} ${_practiceFor(i)!.items.length == 1 ? 'question' : 'questions'}'),
+                          onPressed: () {
+                            Navigator.of(sheetContext).pop();
+                            _practice(_practiceFor(i)!);
+                          },
+                        ),
+                      ]),
                 trailing: Text(formatVisualDuration(_scenes[i].durationMs)),
                 onTap: () {
                   Navigator.of(sheetContext).pop();
@@ -309,6 +389,7 @@ class _VisualLessonPlayerState extends State<VisualLessonPlayer> with SingleTick
     final scene = _scene;
     if (scene == null) return const Center(child: Text('This video has no scenes yet.'));
     final elapsed = _offsets[_index] + math.min<int>(_t, _duration);
+    final practice = _practiceFor(_index);
     final caption = _captionLine(scene.words, _t);
     final thinking = _finished ? null : scene.pauses.where((pause) => _t >= pause.start && _t < pause.end).firstOrNull;
 
@@ -432,7 +513,15 @@ class _VisualLessonPlayerState extends State<VisualLessonPlayer> with SingleTick
         ),
         if (widget.fullscreen && widget.onAskSam != null)
           IconButton(tooltip: 'Ask Sam', onPressed: _askSam, icon: const Text('🙋', style: TextStyle(fontSize: 20))),
-        IconButton(tooltip: 'Chapters', onPressed: _chapters, icon: const Icon(Icons.list_rounded)),
+        IconButton(
+          tooltip: 'Chapters',
+          onPressed: _chapters,
+          icon: Badge(
+            isLabelVisible: widget.questions.isNotEmpty,
+            label: Text('${widget.questions.fold<int>(0, (sum, group) => sum + group.items.length)}'),
+            child: const Icon(Icons.list_rounded),
+          ),
+        ),
         IconButton(
           tooltip: 'Captions',
           isSelected: _captions,
@@ -502,11 +591,14 @@ class _VisualLessonPlayerState extends State<VisualLessonPlayer> with SingleTick
           alignment: Alignment.centerLeft,
           child: Text(sceneLabel, style: Theme.of(context).textTheme.bodySmall),
         ),
-        if (widget.onAskSam != null) ...[
+        if (widget.onAskSam != null || practice != null) ...[
           const SizedBox(height: 10),
           Align(
             alignment: Alignment.centerLeft,
-            child: FilledButton.tonal(onPressed: _askSam, child: const Text('🙋 Ask Sam')),
+            child: Wrap(spacing: 8, runSpacing: 8, children: [
+              if (widget.onAskSam != null) FilledButton.tonal(onPressed: _askSam, child: const Text('🙋 Ask Sam')),
+              if (practice != null) OutlinedButton(onPressed: () => _practice(practice), child: const Text('📝 Practise this concept')),
+            ]),
           ),
         ],
       ],

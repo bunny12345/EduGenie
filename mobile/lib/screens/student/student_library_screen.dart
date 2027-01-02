@@ -258,9 +258,34 @@ class _VisualLessonScreenState extends ConsumerState<VisualLessonScreen> {
   bool _immersive = false;
   bool _orientationChanged = false;
   Timer? _rotationTimer;
+  VisualQuestions _questions = const VisualQuestions();
+  Timer? _questionsTimer;
+  int _questionTries = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadQuestions();
+  }
+
+  /// Loads quietly; a newly uploaded bank is sorted in the background, so check back a few times.
+  Future<void> _loadQuestions() async {
+    try {
+      final questions = await ref.read(studentApiServiceProvider).getVisualQuestions(widget.unit.lessonId);
+      if (!mounted) return;
+      setState(() => _questions = questions);
+      if (questions.preparing && _questionTries < 6) {
+        _questionTries++;
+        _questionsTimer = Timer(const Duration(seconds: 20), _loadQuestions);
+      }
+    } catch (_) {
+      // The video works without questions.
+    }
+  }
 
   @override
   void dispose() {
+    _questionsTimer?.cancel();
     final sam = _sam;
     if (sam != null) Future.microtask(sam.close);
     _rotationTimer?.cancel();
@@ -360,6 +385,8 @@ class _VisualLessonScreenState extends ConsumerState<VisualLessonScreen> {
           maxStageHeight: maxStageHeight,
           fullscreen: fullscreen,
           onToggleFullscreen: fullscreen ? _exitFullscreen : _enterFullscreen,
+          questions: _questions.forPart(part.start, part.end),
+          questionsMessage: _questions.message,
         );
     Widget chat() => QuickSamScreen(
           key: _samKey,

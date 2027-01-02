@@ -1,6 +1,8 @@
 /// Visual Learning — mirrors `/chat/visual-lessons` in `web/src/api.js`.
 library;
 
+import 'question_bank.dart';
+
 int _int(Object? value) => value is num ? value.round() : int.tryParse('${value ?? ''}') ?? 0;
 String _str(Object? value) => value?.toString() ?? '';
 
@@ -222,4 +224,42 @@ String formatVisualDuration(int ms) {
   final minutes = seconds ~/ 60;
   final prefix = minutes < 60 ? '$minutes' : '${minutes ~/ 60}:${(minutes % 60).toString().padLeft(2, '0')}';
   return '$prefix:${(seconds % 60).toString().padLeft(2, '0')}';
+}
+
+/// Mastery Path exam questions shown under the scene that teaches their concept
+/// (`GET /chat/visual-lessons/:lessonId/questions`). Scenes count from the start
+/// of the whole video, not the part.
+class VisualQuestionGroup {
+  final int scene;
+  final String concept;
+  final List<QuestionBankItem> items;
+  const VisualQuestionGroup({required this.scene, required this.concept, required this.items});
+}
+
+class VisualQuestions {
+  final List<VisualQuestionGroup> groups;
+  final String message;
+  final bool preparing;
+  const VisualQuestions({this.groups = const [], this.message = '', this.preparing = false});
+
+  factory VisualQuestions.fromJson(Map<String, dynamic> json) {
+    final groups = <VisualQuestionGroup>[];
+    for (final raw in json['groups'] as List? ?? const []) {
+      if (raw is! Map) continue;
+      final items = [
+        for (final item in raw['items'] as List? ?? const []) ?QuestionBankItem.tryParse(item),
+      ];
+      final scene = raw['scene'];
+      if (items.isEmpty || scene is! num || scene < 0) continue;
+      groups.add(VisualQuestionGroup(scene: scene.round(), concept: _str(raw['concept']).trim(), items: List.unmodifiable(items)));
+    }
+    return VisualQuestions(groups: List.unmodifiable(groups), message: _str(json['message']).trim(), preparing: json['preparing'] == true);
+  }
+
+  /// The groups inside scenes [start, end), renumbered from that part's first scene.
+  List<VisualQuestionGroup> forPart(int start, int end) => [
+        for (final group in groups)
+          if (group.scene >= start && group.scene < end)
+            VisualQuestionGroup(scene: group.scene - start, concept: group.concept, items: group.items),
+      ];
 }

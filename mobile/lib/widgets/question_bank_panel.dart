@@ -9,6 +9,7 @@ const _cardColor = Color(0xff17245b);
 const _panel = Color(0xff1d2c70);
 const _ink = Color(0xff141e51);
 const _problem = Color(0xffffb9bd);
+const _readingText = TextStyle(color: Colors.white);
 
 const _defaultPreparing = 'Sam is preparing exam questions for this concept…';
 const _defaultWithheld = 'Exam questions are hidden for now. They will be back when your homework is unlocked.';
@@ -25,13 +26,16 @@ class QuestionBankPanel extends StatefulWidget {
     super.key,
     required this.bank,
     required this.scopeKey,
-    required this.loadStory,
+    this.loadStory,
     this.onCheckAgain,
+    this.title = 'Questions you may get on this concept',
   });
 
   final QuestionBank bank;
   final String scopeKey;
-  final Future<QuestionBankStory> Function(String itemId) loadStory;
+  /// Offers "Teach me as a story" when set.
+  final Future<QuestionBankStory> Function(String itemId)? loadStory;
+  final String title;
 
   /// Shown for a still-preparing bank once silent refreshing has given up.
   final VoidCallback? onCheckAgain;
@@ -90,7 +94,7 @@ class _QuestionBankPanelState extends State<QuestionBankPanel> {
       _storyErrors.remove(id);
     });
     try {
-      final story = await widget.loadStory(id);
+      final story = await widget.loadStory!(id);
       if (!mounted || generation != _generation) return;
       setState(() {
         _storyLoading.remove(id);
@@ -174,22 +178,22 @@ class _QuestionBankPanelState extends State<QuestionBankPanel> {
           if (marks != null) _pill('$marks ${marks == 1 ? 'mark' : 'marks'}', color: _success),
         ]),
         const SizedBox(height: 8),
-        SelectableText(item.question, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600, height: 1.4)),
+        SelectableText(item.question, style: _readingText.copyWith(fontSize: 16, fontWeight: FontWeight.w600, height: 1.4)),
         for (var i = 0; i < shown; i++) _block(_accent, [
           _caption('Step ${i + 1} of $n', _accent),
           const SizedBox(height: 4),
-          SelectableText(item.steps[i]),
+          SelectableText(item.steps[i], style: _readingText),
         ]),
         if (started && complete) _block(_success, [
           _caption('Exam-ready answer', _success),
           const SizedBox(height: 4),
-          SelectableText(item.answer),
+          SelectableText(item.answer, style: _readingText),
         ]),
         if (started && complete && hasMemory) _block(_accent, [
           _caption('Remember it', _accent),
           if (item.remember.isNotEmpty) ...[
             const SizedBox(height: 4),
-            SelectableText(item.remember),
+            SelectableText(item.remember, style: _readingText),
           ],
           if (item.keywords.isNotEmpty) Padding(
             padding: const EdgeInsets.only(top: 8),
@@ -221,7 +225,7 @@ class _QuestionBankPanelState extends State<QuestionBankPanel> {
               icon: const Icon(Icons.auto_stories_outlined, size: 18),
               label: Text(storyOpen ? 'Hide story' : 'Show story'),
             ))
-          else _labelled('Teach me as a story', 'question $number', loading ? null : () => _teach(item),
+          else if (widget.loadStory != null) _labelled('Teach me as a story', 'question $number', loading ? null : () => _teach(item),
             OutlinedButton.icon(
               style: _secondary, onPressed: loading ? null : () => _teach(item),
               icon: const Icon(Icons.auto_stories_outlined, size: 18), label: const Text('Teach me as a story'),
@@ -315,8 +319,7 @@ class _QuestionBankPanelState extends State<QuestionBankPanel> {
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             Semantics(
               header: true,
-              child: const Text('Questions you may get on this concept',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+              child: Text(widget.title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
             ),
             ...body,
           ]),

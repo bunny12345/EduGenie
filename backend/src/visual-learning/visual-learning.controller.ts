@@ -4,12 +4,13 @@ import { AuthGuard } from '../auth/auth.guard';
 import { OwnerGuard } from '../auth/owner.guard';
 import { requireStudentIdentity } from '../auth/student-identity';
 import { CurriculumService } from '../curriculum/curriculum.service';
+import { ChatService } from '../chat/chat.service';
 import { VisualLearningService } from './visual-learning.service';
 
 // Under /chat so the existing CloudFront route and strict-exam restrictions apply.
 @Controller('chat/visual-lessons')
 export class VisualLearningController {
-  constructor(private readonly visual: VisualLearningService) {}
+  constructor(private readonly visual: VisualLearningService, private readonly chat: ChatService) {}
 
   @Get()
   @UseGuards(AuthGuard)
@@ -30,6 +31,13 @@ export class VisualLearningController {
   @UseGuards(AuthGuard)
   async video(@Req() req: any, @Param('lessonId') lessonId: string, @Query('multipart') multipart: string) {
     return { success: true, ...(await this.visual.studentVideo(requireStudentIdentity(req), lessonId, multipart === '1')) };
+  }
+
+  // Exam questions from the Unit's Mastery Path, placed on the scene that teaches each concept.
+  @Get(':lessonId/questions')
+  @UseGuards(AuthGuard)
+  async questions(@Req() req: any, @Param('lessonId') lessonId: string) {
+    return this.chat.visualQuestions(requireStudentIdentity(req), lessonId);
   }
 
   @Post(':lessonId/progress')

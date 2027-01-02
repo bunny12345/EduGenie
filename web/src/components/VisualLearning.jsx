@@ -5,6 +5,7 @@ import { visualLessons, visualMediaUrl } from '../api';
 import { useStudentPageData } from '../studentPageCache';
 import './VisualLearning.css';
 import QuickSamBubble from './QuickSamBubble';
+import { BankQuestion } from './MasteryQuestionBank';
 
 const SPEEDS = [0.75, 1, 1.25, 1.5];
 const HIGHLIGHT = '#FF4FD8';
@@ -273,7 +274,7 @@ function captionLine(words, t) {
   ));
 }
 
-export function VisualPartsPlayer({ video, onProgress, onClose, title, subtitle, momentRef, onAskSam }) {
+export function VisualPartsPlayer({ video, onProgress, onClose, title, subtitle, momentRef, onAskSam, questions }) {
   const scenes = video.scenes || [];
   const parts = video.parts?.length ? video.parts : [{ start: 0, end: scenes.length, title }];
   const [selected, setSelected] = useState(() => Math.max(0, parts.findIndex((part) => video.lastScene >= part.start && video.lastScene < part.end)));
@@ -281,6 +282,11 @@ export function VisualPartsPlayer({ video, onProgress, onClose, title, subtitle,
   const part = parts[selected];
   const lastScene = video.lastScene >= part.start && video.lastScene < part.end ? video.lastScene - part.start : 0;
   const partVideo = { ...video, scenes: scenes.slice(part.start, part.end), lastScene };
+  const partQuestions = questions ? {
+    ...questions,
+    groups: (questions.groups || []).filter((group) => group.scene >= part.start && group.scene < part.end)
+      .map((group) => ({ ...group, scene: group.scene - part.start })),
+  } : null;
   return (
     <>
       {parts.length > 1 ? (
@@ -293,7 +299,7 @@ export function VisualPartsPlayer({ video, onProgress, onClose, title, subtitle,
         </div>
       ) : null}
       <VisualPlayer key={`${video.id}:${selected}`} video={partVideo} title={title} speedState={speedState}
-        momentRef={momentRef} onAskSam={onAskSam} partStart={part.start}
+        momentRef={momentRef} onAskSam={onAskSam} partStart={part.start} questions={partQuestions}
         subtitle={parts.length > 1 ? `${subtitle || ''} · Part ${selected + 1} of ${parts.length}` : subtitle}
         onClose={onClose} onNextPart={selected < parts.length - 1 ? () => setSelected(selected + 1) : undefined}
         onProgress={onProgress ? (scene, completed) => onProgress(scene + part.start, completed && selected === parts.length - 1) : undefined} />
@@ -301,7 +307,7 @@ export function VisualPartsPlayer({ video, onProgress, onClose, title, subtitle,
   );
 }
 
-export function VisualPlayer({ video, onProgress, onClose, onNextPart, title, subtitle, speedState, momentRef, onAskSam, partStart = 0 }) {
+export function VisualPlayer({ video, onProgress, onClose, onNextPart, title, subtitle, speedState, momentRef, onAskSam, partStart = 0, questions }) {
   const scenes = useMemo(() => video.scenes || [], [video.scenes]);
   const [index, setIndex] = useState(() => Math.min(Math.max(video.lastScene || 0, 0), Math.max(scenes.length - 1, 0)));
   const [t, setT] = useState(0);
@@ -312,6 +318,9 @@ export function VisualPlayer({ video, onProgress, onClose, onNextPart, title, su
   const [finished, setFinished] = useState(false);
   const [audioError, setAudioError] = useState('');
   const [chapters, setChapters] = useState(false);
+  const [practice, setPractice] = useState(-1);
+  const practicePanel = useRef(null);
+  const practiceTrigger = useRef(null);
   const audio = useRef(null);
   const frame = useRef(0);
   const wrap = useRef(null);
@@ -325,6 +334,15 @@ export function VisualPlayer({ video, onProgress, onClose, onNextPart, title, su
     return list;
   }, [scenes]);
   const total = offsets[offsets.length - 1] || 1;
+  const practiceBySceneIndex = useMemo(() => {
+    const byScene = new Map();
+    for (const group of questions?.groups || []) {
+      if (!byScene.has(group.scene)) byScene.set(group.scene, []);
+      byScene.get(group.scene).push(group);
+    }
+    return byScene;
+  }, [questions]);
+  const practiceCount = (questions?.groups || []).reduce((sum, group) => sum + group.items.length, 0);
 
   const tick = useCallback(() => {
     if (audio.current) setT(audio.current.currentTime * 1000);
@@ -402,7 +420,22 @@ export function VisualPlayer({ video, onProgress, onClose, onNextPart, title, su
     else wrap.current?.requestFullscreen?.();
   };
 
+  const togglePractice = (sceneIndex, trigger) => {
+    if (practice === sceneIndex) {
+      setPractice(-1);
+      return;
+    }
+    pause();
+    practiceTrigger.current = trigger;
+    setPractice(sceneIndex);
+  };
+
+  useEffect(() => {
+    if (practice >= 0) practicePanel.current?.focus();
+  }, [practice]);
+
   if (!scene) return <p className="eg-loading">This video has no scenes yet.</p>;
+  const scenePractice = practiceBySceneIndex.get(index);
   const elapsed = offsets[index] + Math.min(t, duration);
   const thinking = finished ? null : scene.pauses?.find(([start, end]) => t >= start && t < end);
 
@@ -458,23 +491,85 @@ export function VisualPlayer({ video, onProgress, onClose, onNextPart, title, su
           <span className="eg-vl-time">{formatDuration(elapsed)} / {formatDuration(total)}</span>
           <span className="eg-vl-spacer" />
           {onAskSam ? <button type="button" className="eg-vl-ask" onClick={onAskSam}>🙋 Ask Sam</button> : null}
-          <button type="button" aria-pressed={chapters} onClick={() => setChapters((open) => !open)}>☰ Chapters</button>
+          {scenePractice ? (
+            <button type="button" className="eg-vl-practice-now" aria-expanded={practice === index}
+              onClick={(event) => togglePractice(index, event.currentTarget)}>
+              📝 Practise this concept
+            </button>
+          ) : null}
+          <button type="button" aria-pressed={chapters} onClick={() => setChapters((open) => !open)}>
+            ☰ Chapters{practiceCount ? <span className="eg-vl-chapter-badge" aria-label={`${practiceCount} exam questions`}>{practiceCount}</span> : null}
+          </button>
           <button type="button" aria-pressed={captions} aria-label="Captions" onClick={() => setCaptions((on) => !on)}>CC</button>
           <select aria-label="Playback speed" value={speed} onChange={(event) => setSpeed(Number(event.target.value))}>
             {SPEEDS.map((value) => <option key={value} value={value}>{value}×</option>)}
           </select>
           <button type="button" aria-label="Full screen" onClick={fullscreen}>⛶</button>
         </div>
+        {practiceCount > 0 ? (
+          <section className="eg-vl-practice-index" aria-label="Practice questions">
+            <h3>Practice questions <span>· {practiceCount} in this video</span></h3>
+            <p>Choose a concept to see its Mastery Path questions and worked answers.</p>
+            <div className="eg-vl-practice-links">
+              {[...practiceBySceneIndex].map(([sceneIndex, groups]) => {
+                const count = groups.reduce((sum, group) => sum + group.items.length, 0);
+                return (
+                  <button type="button" key={sceneIndex} aria-expanded={practice === sceneIndex}
+                    onClick={(event) => togglePractice(sceneIndex, event.currentTarget)}>
+                    {groups.map((group) => group.concept).join(' / ')}
+                    <span>{count} {count === 1 ? 'question' : 'questions'}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {practiceBySceneIndex.has(practice) ? (
+              <div className="eg-vl-practice" ref={practicePanel} tabIndex={-1}>
+                {practiceBySceneIndex.get(practice).map((group, groupIndex) => (
+                  <section key={groupIndex} aria-label={`Exam questions on ${group.concept}`}>
+                    <header>
+                      <small>From your Mastery Path question bank</small>
+                      <strong>{group.concept}</strong>
+                      <p>Try the question first, then reveal the steps.</p>
+                    </header>
+                    <div className="eg-mastery-bank">
+                      {group.items.map((entry) => <BankQuestion key={entry.id} unitId={video.lessonId} item={entry} allowStory={false} />)}
+                    </div>
+                  </section>
+                ))}
+                <button type="button" className="eg-vl-practice-back" onClick={() => {
+                  setPractice(-1);
+                  practiceTrigger.current?.focus();
+                  play();
+                }}>▶ Back to the video</button>
+              </div>
+            ) : null}
+          </section>
+        ) : null}
         {chapters ? (
-          <ol className="eg-vl-chapters">
-            {scenes.map((item, i) => (
-              <li key={i}>
-                <button type="button" className={i === index ? 'is-active' : ''} onClick={() => goTo(i)}>
-                  <span>{SCENE_LABELS[item.type]}</span>{item.heading}<em>{formatDuration(item.durationMs)}</em>
-                </button>
-              </li>
-            ))}
-          </ol>
+          <>
+            {questions?.message ? <p className="eg-vl-practice-note" role="status">{questions.message}</p> : null}
+            <ol className="eg-vl-chapters">
+              {scenes.map((item, i) => {
+                const count = practiceBySceneIndex.get(i)?.reduce((sum, group) => sum + group.items.length, 0) || 0;
+                const expanded = practice === i;
+                return (
+                  <li key={i} className={count ? 'has-practice' : ''}>
+                    <div className="eg-vl-chapter-row">
+                      <button type="button" className={i === index ? 'is-active' : ''} onClick={() => goTo(i)}>
+                        <span>{SCENE_LABELS[item.type]}</span>{item.heading}<em>{formatDuration(item.durationMs)}</em>
+                      </button>
+                      {count ? (
+                        <button type="button" className="eg-vl-practice-chip" aria-expanded={expanded}
+                          onClick={(event) => togglePractice(i, event.currentTarget)}>
+                          📝 {count} {count === 1 ? 'question' : 'questions'} {expanded ? '▴' : '▾'}
+                        </button>
+                      ) : null}
+                    </div>
+                  </li>
+                );
+              })}
+            </ol>
+          </>
         ) : null}
       </div>
       <audio
@@ -517,6 +612,28 @@ export default function VisualLearning({ sam }) {
   const [openError, setOpenError] = useState('');
   const [opening, setOpening] = useState('');
   const savedScene = useRef(-1);
+  const [questions, setQuestions] = useState(null);
+  const openLessonId = open?.lessonId;
+
+  useEffect(() => {
+    setQuestions(null);
+    if (!openLessonId) return undefined;
+    const controller = new AbortController();
+    let timer = 0;
+    let tries = 0;
+    const load = () => {
+      visualLessons(`${encodeURIComponent(openLessonId)}/questions`, undefined, controller.signal)
+        .then((data) => {
+          if (controller.signal.aborted) return;
+          setQuestions({ groups: data.groups || [], message: data.message || '' });
+          // A newly uploaded bank is sorted in the background; check back quietly.
+          if (data.preparing && tries < 6) { tries += 1; timer = setTimeout(load, 20000); }
+        })
+        .catch(() => {});
+    };
+    load();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [openLessonId]);
 
   const refresh = useCallback((force) => {
     setError('');
@@ -573,6 +690,7 @@ export default function VisualLearning({ sam }) {
           subtitle={`${open.subject} · ${open.className}`}
           onProgress={onProgress}
           momentRef={momentRef}
+          questions={questions}
           onAskSam={samBubble ? () => setAskCount((count) => count + 1) : undefined}
           onClose={() => { setOpen(null); refresh(true); }}
         />

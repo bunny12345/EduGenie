@@ -138,6 +138,29 @@ test('questions are placed under the concept they need, prepared in the backgrou
   assert.deepEqual(calls, before, 'cached overlays never call the model again');
 });
 
+test('a bank linked to this Unit keeps every question, placing off-concept ones under the closest concept', async () => {
+  const { db, tables } = world('u-linked', [item('q1', 'State Ohm’s law.'), item('q3', 'Construct a square of area 7cm².')]);
+  tables.curriculum_question_bank_units = [{ bank_id: 'b1', lesson_id: 'u-linked' }];
+  const systems: string[] = [];
+  const llm = { async query(messages: Array<{ content: string }>) {
+    const system = messages[0].content;
+    const input = JSON.parse(messages[1].content);
+    systems.push(system);
+    if (system.includes('QUESTION BANK PLACEMENT')) {
+      // Only a corrected retry moves the off-concept question out of 0.
+      const retry = system.includes('FORMAT CORRECTION');
+      return JSON.stringify({ assignments: input.questions.map(({ id, text }: { id: number; text: string }) => ({ id, concept: /ohm/i.test(text) ? 1 : retry ? 3 : 0 })) });
+    }
+    return JSON.stringify({ items: input.questions.map(({ id }: { id: number }) =>
+      ({ id, answerable: true, answer: 'Method answer.', steps: ['Use the result.', 'Apply it.'], remember: 'Hook.', keywords: ['area'] })) });
+  } } as unknown as LlmService;
+  await warmQuestionBanks(db, llm, unit('u-linked'), concepts, [{ id: 'b1' }]);
+  await questionBankIdle();
+  assert.match(systems[0], /Never use concept 0/);
+  assert.match(systems.find((system) => system.includes('QUESTION BANK COACHING')) ?? '', /read from the figure/);
+  assert.deepEqual((await questionBankView(db, llm, unit('u-linked'), concepts, 2, [{ id: 'b1' }]))?.items.map((entry) => entry.id), ['q3']);
+});
+
 test('banks that repeat a question show it once and a bank that is still preparing keeps the concept in the preparing state', async () => {
   const { db, tables } = world('u-merge', [item('q1', 'State Ohm’s law.'), item('q9', 'State  Ohm’s law!', { bank_id: 'b2' })]);
   const { llm } = fakeLlm();

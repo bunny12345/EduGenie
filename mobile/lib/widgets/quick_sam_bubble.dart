@@ -233,7 +233,7 @@ class _QuickSamScreenState extends ConsumerState<QuickSamScreen> {
     final compact = widget.compact;
     final s = ref.watch(quickSamProvider);
     ref.listen<QuickSamState>(quickSamProvider, (prev, next) {
-      if (prev?.messages.length != next.messages.length || prev?.sending != next.sending) _scrollToEnd();
+      if (prev?.messages.length != next.messages.length || prev?.sending != next.sending || prev?.partial != next.partial) _scrollToEnd();
     });
     final notifier = ref.read(quickSamProvider.notifier);
     final schoolName = ref.watch(dashboardProvider).value?.schoolName ?? '';
@@ -336,7 +336,9 @@ class _QuickSamScreenState extends ConsumerState<QuickSamScreen> {
             controller: _scroll,
             itemCount: s.messages.length + (s.sending ? 1 : 0),
             itemBuilder: (_, i) {
-              if (i >= s.messages.length) return const _TypingBubble();
+              if (i >= s.messages.length) {
+                return s.partial.isEmpty ? const _TypingBubble() : _MessageBubble(message: QuickSamMessage(isUser: false, text: s.partial));
+              }
               return _MessageBubble(message: s.messages[i]);
             },
           ),

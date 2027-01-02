@@ -252,9 +252,10 @@ class ChatApiService {
     throw Exception("Sam's reply was interrupted. Please retry.");
   }
 
-  /// Home-page "Quick Sam" bubble — mirrors `sendQuickSamChat` in
-  /// `web/src/api.js`. Class-wide (no subject/lesson filter); the backend
-  /// stores nothing. Returns `{reply, followups, subjects}`.
+  /// Home-page and video "Quick Sam" — mirrors the streaming `sendQuickSamChat`
+  /// in `web/src/api.js`. The stream's keep-alives stop a long answer hitting
+  /// the receive timeout, and [onDelta] shows words as Sam writes them.
+  /// The backend stores nothing. Returns `{reply, followups, subjects}`.
   Future<Map<String, dynamic>> sendQuickChat({
     required String studentId,
     required String message,
@@ -262,22 +263,43 @@ class ChatApiService {
     CancelToken? cancelToken,
     String? homeworkId,
     Map<String, Object>? video,
+    void Function(String)? onDelta,
   }) async {
+    Response<dynamic>? streamResponse;
+    var outcome = PerformanceOutcome.error;
     try {
-      final res = await _client.dio.post('/chat/quick', cancelToken: cancelToken, data: {
+      final res = await _client.dio.post('/chat/quick-stream',
+          cancelToken: cancelToken,
+          options: Options(responseType: ResponseType.stream, headers: {'Accept': 'application/x-ndjson'}),
+          data: {
         'studentId': studentId,
         'message': message,
         'recentMessages': recentMessages,
         'homeworkId': ?homeworkId,
         'video': ?video,
       });
-      final data = Map<String, dynamic>.from(res.data as Map);
+      streamResponse = res;
+      // Without prepared voice the server still sends the approved reply frame before `done`.
+      final data = await _readChatStream(res.data as ResponseBody, onDelta ?? (_) {}, cancelToken, prepareVoice: true);
+      _checkCancelled(cancelToken);
       if (data['success'] == false || data['reply'] == null) {
         throw Exception(data['error']?.toString() ?? 'Sam could not answer right now');
       }
+      outcome = PerformanceOutcome.success;
       return data;
     } on DioException catch (e) {
+      _checkCancelled(cancelToken);
+      final response = e.response;
+      if (response?.data is ResponseBody) {
+        streamResponse = response;
+        final data = await _readChatStream(response!.data as ResponseBody, (_) {}, cancelToken);
+        throw Exception(data['error']?.toString() ?? data['message']?.toString() ?? _errorMessage(e));
+      }
       throw Exception(_errorMessage(e));
+    } finally {
+      if (streamResponse != null) {
+        _client.finishStreamingResponse(streamResponse, cancelToken?.isCancelled == true ? PerformanceOutcome.cancelled : outcome);
+      }
     }
   }
 

@@ -219,10 +219,65 @@
 .eg-vl-time { color: #555a7a; font-size: 13px; font-variant-numeric: tabular-nums; }
 .eg-vl-spacer { flex: 1; }
 .eg-vl-chapters { display: grid; gap: 4px; max-height: 280px; margin: 0; padding: 8px; overflow-y: auto; list-style: none; border: 1px solid #e6e7f6; border-radius: 16px; background: #fff; }
-.eg-vl-chapters button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: 0; border-radius: 10px; background: none; color: #2a2e52; font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
-.eg-vl-chapters button:hover, .eg-vl-chapters button.is-active { background: #f1efff; }
-.eg-vl-chapters span { min-width: 92px; color: #5b47ff; font-size: 11px; font-weight: 800; text-transform: uppercase; }
-.eg-vl-chapters em { margin-left: auto; color: #8a8fae; font-style: normal; font-variant-numeric: tabular-nums; }
+.eg-vl-chapter-row { display: flex; align-items: center; gap: 6px; }
+.eg-vl-chapter-row > button:first-child { display: flex; flex: 1; align-items: center; gap: 10px; min-width: 0; width: 100%; padding: 8px 10px; border: 0; border-radius: 10px; background: none; color: #2a2e52; font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.eg-vl-chapter-row > button:first-child:hover, .eg-vl-chapter-row > button.is-active { background: #f1efff; }
+.eg-vl-chapter-row > button span { min-width: 92px; color: #5b47ff; font-size: 11px; font-weight: 800; text-transform: uppercase; }
+.eg-vl-chapter-row > button em { margin-left: auto; color: #8a8fae; font-style: normal; font-variant-numeric: tabular-nums; }
+
+/* Mastery Path exam questions mirrored under the scene that teaches the concept */
+.eg-vl-chapters { max-height: min(460px, 60vh); }
+.eg-vl-chapters li.has-practice { border-radius: 12px; }
+.eg-vl-practice-chip {
+  flex: none; padding: 5px 10px; border: 1px solid #d9d2ff; border-radius: 999px; background: linear-gradient(135deg, #f4f1ff, #eaf6ff);
+  color: #4b3bd6; font: inherit; font-size: 11.5px; font-weight: 800; white-space: nowrap; cursor: pointer; transition: .15s ease;
+}
+.eg-vl-practice-chip:hover, .eg-vl-practice-chip[aria-expanded="true"] { border-color: #5b47ff; background: #5b47ff; color: #fff; }
+.eg-vl-chapter-badge {
+  display: inline-grid; place-items: center; min-width: 18px; height: 18px; margin-left: 6px; padding: 0 5px; border-radius: 999px;
+  background: #5b47ff; color: #fff; font-size: 10.5px; font-weight: 800; vertical-align: 1px;
+}
+.eg-vl-buttons .eg-vl-practice-now { border-color: #cfc6ff; background: linear-gradient(135deg, #f4f1ff, #eaf6ff); color: #4b3bd6; animation: eg-vl-practice-in .35s ease; }
+@keyframes eg-vl-practice-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.eg-vl-practice-index {
+  padding: 14px; border: 1px solid #ded9f4; border-radius: 16px; background: #faf9ff; color: #23274d;
+}
+.eg-vl-practice-index h3 { margin: 0; font-size: 16px; }
+.eg-vl-practice-index > p { margin: 4px 0 10px; font-size: 13px; }
+.eg-vl-practice-index h3 span, .eg-vl-practice-index > p { color: #505578; }
+.eg-vl-practice-links { display: flex; flex-wrap: wrap; gap: 8px; }
+.eg-vl-practice-links button {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border: 1px solid #bcb4eb;
+  border-radius: 10px; background: #fff; color: #322575; font: inherit; font-size: 13px; font-weight: 700; text-align: left; cursor: pointer;
+}
+.eg-vl-practice-links button:hover, .eg-vl-practice-links button[aria-expanded="true"] { background: #eeeaff; }
+.eg-vl-practice-links button span { font-size: 11px; color: #505578; }
+.eg-vl-practice {
+  display: grid; gap: 10px; margin: 6px 2px 10px; padding: 14px; border: 1px solid #e3ddff; border-radius: 16px;
+  background: linear-gradient(180deg, #faf9ff, #fff); box-shadow: 0 8px 22px #5b47ff14; animation: eg-vl-practice-in .25s ease;
+}
+.eg-vl-practice header { display: grid; gap: 3px; }
+.eg-vl-practice header small { color: #5143ab; font-size: 10.5px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; }
+.eg-vl-practice header strong { color: #23274d; font-size: 15px; }
+.eg-vl-practice header p { margin: 0; color: #60658a; font-size: 12.5px; }
+.eg-vl-practice .eg-mastery-bank { margin: 0; }
+.eg-vl-practice .eg-mastery-bank-item { color: #fff; }
+.eg-vl-practice .eg-mastery-bank-question { flex: 1 1 220px; font-weight: 650; }
+.eg-vl-practice .eg-mastery-bank-steps small { color: #ddd8ff; }
+.eg-vl-practice .eg-mastery-bank-item button {
+  justify-self: start; padding: 7px 11px; border: 1px solid #c7bfff; border-radius: 8px;
+  background: #ece8ff; color: #211657; font: inherit; font-weight: 700; cursor: pointer;
+}
+.eg-vl-practice .eg-mastery-bank-item button:hover { background: #fff; }
+.eg-vl-practice-back {
+  justify-self: start; padding: 8px 14px; border: 0; border-radius: 12px; background: #5b47ff; color: #fff; font: inherit; font-size: 13px; font-weight: 700; cursor: pointer;
+}
+.eg-vl-practice-note { margin: 0 0 6px; color: #60658a; font-size: 12.5px; }
+.eg-vl-player:fullscreen .eg-vl-practice-note { color: #cfd6ea; }
+@media (max-width: 640px) {
+  .eg-vl-chapter-row { flex-wrap: wrap; }
+  .eg-vl-practice-chip { margin-left: 10px; }
+}
 
 /* Owner review */
 .eg-vl-owner-library { display: grid; gap: 14px; margin-top: 18px; }

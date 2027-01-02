@@ -245,3 +245,32 @@ test('long videos retain all chapters and seek to the final illustration', () =>
   fireEvent.click(screen.getByRole('button', { name: /Chapters/ }));
   expect(screen.getAllByRole('listitem')).toHaveLength(100);
 });
+
+test('mirrors Mastery Path exam questions under the chapter that teaches the concept', async () => {
+  const parts = [
+    { title: 'Patterns', start: 0, end: 1, durationMs: 4000 },
+    { title: 'Applications', start: 1, end: 2, durationMs: 6000 },
+  ];
+  const question = { id: 'q1', question: 'Find the 10th term of 3, 7, 11, …', marks: 2, steps: ['d = 4'], answer: '39', remember: '', keywords: [] };
+  visualLessons.mockImplementation((path) => Promise.resolve(
+    path === 'l1/questions' ? { groups: [{ scene: 1, concept: 'Finding any term', items: [question] }], preparing: false }
+      : path ? { lessonId: 'l1', subject: 'Mathematics', className: 'Class 10', video: { ...video, parts, lastScene: 1 } }
+        : { units: [{ lessonId: 'l1', title: 'Arithmetic Sequences', subject: 'Mathematics', className: 'Class 10', orderIndex: 1, video: { id: 'video-1', durationMs: 10000, sceneCount: 2, lastScene: 1, partCount: 2 } }] }));
+  render(<VisualLearning />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Watch Arithmetic Sequences' }));
+  fireEvent.click(await screen.findByRole('button', { name: /Finding any term.*1 question/ }));
+
+  expect(window.HTMLMediaElement.prototype.pause).toHaveBeenCalled();
+  const panel = screen.getByRole('region', { name: 'Exam questions on Finding any term' });
+  expect(panel).toHaveTextContent('Find the 10th term of 3, 7, 11, …');
+  expect(screen.getByRole('button', { name: /1 question/ })).toHaveAttribute('aria-expanded', 'true');
+  expect(screen.queryByRole('button', { name: 'Teach me as a story' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Show everything' }));
+  expect(panel).toHaveTextContent('Exam-ready answer');
+  fireEvent.click(screen.getByRole('button', { name: /Chapters/ }));
+  expect(screen.getByRole('button', { name: /📝 1 question/ })).toHaveAttribute('aria-expanded', 'true');
+
+  fireEvent.change(screen.getByLabelText('Choose a video'), { target: { value: '0' } });
+  expect(screen.queryByRole('button', { name: /Practise this concept/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole('region', { name: 'Practice questions' })).not.toBeInTheDocument();
+});

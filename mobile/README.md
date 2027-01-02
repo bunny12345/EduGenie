@@ -23,6 +23,14 @@ sideways, or tapping the full screen button, shows only the video. A tap shows
 or hides the controls (they also fade after a few seconds of playback) and a
 double tap plays or pauses. An Ask Sam window that is open stays beside it.
 
+When the Unit has a question bank, the exam questions that the Mastery Path
+assigns to a concept appear under the scene that teaches it: a question chip on
+that chapter, a “Practise this concept” button while the scene is on screen,
+and a count on the Chapters button. They are read from
+`/chat/visual-lessons/:lessonId/questions`, pause the video and offer steps and
+answers without the story option. Units without a bank show only the video.
+Questions, worked steps, and answers use light text on dark cards in both app themes.
+
 Run `flutter test --no-pub test/visual_learning_test.dart`.
 
 ## Student class leaderboard

@@ -30,6 +30,8 @@ class QuickSamState {
   final List<QuickSamMessage> messages;
   final List<String> followups;
   final bool sending;
+  // The reply as it streams in; shown until the finished message replaces it.
+  final String partial;
   final bool recording;
   final bool transcribing;
   // True only while Sam's voice is audible — drives the avatar's talking.
@@ -47,6 +49,7 @@ class QuickSamState {
     this.messages = const [],
     this.followups = const [],
     this.sending = false,
+    this.partial = '',
     this.recording = false,
     this.transcribing = false,
     this.voicePlaying = false,
@@ -63,6 +66,7 @@ class QuickSamState {
     List<QuickSamMessage>? messages,
     List<String>? followups,
     bool? sending,
+    String? partial,
     bool? recording,
     bool? transcribing,
     bool? voicePlaying,
@@ -77,6 +81,7 @@ class QuickSamState {
     messages: messages ?? this.messages,
     followups: followups ?? this.followups,
     sending: sending ?? this.sending,
+    partial: partial ?? this.partial,
     recording: recording ?? this.recording,
     transcribing: transcribing ?? this.transcribing,
     voicePlaying: voicePlaying ?? this.voicePlaying,
@@ -250,7 +255,10 @@ class QuickSamNotifier extends Notifier<QuickSamState> {
     try {
       final res = await ref
           .read(chatApiServiceProvider)
-          .sendQuickChat(studentId: studentId, message: text, recentMessages: history, cancelToken: cancel, homeworkId: state.homeworkId, video: state.video);
+          .sendQuickChat(studentId: studentId, message: text, recentMessages: history, cancelToken: cancel, homeworkId: state.homeworkId, video: state.video,
+              onDelta: (chunk) {
+                if (session == _session && identical(_cancel, cancel)) state = state.copyWith(partial: state.partial + chunk);
+              });
       if (session != _session) return;
       var reply = (res['reply'] as String? ?? '').trim();
       if (reply.isEmpty) reply = "Sorry, I couldn't come up with an answer. Try asking in a different way.";
@@ -262,12 +270,13 @@ class QuickSamNotifier extends Notifier<QuickSamState> {
         ],
         followups: followups,
         sending: false,
+        partial: '',
       );
       unawaited(_speak(reply, session, language: res['speechLanguage'] as String? ?? 'en-US', subject: res['speechSubject'] as String? ?? ''));
     } catch (error, stack) {
       if (session != _session) return;
       debugPrint('Quick Sam chat failed: $error\n$stack');
-      state = state.copyWith(sending: false, error: error.toString().replaceFirst('Exception: ', ''));
+      state = state.copyWith(sending: false, partial: '', error: error.toString().replaceFirst('Exception: ', ''));
     } finally {
       if (identical(_cancel, cancel)) _cancel = null;
     }

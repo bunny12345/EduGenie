@@ -408,6 +408,10 @@ class StudentApiService {
     return VisualVideo.fromJson(Map<String, dynamic>.from(json['video'] as Map? ?? const {}));
   }
 
+  /// Mastery Path exam questions placed on the scenes that teach them.
+  Future<VisualQuestions> getVisualQuestions(String lessonId) async =>
+      VisualQuestions.fromJson(await _get('/chat/visual-lessons/${Uri.encodeComponent(lessonId)}/questions', const {}));
+
   Future<void> saveVisualProgress(String lessonId, {required int scene, bool completed = false}) =>
       _post('/chat/visual-lessons/${Uri.encodeComponent(lessonId)}/progress', {'scene': scene, 'completed': completed});
 

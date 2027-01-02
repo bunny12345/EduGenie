@@ -10,6 +10,28 @@ import 'package:mobile/services/chat_api_service.dart';
 import 'package:mobile/utils/performance_diagnostics.dart';
 
 void main() {
+  test('Quick Sam streams words and keeps the finished reply', () async {
+    final dio = Dio();
+    addTearDown(() => dio.close(force: true));
+    final result = {'success': true, 'reply': 'Because each step adds five.', 'followups': <String>[]};
+    final frames = [
+      {'type': 'delta', 'text': 'Because '},
+      {'type': 'reply', 'result': result, 'voicePending': false},
+      {'type': 'done', 'result': result},
+    ];
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+      expect(options.path, '/chat/quick-stream');
+      handler.resolve(Response(requestOptions: options, statusCode: 200,
+        data: ResponseBody.fromString('\n${frames.map((frame) => '${jsonEncode(frame)}\n').join()}',
+          200, headers: {'content-type': ['application/x-ndjson']})));
+    }));
+    final deltas = <String>[];
+    final reply = await ChatApiService(ApiClient(dio: dio))
+        .sendQuickChat(studentId: 'student', message: 'Why?', onDelta: deltas.add);
+    expect(deltas, ['Because ']);
+    expect(reply['reply'], result['reply']);
+  });
+
   test('voice opt-in delivers approved text before its bounded audio frame', () async {
     final source = StreamController<Uint8List>();
     final dio = Dio();
